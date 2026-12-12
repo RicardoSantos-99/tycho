@@ -48,9 +48,31 @@ defmodule Tycho.SearchTest do
       end
     end
 
-    test "halton without a seed is the plain sequence" do
-      xs = Search.sample(%{x: {:float, 0.0, 1.0}}, 4, :halton, 0) |> Enum.map(& &1.x)
-      assert xs == [0.5, 0.25, 0.75, 0.125]
+    test "halton: each slice of a prime once, and the dimensions of large primes apart" do
+      space = Map.new(1..8, &{:"p#{&1}", {:float, 0.0, 1.0}})
+
+      for seed <- 0..9 do
+        configs = Search.sample(space, 10, :halton, seed)
+
+        # p1 to p4 take the primes 2, 3, 5 and 7: their first p points, one per slice.
+        for {key, p} <- [p1: 2, p2: 3, p3: 5, p4: 7] do
+          slices = configs |> Enum.take(p) |> Enum.map(&floor(Map.fetch!(&1, key) * p))
+          assert Enum.sort(slices) == Enum.to_list(0..(p - 1))
+        end
+
+        # Unscrambled, 13, 17 and 19 would rise together over 10 points, under half of
+        # the range for 19.
+        orders =
+          for key <- [:p6, :p7, :p8], do: configs |> Enum.map(&Map.fetch!(&1, key)) |> ranks()
+
+        assert length(Enum.uniq(orders)) == 3
+      end
+
+      tops =
+        for seed <- 0..9,
+            do: Search.sample(space, 10, :halton, seed) |> Enum.map(& &1.p8) |> Enum.max()
+
+      assert Enum.count(tops, &(&1 > 0.6)) >= 8
     end
 
     test "invalid ranges and samplers are refused" do
@@ -58,7 +80,17 @@ defmodule Tycho.SearchTest do
         Search.sample(%{lr: {:log, 0.0, 1.0}}, 2)
       end
 
+      assert_raise ArgumentError, ~r/invalid range/, fn ->
+        Search.sample(%{x: {:float, 0, :inf}}, 2)
+      end
+
       assert_raise ArgumentError, ~r/sampler/, fn -> Search.sample(%{x: [1, 2]}, 2, :grid) end
+      assert_raise ArgumentError, ~r/no choices for :x/, fn -> Search.sample(%{x: []}, 2) end
+      assert Search.sample(%{x: {:fixed, []}}, 2) == [%{x: []}, %{x: []}]
+
+      assert_raise ArgumentError, ~r/given twice: a/, fn ->
+        Search.sample([a: {:float, 0, 1}, a: [:x, :y]], 2)
+      end
     end
   end
 
@@ -230,6 +262,211 @@ defmodule Tycho.SearchTest do
     assert Search.importance(trials, space, :min) == %{"lr" => 0.0, "five" => 0.0, "flag" => 0.0}
   end
 
+  test "run: validated every few epochs, the validation loss of the epochs that report it" do
+    # x decides the validation loss, y the training loss, which is far lower.
+    space = %{x: {:float, 0.0, 1.0}, y: {:float, 0.0, 1.0}}
+
+    train = fn every ->
+      fn config, run ->
+        Tycho.emit(%{}, %{type: :start, run: run, epochs: 10})
+
+        Enum.reduce_while(0..9, nil, fn epoch, _ ->
+          m = %{"loss" => 0.01 * (1 + config.y)}
+
+          m =
+            if rem(epoch + 1, every) == 0,
+              do: Map.put(m, "validation_loss", 1 + config.x + 1 / (epoch + 1)),
+              else: m
+
+          Tycho.emit(m, %{type: :epoch, run: run, epoch: epoch})
+          if Tycho.Control.check(run) == :stop, do: {:halt, nil}, else: {:cont, nil}
+        end)
+      end
+    end
+
+    for every <- [2, 10] do
+      result = Search.run(space, train.(every), trials: 12, sampler: :latin)
+      best = Enum.min_by(result.trials, & &1.config.x)
+      assert result.best.trial == best.trial
+      assert_in_delta result.best.value, 1 + best.config.x + 0.1, 1.0e-9
+      assert length(result.best.history) == div(10, every) and result.best.epochs == 10
+      assert result.importance["x"] > 0.9 and result.importance["y"] < 0.5
+      assert result.beyond_chance == ["x"]
+    end
+
+    # An epoch without a validation loss is not one that failed: no trial stops for it.
+    result = Search.run(space, train.(5), trials: 12, prune: :median, prune_warmup: 0.0)
+    assert Enum.all?(result.trials, &(&1.status == :completed or &1.epochs >= 5))
+    assert Enum.any?(result.trials, &(&1.status == :pruned))
+  end
+
+  test "run: a trial without a validation loss, among trials with one, fails" do
+    result =
+      Search.run(
+        %{x: {:float, 0.0, 1.0}},
+        fn config, run ->
+          m =
+            if config.x < 0.5,
+              do: %{"loss" => 0.0},
+              else: %{"loss" => 0.0, "validation_loss" => config.x}
+
+          Tycho.emit(m, %{type: :epoch, run: run, epoch: 0})
+        end,
+        trials: 6,
+        sampler: :latin
+      )
+
+    {without, with} = Enum.split_with(result.trials, &(&1.config.x < 0.5))
+    assert Enum.all?(without, &(&1.status == :failed and &1.error =~ "no validation_loss"))
+    assert Enum.all?(with, &(&1.status == :completed))
+    assert result.best.config.x >= 0.5
+  end
+
+  test "run: a training that diverged is failed, never the best, and the worst for importance" do
+    result =
+      Search.run(
+        %{x: {:float, 0.0, 1.0}},
+        fn config, run ->
+          # High x: the lowest loss of all, then NaN.
+          losses = if config.x > 0.7, do: [0.5, 0.01, :nan], else: [0.5, 0.4, 0.3 + config.x / 10]
+
+          for {loss, epoch} <- Enum.with_index(losses),
+              do: Tycho.emit(%{"loss" => loss}, %{type: :epoch, run: run, epoch: epoch})
+        end,
+        trials: 10,
+        sampler: :latin
+      )
+
+    diverged = Enum.filter(result.trials, &(&1.config.x > 0.7))
+    assert diverged != []
+
+    for t <- diverged do
+      assert t.status == :failed and t.diverged and t.value == 0.01
+      assert t.error == "diverged: loss was not a number from epoch 3 of 3 (0.01 before)"
+      assert t.history == [0.5, 0.01, nil]
+    end
+
+    assert result.best.config.x < 0.1
+    # The higher x, the worse: up to 0.7 by the loss, beyond by diverging.
+    assert result.importance["x"] > 0.9
+  end
+
+  test "run: a trial that measured nothing says why" do
+    space = %{x: {:float, 0.0, 1.0}}
+
+    nothing = Search.run(space, fn _, _ -> :trained end, trials: 2)
+
+    assert Enum.all?(nothing.trials, fn t ->
+             t.status == :failed and
+               t.error =~ ~s(no epochs under its run name "#{t.run}", and it returned :trained) and
+               t.error =~ "run: run in Tycho.Axon.attach/2"
+           end)
+
+    elsewhere =
+      Search.run(
+        space,
+        fn c, _ -> Tycho.emit(%{"loss" => c.x}, %{type: :epoch, run: "mine", epoch: 0}) end,
+        trials: 2
+      )
+
+    assert Enum.all?(elsewhere.trials, &(&1.status == :failed and &1.error =~ "no epochs under"))
+
+    missing =
+      Search.run(
+        space,
+        fn c, run -> Tycho.emit(%{"loss" => c.x}, %{type: :epoch, run: run, epoch: 0}) end,
+        trials: 2,
+        metric: "accuracy"
+      )
+
+    assert Enum.all?(missing.trials, fn t ->
+             t.error ==
+               ~s[no "accuracy" in its epochs (they had "loss"): give metric: one of those]
+           end)
+
+    assert nothing.best == nil and missing.best == nil
+  end
+
+  test "run: two searches at once, without an id, hear only their own trials" do
+    train = fn offset ->
+      fn config, run ->
+        Process.sleep(5)
+        Tycho.emit(%{"loss" => offset + config.x}, %{type: :epoch, run: run, epoch: 0})
+      end
+    end
+
+    # Ten times: they start together, and each must see the other.
+    for _ <- 1..10 do
+      other = Task.async(fn -> Search.run(%{x: {:float, 0.0, 1.0}}, train.(100), trials: 4) end)
+      mine = Search.run(%{x: {:float, 0.0, 1.0}}, train.(0), trials: 4)
+      other = Task.await(other)
+
+      assert Enum.all?(mine.trials, &(&1.epochs == 1 and &1.value < 100))
+      assert Enum.all?(other.trials, &(&1.epochs == 1 and &1.value >= 100))
+    end
+  end
+
+  test "run: options out of their range are refused" do
+    one = fn _, _ -> 1 end
+
+    for n <- [0, -1, 2.5, nil] do
+      assert_raise ArgumentError, ~r/trials must be a positive integer/, fn ->
+        Search.run(%{x: {:float, 0, 1}}, one, trials: n)
+      end
+    end
+
+    assert_raise ArgumentError, ~r/prune_warmup must be a share/, fn ->
+      Search.run(%{x: {:float, 0, 1}}, one, prune: :median, prune_warmup: 2)
+    end
+  end
+
+  test "rows: a hyperparameter named like a column keeps its own" do
+    result =
+      Search.run(%{value: {:float, 0.0, 1.0}, status: [:a]}, fn c, _ -> c.value end, trials: 3)
+
+    for row <- Search.rows(result) do
+      assert row["value"] == row["hyperparameter value"]
+      assert row["status"] == "completed" and row["hyperparameter status"] == "a"
+    end
+  end
+
+  test "beyond_chance: what does nothing does not stand out, and -0.0 ties with 0.0" do
+    space = %{lr: {:log, 1.0e-4, 1.0}, five: [1, 2, 3, 4, 5], flag: {:int, 0, 1}}
+    :rand.seed(:exsss, {4, 5, 6})
+
+    standing =
+      for seed <- 1..100 do
+        trials =
+          for config <- Search.sample(space, 10, :random, seed),
+              do: %{config: config, value: :rand.uniform(), status: :completed}
+
+        Search.beyond_chance(trials, space, :min)
+      end
+
+    # At 5% for the three together: about 5 searches in 100.
+    assert Enum.count(standing, &(&1 != [])) <= 12
+
+    trials =
+      for {x, v} <- Enum.zip(1..8, [0.0, -0.0, 0.0, -0.0, 1.0, 1.0, 2.0, 3.0]),
+          do: %{config: %{a: x}, value: v, status: :completed}
+
+    # Four trials tied at 0: the first four have the same rank.
+    tied =
+      for {x, v} <- Enum.zip(1..8, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0]),
+          do: %{config: %{a: x}, value: v, status: :completed}
+
+    assert Search.importance(trials, %{a: {:int, 1, 8}}, :min) ==
+             Search.importance(tied, %{a: {:int, 1, 8}}, :min)
+
+    assert Search.importance(trials, %{a: {:int, 1, 8}}, :max) ==
+             Search.importance(tied, %{a: {:int, 1, 8}}, :max)
+  end
+
+  defp ranks(values) do
+    sorted = Enum.sort(values)
+    Enum.map(values, fn v -> Enum.find_index(sorted, &(&1 == v)) end)
+  end
+
   defp median(values) do
     sorted = Enum.sort(values)
     n = length(sorted)
@@ -286,7 +523,50 @@ defmodule Tycho.Kino.SearchTest do
     assert trial.status == "completed" and trial.epochs == 3 and length(trial.history) == 3
     assert trial.config["act"] in ["relu", "tanh"]
     assert map_size(data.importance) == 2
+    assert is_list(data.beyond_chance)
 
     Tycho.stop(:search_widget_test)
+  end
+
+  test "validated every other epoch: the curves have the validation loss of those epochs" do
+    widget = Tycho.Kino.Search.new(id: :search_widget_sparse)
+    connect(widget)
+
+    result =
+      Tycho.Search.run(
+        %{x: {:float, 0.0, 1.0}},
+        fn config, run ->
+          for epoch <- 0..3 do
+            m = %{"loss" => 0.001}
+
+            m =
+              if rem(epoch, 2) == 1, do: Map.put(m, "validation_loss", config.x + epoch), else: m
+
+            Tycho.emit(m, %{type: :epoch, run: run, epoch: epoch})
+          end
+        end,
+        trials: 6,
+        id: "sparse"
+      )
+
+    best = result.best.run
+
+    assert_broadcast_event(
+      widget,
+      "update",
+      %{done: true, best: ^best, label: "validation_loss"},
+      2000
+    )
+
+    data = connect(widget)
+
+    for t <- data.trials do
+      x = t.config["x"]
+      assert t.epochs == 4
+      assert t.history == [Float.round(x + 1, 5), Float.round(x + 3, 5)]
+      assert_in_delta t.value, x + 1, 1.0e-9
+    end
+
+    Tycho.stop(:search_widget_sparse)
   end
 end

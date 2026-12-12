@@ -7,6 +7,12 @@ it, and those that were wrong too often were fixed.
 
 **Said something was wrong, and nothing was**
 
+* **What mattered**, in `Tycho.Search`: with ten trials and four hyperparameters that do
+  nothing, one of them had an importance of 0.5 or more in nearly half of the searches. The
+  numbers stay; `beyond_chance` (in the result, and in gray in the widget for the others)
+  names those chance would not explain: 4 searches in 100 name one that does nothing. On
+  searches of 30 trials over real trainings, the learning rate is named in 56 to 98 in 100.
+
 * **Losses below zero** (a log-likelihood, minus a similarity): `Tycho.Kino.Health` called
   them diverging, with a healthy training stopped by `halt_on:`, and `Tycho.LRFinder` stopped
   at zero, sometimes with a suggestion that came from that stop. Both now measure how far the
@@ -136,6 +142,19 @@ it, and those that were wrong too often were fixed.
 
 **Did not say it, and should have**
 
+* **Validated every few epochs**, in `Tycho.Search`: without `metric:`, an epoch without a
+  validation loss counted with its training loss, far lower. The best trial and what
+  mattered followed the training loss: a hyperparameter that only moved it had an
+  importance of 1.0, the one that decided the validation loss 0.5. Now the validation loss
+  of the epochs that report it, in the widget too, and an epoch without it does not stop a
+  trial under `prune: :median`.
+* **A training that diverged** after a good start was the best trial of the search, with
+  the value it had before. It now fails, saying when it diverged, keeps that value, is never
+  the best and counts as the worst in what mattered.
+* **A trial the search heard nothing from** (the run name not given to the training, or
+  no epoch with the metric) ended `:completed` with no value, and the search with no best,
+  without a word. It now fails, and says which of the two.
+
 * **Validated every few epochs**: without `metric:`, `Tycho.Seeds` took each epoch's validation
   loss, or its training loss when it had none. The last epoch's result, or the best, could be
   a training loss, lower than any validation loss and the same for every configuration: a
@@ -201,6 +220,15 @@ it, and those that were wrong too often were fixed.
 
 **Broke, or lost something**
 
+* `Tycho.Search` with `sampler: :halton` and six hyperparameters or more: the dimensions of
+  the larger primes rose together when there were fewer trials than the prime (with eight
+  and ten trials, two of them moved as one and one covered half of its range); with eight
+  or fifteen, the best trial landed 2 to 10 times farther from the optimum than at random
+  when what mattered was there. The digits are now scrambled: the best trial lands closer than at random in 40 of
+  42 simulated cases. The samples of a seed are not those of before.
+* Two `Tycho.Search` runs at once, without `:id`, named their trials alike and heard each
+  other's epochs.
+
 * **A recording cut halfway through a write** (the node went down, the disk was full) could not
   be read any more, all of it, nor the folder it was in listed, once a note was added or
   another training recorded to the same file. The half event is now taken off first. A file
@@ -236,6 +264,13 @@ it, and those that were wrong too often were fixed.
   A run started again counts its steps from 0.
 
 **Other fixes**
+
+* `Tycho.Search`: `trials:` of 0 raised an arithmetic error with `:latin`, -1 ran nothing,
+  2.5 or `nil` raised about ranges; a hyperparameter given twice kept the last silently; an
+  empty list of choices became a fixed value; a range to `:inf` raised an arithmetic error;
+  `prune_warmup: 2` never stopped anything; a hyperparameter named `value` or `status` lost
+  its column in `rows/1`; 0.0 and -0.0 were not a tie in what mattered. Each is now said or
+  done as asked. The notebook said pruning saves about half of the time: about 40% there.
 
 * `Tycho.Seeds`: runs without a seed, or with one given twice, were counted once per seed
   (five runs became one, and "too few seeds"); two seeds in common out of twenty made it

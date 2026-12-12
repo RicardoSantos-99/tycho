@@ -198,7 +198,8 @@ Guides: [`guides/learning_rate_and_optimizers.md`](guides/learning_rate_and_opti
   or Halton; trials in parallel; the median stopping rule stops the bad ones early. The
   widget draws each trial as it runs, colored by rank: in 3D (one hyperparameter per
   axis), as parallel coordinates or as one slice per hyperparameter, with the trials
-  table, a rough importance of each hyperparameter, and each trial's curve on click.
+  table, a rough importance of each hyperparameter (in gray where chance alone could give
+  it), and each trial's curve on click.
 * `Tycho.Seeds.run/3` and `Tycho.Kino.Seeds`: is the difference real, or luck of
   the seed? Each configuration trained over several seeds (in parallel; with the same
   seed, the same initial weights and batches, so the comparison is seed by seed). A
@@ -465,7 +466,7 @@ download MNIST through `scidata`); the others run on Nx's default backend.
   Rosenbrock's valley, Rastrigin's local minima, a saddle, Himmelblau's four minima and a
   narrow bowl.
 * [`hyperparameter_search.livemd`](notebooks/hyperparameter_search.livemd): 30 trials of learning rate, width and
-  weight decay on the spirals, half of them stopped early; the good region in 3D, and the
+  weight decay on the spirals, two thirds of them stopped early; the good region in 3D, and the
   best configuration against a default.
 * [`seeds.livemd`](notebooks/seeds.livemd): Adam against SGD over twenty seeds on the spirals: Adam
   wins 15 of them, within the seeds' noise; the learning rate decides more than the

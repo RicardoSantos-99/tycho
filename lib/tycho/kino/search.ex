@@ -84,6 +84,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         trials: %{},
         best: nil,
         importance: %{},
+        beyond_chance: [],
         done: false,
         dirty: MapSet.new(),
         scheduled: false
@@ -127,6 +128,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         status: :running,
         value: nil,
         epochs: 0,
+        measured: [],
         history: []
       }
 
@@ -134,46 +136,60 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     def handle_cast({:trial_done, _m, meta}, ctx) do
-      old = Map.get(ctx.assigns.trials, meta.run, %{history: []})
+      old = Map.get(ctx.assigns.trials, meta.run, %{measured: []})
 
       trial =
         meta
-        |> Map.take([:trial, :run, :config, :value, :status, :epochs, :error])
-        |> Map.put(:history, old.history)
+        |> Map.take([:trial, :run, :config, :value, :status, :epochs, :error, :diverged])
+        |> Map.put(:measured, old.measured)
+        |> Map.put(:history, history(old.measured, ctx.assigns))
 
       # The trials may have declared which way the metric is better.
       ctx = ctx |> put_trial(trial) |> assign(mode: Map.get(meta, :mode, ctx.assigns.mode))
-      ctx = assign(ctx, best: best_run(ctx.assigns), importance: importance(ctx.assigns))
+      {importance, standing} = importance(ctx.assigns)
+
+      ctx =
+        assign(ctx, best: best_run(ctx.assigns), importance: importance, beyond_chance: standing)
+
       {:noreply, schedule(ctx)}
     end
 
     def handle_cast({:search_done, _m, meta}, ctx) do
-      ctx = assign(ctx, done: true, best: meta.best, importance: meta.importance)
+      ctx =
+        assign(ctx,
+          done: true,
+          best: meta.best,
+          importance: meta.importance,
+          beyond_chance: Map.get(meta, :beyond_chance, [])
+        )
+
       {:noreply, schedule(ctx)}
     end
 
     def handle_cast({:epoch, measurements, meta}, ctx) do
       case Map.get(ctx.assigns.trials, meta.run) do
         %{status: :running} = trial ->
-          metric = if ctx.assigns.metric == "auto", do: :auto, else: ctx.assigns.metric
-          value = Search.metric_value(measurements, metric)
-          history = trial.history ++ [value]
+          measured = trial.measured ++ [Map.take(measurements, Search.keys(metric(ctx.assigns)))]
+
+          # Under :auto, the validation loss once any epoch reported one: from then on the
+          # running trials are drawn by it, from the epochs that have it.
+          label =
+            if ctx.assigns.metric == "auto" and ctx.assigns.label != "validation_loss",
+              do: Search.metric_name(:auto, Map.has_key?(measurements, "validation_loss")),
+              else: ctx.assigns.label
+
+          ctx = assign(ctx, label: label)
+          history = history(measured, ctx.assigns)
 
           trial = %{
             trial
-            | history: history,
-              epochs: length(history),
+            | measured: measured,
+              history: history,
+              epochs: length(measured),
               value: best_of(history, ctx.assigns.mode)
           }
 
-          label =
-            ctx.assigns.label ||
-              if(Map.has_key?(measurements, "validation_loss"),
-                do: "validation_loss",
-                else: "loss"
-              )
-
-          {:noreply, ctx |> put_trial(trial) |> assign(label: label) |> schedule()}
+          {:noreply, ctx |> put_trial(trial) |> schedule()}
 
         _ ->
           {:noreply, ctx}
@@ -189,6 +205,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         trials: changed,
         best: ctx.assigns.best,
         importance: ctx.assigns.importance,
+        beyond_chance: ctx.assigns.beyond_chance,
         label: ctx.assigns.label,
         mode: ctx.assigns.mode,
         done: ctx.assigns.done
@@ -211,6 +228,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       assign(ctx, scheduled: true)
     end
 
+    defp metric(%{metric: "auto"}), do: :auto
+    defp metric(%{metric: metric}), do: metric
+
+    defp history(measured, assigns) do
+      name = assigns.label || Search.metric_name(metric(assigns), false)
+      measured |> Search.entries(name) |> Search.history()
+    end
+
     defp best_of(history, mode) do
       case Enum.filter(history, &is_number/1) do
         [] -> nil
@@ -227,11 +252,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       end
     end
 
-    defp importance(%{spec: []}), do: %{}
+    defp importance(%{spec: []}), do: {%{}, []}
 
     defp importance(assigns) do
       trials = assigns.trials |> Map.values() |> Enum.filter(&(&1.status != :running))
-      Search.importance(trials, assigns.spec, assigns.mode)
+
+      {Search.importance(trials, assigns.spec, assigns.mode),
+       Search.beyond_chance(trials, assigns.spec, assigns.mode)}
     end
 
     defp snapshot(a) do
@@ -244,6 +271,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         trials: a.trials |> Map.values() |> Enum.sort_by(& &1.trial) |> Enum.map(&client_trial/1),
         best: a.best,
         importance: a.importance,
+        beyond_chance: a.beyond_chance,
         done: a.done
       }
     end

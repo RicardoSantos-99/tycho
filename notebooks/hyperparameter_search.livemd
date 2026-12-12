@@ -114,8 +114,9 @@ Tycho.Kino.Search.new()
   random sampling (the default) can leave gaps and clumps;
 * `prune: :median` (the median stopping rule): once 40% of its epochs are done, a trial
   whose validation loss is worse than the median of the other trials at the same epoch
-  is stopped. Most bad configurations are obvious early, so this saves about half of the
-  time.
+  is stopped. Most bad configurations are obvious early: here about two thirds of the
+  trials stop at epoch 12 or soon after, and the search costs about 60% of thirty whole
+  trainings.
 
 ```elixir
 result =
@@ -142,7 +143,8 @@ the cube (drag) until `lr` is horizontal: the dark points form a band, not a bal
 shape is the answer: in this range, the learning rate decides, and the other two barely
 matter.
 
-**What mattered** says the same thing as a number: `lr` near 1, the others near 0. It is how
+**What mattered** says the same thing as a number: `lr` near 1, the other two at 0 and in
+gray, where chance alone could have put them. It is how
 well each one alone tells the rank of a trial, whether the larger the better, the smaller, or
 a value in the middle, less what chance would tell. It misses interactions; the pictures do
 not.
@@ -184,11 +186,18 @@ train.(result.best.config, "best of the search", 60)
 :ok
 ```
 
-The default ends the 60 epochs at about 55% validation accuracy, still learning slowly;
-the best configuration reaches about 99% long before the end. That gap is what 30 small
-trainings, most of them stopped early, bought.
+The default ends the 60 epochs at about 55% validation accuracy, still learning slowly.
+Which configuration wins changes from one run of this notebook to the next: four trials run
+at a time, so which ones are stopped depends on which finish first, and every training draws
+its own weights. In our runs the best had a learning rate of 0.10, 0.13 or 0.20.
 
-Look at the best run's dashed curve too: near the end its validation loss creeps up
-while the training loss goes to almost zero. That is the start of overfitting (see the
-overfitting notebook): with the learning rate settled, `early_stop` on the validation loss
-is the next thing to add.
+Around 0.10 it reaches 99% within 7 to 16 epochs and ends at 97 to 99% (six trainings); look at its dashed curve
+near the end: the validation loss creeps up while the training loss goes to almost zero.
+That is the start of overfitting (see the overfitting notebook): with the learning rate
+settled, `early_stop` on the validation loss is the next thing to add.
+
+At 0.20, near the top of the range, it touches 98 to 99% too, but over 60 epochs it is
+unsettled: in six trainings it ended between 83% and 98%, its validation loss back up from
+its lowest, 0.05 to 0.14, to 0.26 to 0.62. The search kept the best epoch of 30, and a learning rate that high
+is good for a while, not for long. Retrain the best configuration and look before keeping
+it.

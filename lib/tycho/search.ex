@@ -36,7 +36,7 @@ defmodule Tycho.Search do
     * `{:int, lo, hi}`: an integer, uniform, both ends included;
     * `{:log_int, lo, hi}`: an integer, uniform on a log scale (units, batch sizes);
     * a list: one of its elements (`[:adam, :sgd]`);
-    * anything else: a fixed value, passed as it is.
+    * anything else: a fixed value, passed as it is (`{:fixed, value}` for a list).
 
   The configuration reaches the function as a map with the same keys.
 
@@ -45,8 +45,10 @@ defmodule Tycho.Search do
     * `:trials`: how many configurations (default 20);
     * `:sampler`: `:random` (Monte Carlo, the default), `:latin` (Latin hypercube:
       every range cut into `trials` slices, each slice used once) or `:halton` (a
-      low-discrepancy sequence). The last two cover the space more evenly when there are
-      few trials;
+      low-discrepancy sequence, its digits scrambled). The last two cover each range more
+      evenly: in simulations of 2 to 15 hyperparameters, ten trials covered at least 83% of
+      every range with `:latin`, 59 to 76% at random, and the best trial landed closer to
+      the optimum in most cases (by a fifth, in the median);
     * `:seed`: the samples depend only on it (default 0);
     * `:metric`: the measurement to optimize (default: `"validation_loss"` when the
       trial reports it, `"loss"` otherwise);
@@ -65,11 +67,21 @@ defmodule Tycho.Search do
 
   ## Result
 
-  `%{trials: [trial], best: trial, metric, mode, importance}`. Each trial is
+  `%{trials: [trial], best: trial, metric, mode, importance, beyond_chance}`. Each trial is
   `%{trial, run, config, value, status, epochs, history}`: `status` is `:completed`,
   `:pruned` or `:failed` (with `:error`), `value` the best value of the metric (`nil`
-  when it never was a finite number), `history` the value of each epoch. `importance`
-  is a rough measure of how much each hyperparameter mattered (see `importance/3`).
+  when it never was a finite number), `history` the value of each epoch that reported the
+  metric (`nil` where it was not a number). `importance` is a rough measure of how much
+  each hyperparameter mattered (see `importance/3`), `beyond_chance` the names of those
+  that chance would not explain (`beyond_chance/3`).
+
+  A trial fails when it raises, when it reported nothing (no epochs under its run name and
+  no number returned, or no epoch with the metric), and when it diverged: its metric was
+  not a number at the end. A diverged trial keeps, as `value`, the best before (with
+  `diverged: true`), but is never the best, and counts as the worst in `importance/3`.
+  Without `metric:`, the validation loss is the metric as soon as a trial reports one,
+  from the epochs that do (validated every few epochs): a trial that reports none then
+  fails rather than be ranked by its training loss.
 
   ## Events
 
@@ -86,25 +98,33 @@ defmodule Tycho.Search do
     )
 
     space = normalize_space(space)
-    trials = Keyword.get(opts, :trials, 20)
+    trials = trials!(Keyword.get(opts, :trials, 20))
     metric = Keyword.get(opts, :metric, :auto)
     given = Tycho.Metric.mode!(opts[:mode], "Tycho.Search.run/3")
     mode = given || default_mode(metric)
     id = Keyword.get(opts, :id, make_ref())
+    prune = prune_options(opts)
 
     configs =
       sample(space, trials, Keyword.get(opts, :sampler, :random), Keyword.get(opts, :seed, 0))
 
+    # Per run, what it reported; the mode, which a trial may declare; and whether any trial
+    # reported a validation loss (the metric of `:auto`, from the epochs that have it).
+    {:ok, state} = Agent.start_link(fn -> %{mode: mode, validation: false} end)
+    listener = {__MODULE__, id}
+    # Present from before the names are chosen until the listener takes over: two searches
+    # that start together each see the other.
+    naming = {__MODULE__, :naming, id}
+    Tycho.listen(naming, fn _, _ -> :ok end)
+    prefix = run_prefix(id)
+
     runs =
       configs
       |> Enum.with_index(1)
-      |> Map.new(fn {config, i} -> {run_name(id, i), %{trial: i, config: config}} end)
+      |> Map.new(fn {config, i} -> {"#{prefix}#{i}", %{trial: i, config: config}} end)
 
-    # Per run, what it reported; and the mode, which a trial may declare.
-    {:ok, state} = Agent.start_link(fn -> %{mode: mode} end)
-    listener = {__MODULE__, id}
-    prune = prune_options(opts)
     Tycho.listen(listener, &observe(&1, &2, state, runs, metric, given, prune))
+    Tycho.stop(naming)
 
     Tycho.emit(%{}, %{
       type: :search_start,
@@ -121,14 +141,15 @@ defmodule Tycho.Search do
         results =
           runs
           |> Enum.sort_by(fn {_, r} -> r.trial end)
-          |> Task.async_stream(&trial(&1, fun, state, id),
+          |> Task.async_stream(&trial(&1, fun, state, id, metric),
             max_concurrency: Keyword.get(opts, :max_concurrency, 1),
             timeout: :infinity,
             ordered: true
           )
           |> Enum.map(fn {:ok, trial} -> trial end)
 
-        {results, Agent.get(state, & &1.mode)}
+        {results |> one_metric(metric, Agent.get(state, & &1.validation)),
+         Agent.get(state, & &1.mode)}
       after
         Tycho.stop(listener)
         Agent.stop(state)
@@ -136,12 +157,14 @@ defmodule Tycho.Search do
 
     best = best(results, mode)
     importance = importance(results, space, mode)
+    standing = beyond_chance(results, space, mode)
 
     Tycho.emit(%{}, %{
       type: :search_done,
       search: id,
       best: best && best.run,
       importance: importance,
+      beyond_chance: standing,
       mode: mode
     })
 
@@ -150,14 +173,35 @@ defmodule Tycho.Search do
       best: best,
       metric: metric_name(metric),
       mode: mode,
-      importance: importance
+      importance: importance,
+      beyond_chance: standing
     }
   end
 
-  defp run_name(id, i) when is_reference(id), do: "trial #{i}"
-  defp run_name(id, i), do: "#{id} #{i}"
+  # "trial 1" and on; when another search without an `:id` is running, which would hear the
+  # same names, "trial 1 of search N".
+  defp run_prefix(id) when is_reference(id) do
+    others =
+      for %{id: handler} <- :telemetry.list_handlers(Tycho.event()),
+          other = searching(handler),
+          other != nil and other != id,
+          do: other
 
-  defp trial({run, %{trial: i, config: config}}, fun, state, id) do
+    if others == [], do: "trial ", else: "search #{:erlang.unique_integer([:positive])} trial "
+  end
+
+  defp run_prefix(id), do: "#{id} "
+
+  defp searching({__MODULE__, ref}) when is_reference(ref), do: ref
+  defp searching({__MODULE__, :naming, ref}) when is_reference(ref), do: ref
+  defp searching(_), do: nil
+
+  defp trials!(n) when is_integer(n) and n > 0, do: n
+
+  defp trials!(n),
+    do: raise(ArgumentError, "trials must be a positive integer, got: #{inspect(n)}")
+
+  defp trial({run, %{trial: i, config: config}}, fun, state, id, metric) do
     # The names repeat from a search to the next: a trial stopped in the last one would
     # stop this one, if the training does not say it starts.
     Tycho.Control.reset(run)
@@ -172,15 +216,25 @@ defmodule Tycho.Search do
         kind, reason -> {nil, Exception.format_banner(kind, reason)}
       end
 
-    {seen, mode} =
-      Agent.get(state, &{Map.get(&1, run, %{history: [], pruned: false}), &1.mode})
+    {seen, mode, validation} =
+      Agent.get(
+        state,
+        &{Map.get(&1, run, %{measured: [], names: MapSet.new(), pruned: false}), &1.mode,
+         &1.validation}
+      )
 
-    history = Enum.reverse(seen.history)
+    measured = Enum.reverse(seen.measured)
 
-    value =
+    name =
+      metric_name(metric, validation or Enum.any?(measured, &Map.has_key?(&1, "validation_loss")))
+
+    entries = entries(measured, name)
+
+    {value, error, diverged} =
       cond do
-        is_number(returned) -> returned * 1.0
-        true -> history |> Enum.filter(&is_number/1) |> pick(mode)
+        error != nil -> {entries |> finite() |> pick(mode), error, false}
+        is_number(returned) -> {returned * 1.0, nil, false}
+        true -> outcome(entries, seen, {metric, name}, run, returned, mode)
       end
 
     status =
@@ -196,34 +250,118 @@ defmodule Tycho.Search do
       config: config,
       value: value,
       status: status,
-      epochs: length(history),
-      history: history
+      epochs: length(measured),
+      history: history(entries),
+      metric: name
     }
 
     result = if error, do: Map.put(result, :error, error), else: result
+    result = if diverged, do: Map.put(result, :diverged, true), else: result
 
     Tycho.emit(
       if(is_number(value), do: %{"value" => value}, else: %{}),
-      Map.merge(Map.drop(result, [:history]), %{type: :trial_done, search: id, mode: mode})
+      Map.merge(Map.drop(result, [:history, :metric]), %{
+        type: :trial_done,
+        search: id,
+        mode: mode
+      })
     )
 
     result
   end
+
+  # What a trial that returned no number measured: the best of its epochs, or why there is
+  # nothing; a metric that is not a number at the end is a training that diverged.
+  defp outcome(entries, seen, {metric, name}, run, returned, mode) do
+    reported = for {e, i} <- Enum.with_index(entries, 1), e != :absent, do: {e, i}
+    best = reported |> Enum.map(&elem(&1, 0)) |> finite() |> pick(mode)
+    tail = reported |> Enum.reverse() |> Enum.take_while(&(elem(&1, 0) == :nan))
+
+    cond do
+      entries == [] ->
+        {nil,
+         "no epochs under its run name #{inspect(run)}, and it returned #{short(returned)}, " <>
+           "not a number: give the run name to the training (run: run in Tycho.Axon.attach/2)",
+         false}
+
+      reported == [] and metric == :auto and name == "validation_loss" ->
+        {nil, "reported no validation_loss, where other trials did", false}
+
+      reported == [] ->
+        had = seen.names |> Enum.sort() |> Enum.map_join(", ", &inspect/1)
+
+        {nil, "no #{inspect(name)} in its epochs (they had #{had}): give metric: one of those",
+         false}
+
+      tail != [] ->
+        {_, from} = List.last(tail)
+        before = if best, do: " (#{Float.round(best, 4)} before)", else: ""
+
+        {best,
+         "diverged: #{name} was not a number from epoch #{from} of #{length(entries)}#{before}",
+         true}
+
+      true ->
+        {best, nil, false}
+    end
+  end
+
+  defp short(v), do: v |> inspect(limit: 3, printable_limit: 40) |> String.slice(0, 60)
+
+  # A trial whose epochs had no validation loss, where other trials had one, measured
+  # itself on another metric: it cannot be ranked with them.
+  defp one_metric(trials, :auto, true) do
+    Enum.map(trials, fn
+      %{metric: "loss", status: status} = t when status != :failed ->
+        Map.merge(t, %{
+          status: :failed,
+          value: nil,
+          history: [],
+          error: "reported no validation_loss, where other trials did"
+        })
+
+      t ->
+        t
+    end)
+    |> Enum.map(&Map.delete(&1, :metric))
+  end
+
+  defp one_metric(trials, _metric, _validation), do: Enum.map(trials, &Map.delete(&1, :metric))
 
   defp pick([], _mode), do: nil
   defp pick(values, :min), do: Enum.min(values)
   defp pick(values, :max), do: Enum.max(values)
 
   @doc false
-  # The value of the metric in an epoch's measurements (`:auto`: validation loss when
-  # reported, else the loss); nil when missing or not finite.
-  def metric_value(measurements, :auto),
-    do: finite(measurements["validation_loss"] || measurements["loss"])
+  # The measurements an epoch keeps for the metric: under `:auto` the validation loss and
+  # the loss, which one decides once the trials are known.
+  def keys(:auto), do: ["validation_loss", "loss"]
+  def keys(metric), do: [to_string(metric)]
 
-  def metric_value(measurements, metric), do: finite(measurements[to_string(metric)])
+  @doc false
+  # The metric's name: under `:auto` the validation loss, once any epoch reported one.
+  def metric_name(:auto, validation?), do: if(validation?, do: "validation_loss", else: "loss")
+  def metric_name(metric, _), do: to_string(metric)
 
-  defp finite(v) when is_float(v) or is_integer(v), do: v * 1.0
-  defp finite(_), do: nil
+  @doc false
+  # Each epoch's value of the metric: a number, `:nan` when it was not a finite number, or
+  # `:absent` when that epoch did not report it (validated every few epochs).
+  def entries(measured, name) do
+    Enum.map(measured, fn m ->
+      case Map.fetch(m, name) do
+        :error -> :absent
+        {:ok, v} when is_float(v) or is_integer(v) -> v * 1.0
+        {:ok, _} -> :nan
+      end
+    end)
+  end
+
+  @doc false
+  # The curve of a trial: the value of each epoch that reported the metric (nil if not a number).
+  def history(entries),
+    do: for(e <- entries, e != :absent, do: if(e == :nan, do: nil, else: e))
+
+  defp finite(entries), do: Enum.filter(entries, &is_float/1)
 
   defp metric_name(:auto), do: "auto"
   defp metric_name(metric), do: to_string(metric)
@@ -234,9 +372,18 @@ defmodule Tycho.Search do
   ## Listening and pruning
 
   defp prune_options(opts) do
+    warmup = Keyword.get(opts, :prune_warmup, 0.25)
+
+    unless is_number(warmup) and warmup >= 0 and warmup <= 1,
+      do:
+        raise(
+          ArgumentError,
+          "prune_warmup must be a share of the epochs, from 0 to 1, got: #{inspect(warmup)}"
+        )
+
     case Keyword.get(opts, :prune, false) do
       false -> nil
-      :median -> %{warmup: Keyword.get(opts, :prune_warmup, 0.25), min_trials: 4}
+      :median -> %{warmup: warmup, min_trials: 4}
       other -> raise ArgumentError, "prune must be false or :median, got: #{inspect(other)}"
     end
   end
@@ -249,20 +396,32 @@ defmodule Tycho.Search do
         Agent.update(state, fn all ->
           all
           |> Map.update!(:mode, &Tycho.Metric.adopt(&1, given, metric, meta))
-          |> Map.put(run, %{history: [], pruned: false, epochs: meta[:epochs]})
+          |> Map.put(run, %{
+            measured: [],
+            names: MapSet.new(),
+            pruned: false,
+            epochs: meta[:epochs]
+          })
         end)
 
       {true, :epoch} ->
-        value = metric_value(measurements, metric)
+        kept = Map.take(measurements, keys(metric))
 
         stop? =
           Agent.get_and_update(state, fn all ->
             all = Map.update!(all, :mode, &Tycho.Metric.adopt(&1, given, metric, meta))
-            entry = Map.get(all, run, %{history: [], pruned: false, epochs: nil})
-            entry = %{entry | history: [value | entry.history]}
+            all = %{all | validation: all.validation or Map.has_key?(kept, "validation_loss")}
+
+            entry =
+              Map.get(all, run, %{measured: [], names: MapSet.new(), pruned: false, epochs: nil})
+
+            names = for {k, _} <- measurements, is_binary(k), into: entry.names, do: k
+            entry = %{entry | measured: [kept | entry.measured], names: names}
+            name = metric_name(metric, all.validation)
 
             stop? =
-              prune != nil and not entry.pruned and prune?(entry, run, all, all.mode, prune)
+              prune != nil and not entry.pruned and
+                prune?(entry, run, all, all.mode, prune, name)
 
             entry = if stop?, do: %{entry | pruned: true}, else: entry
             {stop?, Map.put(all, run, entry)}
@@ -278,24 +437,25 @@ defmodule Tycho.Search do
   end
 
   # The median stopping rule: worse than the median of the others' best values at the
-  # same epoch.
-  defp prune?(entry, run, all, mode, %{warmup: warmup, min_trials: min_trials}) do
-    k = length(entry.history)
+  # same epoch. Epochs that did not measure the metric (validated every few epochs) wait.
+  defp prune?(entry, run, all, mode, %{warmup: warmup, min_trials: min_trials}, name) do
+    k = length(entry.measured)
     warm = max(2, ceil(warmup * (entry.epochs || 0)))
-    mine = entry.history |> Enum.filter(&is_number/1) |> pick(mode)
+    mine = entries(entry.measured, name)
+    best = mine |> finite() |> pick(mode)
 
     others =
-      for {other, %{history: h}} <- all,
+      for {other, %{measured: m}} <- all,
           other != run,
-          length(h) >= k,
-          best = h |> Enum.reverse() |> Enum.take(k) |> Enum.filter(&is_number/1) |> pick(mode),
+          length(m) >= k,
+          best = m |> Enum.reverse() |> Enum.take(k) |> entries(name) |> finite() |> pick(mode),
           best != nil,
           do: best
 
     cond do
       k < warm or length(others) + 1 < min_trials -> false
-      mine == nil -> true
-      true -> worse?(mine, median(others), mode)
+      best == nil -> Enum.any?(mine, &(&1 == :nan))
+      true -> worse?(best, median(others), mode)
     end
   end
 
@@ -316,6 +476,19 @@ defmodule Tycho.Search do
 
   @doc false
   def normalize_space(space) when is_map(space) or is_list(space) do
+    twice =
+      space
+      |> Enum.map(&to_string(elem(&1, 0)))
+      |> Enum.frequencies()
+      |> Enum.filter(&(elem(&1, 1) > 1))
+
+    if twice != [],
+      do:
+        raise(
+          ArgumentError,
+          "a hyperparameter given twice: #{twice |> Enum.map_join(", ", &elem(&1, 0))}"
+        )
+
     space
     |> Enum.map(fn {name, spec} -> {name, spec(name, spec)} end)
     |> Enum.sort_by(fn {name, _} -> to_string(name) end)
@@ -323,8 +496,12 @@ defmodule Tycho.Search do
 
   defp spec(_name, {:choice, [_ | _]} = spec), do: spec
   defp spec(_name, {:fixed, _} = spec), do: spec
-  defp spec(_name, {:log, lo, hi}) when lo > 0 and hi > lo, do: {:log, lo * 1.0, hi * 1.0}
-  defp spec(_name, {:float, lo, hi}) when hi > lo, do: {:float, lo * 1.0, hi * 1.0}
+
+  defp spec(_name, {:log, lo, hi}) when is_number(lo) and is_number(hi) and lo > 0 and hi > lo,
+    do: {:log, lo * 1.0, hi * 1.0}
+
+  defp spec(_name, {:float, lo, hi}) when is_number(lo) and is_number(hi) and hi > lo,
+    do: {:float, lo * 1.0, hi * 1.0}
 
   defp spec(_name, {:int, lo, hi}) when is_integer(lo) and is_integer(hi) and hi >= lo,
     do: {:int, lo, hi}
@@ -337,6 +514,14 @@ defmodule Tycho.Search do
     do: raise(ArgumentError, "invalid range for #{inspect(name)}: #{inspect(spec)}")
 
   defp spec(_name, [_ | _] = choices), do: {:choice, choices}
+
+  defp spec(name, []),
+    do:
+      raise(
+        ArgumentError,
+        "no choices for #{inspect(name)}: for an empty list as such, {:fixed, []}"
+      )
+
   defp spec(_name, value), do: {:fixed, value}
 
   @doc false
@@ -366,9 +551,9 @@ defmodule Tycho.Search do
       iex> space = %{layers: [1, 2, 3], activation: [:relu, :tanh]}
       iex> Tycho.Search.sample(space, 3, :halton)
       [
-        %{layers: 2, activation: :tanh},
-        %{layers: 3, activation: :relu},
-        %{layers: 1, activation: :tanh}
+        %{layers: 2, activation: :relu},
+        %{layers: 1, activation: :tanh},
+        %{layers: 3, activation: :relu}
       ]
   """
   def sample(space, n, sampler \\ :random, seed \\ 0) do
@@ -418,28 +603,35 @@ defmodule Tycho.Search do
     if length(primes) < dims,
       do: raise(ArgumentError, "the :halton sampler supports up to 15 hyperparameters")
 
-    # The seed shifts every dimension (a Cranley-Patterson rotation), so different seeds
-    # give different, equally even, points.
-    {shifts, _} =
-      Enum.map_reduce(primes, :rand.seed_s(:exsss, {seed, 3, 5}), fn _, st ->
-        :rand.uniform_s(st)
+    # Every digit of every dimension goes through a permutation drawn from the seed (random
+    # digit scrambling, as scipy's). Plain, the dimensions of the larger primes rise together
+    # when there are fewer trials than the prime: with 8 hyperparameters and 10 trials, two
+    # of them moved as one and one covered half of its range.
+    {perms, _} =
+      Enum.map_reduce(primes, :rand.seed_s(:exsss, {seed, 3, 5}), fn p, st ->
+        Enum.map_reduce(1..ceil(53 / :math.log2(p)), st, fn _, st ->
+          {perm, st} = shuffle(Enum.to_list(0..(p - 1)), st)
+          {List.to_tuple(perm), st}
+        end)
       end)
 
-    shifts = if seed == 0, do: List.duplicate(0.0, dims), else: shifts
-
-    for i <- 1..n//1 do
-      primes |> Enum.zip(shifts) |> Enum.map(fn {p, shift} -> frac(halton(i, p) + shift) end)
+    for i <- 0..(n - 1)//1 do
+      Enum.zip_with(primes, perms, &scrambled(i, &1, &2))
     end
   end
 
   defp units(other, _, _, _),
     do: raise(ArgumentError, "sampler must be :random, :latin or :halton, got: #{inspect(other)}")
 
-  defp frac(x), do: x - Float.floor(x)
+  # The radical inverse of i in base p, each digit through its permutation.
+  defp scrambled(i, p, perms) do
+    {x, _, _} =
+      Enum.reduce(perms, {0.0, i, 1 / p}, fn perm, {acc, rest, f} ->
+        {acc + f * elem(perm, rem(rest, p)), div(rest, p), f / p}
+      end)
 
-  defp halton(i, base), do: halton(i, base, 1 / base, 0.0)
-  defp halton(0, _base, _f, acc), do: acc
-  defp halton(i, base, f, acc), do: halton(div(i, base), base, f / base, acc + f * rem(i, base))
+    min(x, 1.0)
+  end
 
   defp shuffle(list, st) do
     {keyed, st} =
@@ -470,7 +662,8 @@ defmodule Tycho.Search do
   ## Results
 
   @doc """
-  The best trial with a value (`nil` if none has one). `mode` is `:min` or `:max`.
+  The best trial with a value (`nil` if none has one), leaving out the failed ones (a
+  training that diverged is one). `mode` is `:min` or `:max`.
 
       iex> trials = [%{run: "a", value: 0.3}, %{run: "b", value: 0.2}, %{run: "c", value: nil}]
       iex> Tycho.Search.best(trials, :min).run
@@ -478,7 +671,7 @@ defmodule Tycho.Search do
   """
   def best(trials, mode) do
     trials
-    |> Enum.filter(&is_number(&1.value))
+    |> Enum.filter(&(is_number(&1.value) and Map.get(&1, :status) != :failed))
     |> case do
       [] -> nil
       ok -> if mode == :min, do: Enum.min_by(ok, & &1.value), else: Enum.max_by(ok, & &1.value)
@@ -488,21 +681,47 @@ defmodule Tycho.Search do
   @doc """
   How much each hyperparameter seems to matter, from 0 to 1, over the completed and
   pruned trials (at least 5; a pruned trial counts with its value when it stopped, which
-  is why it stopped): the multiple correlation between the hyperparameter and the rank of
-  the result, for numbers with a curve through their ranks (a learning rate is often best in
-  the middle of its range), for choices with the mean of each one. It is adjusted for what
-  chance explains, which is a lot when there are few trials or many choices, so one that does
-  nothing is mostly at 0. A trial without a value counts as the worst. Rough, and blind to
-  interactions: a hint of where to look, not a verdict.
+  is why it stopped; one that diverged, or has no value, as the worst): the multiple
+  correlation between the hyperparameter and the rank of the result, for numbers with a
+  curve through their ranks (a learning rate is often best in the middle of its range), for
+  choices with the mean of each one. It is adjusted for what chance explains, so one that
+  does nothing is mostly at 0, but not always: with few trials chance explains a lot.
+  `beyond_chance/3` says which ones chance would not explain. Blind to interactions: a hint
+  of where to look, not a verdict.
   """
   def importance(trials, space, mode) do
-    done = Enum.filter(trials, &(&1.status in [:completed, :pruned]))
+    trials |> fits(space, mode) |> Map.new(fn {name, {r, _p}} -> {name, r} end)
+  end
+
+  @doc """
+  The hyperparameters whose `importance/3` chance would not explain: an F test of each
+  fit, at 5% for all of them together (Bonferroni), names sorted.
+
+  In simulations with ten trials and four hyperparameters that do nothing, one of them
+  reached an importance of 0.5 or more in nearly half of the searches, and stood out from
+  chance in 4 in 100. With thirty trials an effect as large as the noise stands out in 90
+  searches in 100, with ten in 13. On searches of 30 trials over real trainings (six sets of public data), the
+  learning rate stood out in 56 to 98 of 100, a hyperparameter that did nothing in 0 to 2.
+  """
+  def beyond_chance(trials, space, mode) do
+    fits = fits(trials, space, mode)
+
+    for {name, {_r, p}} <- fits, p <= 0.05 / max(map_size(fits), 1), do: name
+  end
+
+  defp fits(trials, space, mode) do
+    done =
+      Enum.filter(trials, &(&1.status in [:completed, :pruned] or Map.get(&1, :diverged, false)))
 
     if length(done) < 5 do
       %{}
     else
       worst = if mode == :min, do: :infinity, else: :neg_infinity
-      scores = done |> Enum.map(&(&1.value || worst)) |> ranks(mode)
+
+      scores =
+        done
+        |> Enum.map(&if(Map.get(&1, :diverged, false), do: worst, else: &1.value || worst))
+        |> ranks(mode)
 
       for {name, spec} <- normalize_space(space), elem(spec, 0) != :fixed, into: %{} do
         values = Enum.map(done, &Map.fetch!(&1.config, name))
@@ -516,7 +735,8 @@ defmodule Tycho.Search do
     key = fn
       :infinity -> {1, 0}
       :neg_infinity -> {1, 0}
-      v -> {0, if(mode == :min, do: v, else: -v)}
+      # + 0.0: -0.0 and 0.0 are a tie.
+      v -> {0, if(mode == :min, do: v, else: -v) * 1.0 + 0.0}
     end
 
     numeric_ranks(Enum.map(values, key))
@@ -550,12 +770,12 @@ defmodule Tycho.Search do
       end)
       |> Enum.sum()
 
-    if total > 0, do: beyond_chance(between / total, length(scores), terms), else: 0.0
+    if total > 0, do: fit(between / total, length(scores), terms), else: {0.0, 1.0}
   end
 
   # The logs have the same ranks, so the scale makes no difference here.
   defp score(_, values, scores) do
-    x = values |> Enum.map(&{0, &1}) |> numeric_ranks() |> centered()
+    x = values |> Enum.map(&{0, &1 * 1.0 + 0.0}) |> numeric_ranks() |> centered()
     x2 = x |> Enum.map(&(&1 * &1)) |> centered()
     y = centered(scores)
 
@@ -570,19 +790,26 @@ defmodule Tycho.Search do
       terms
       |> Enum.map(&(dot(&1, y) ** 2 / dot(&1, &1) / dot(y, y)))
       |> Enum.sum()
-      |> beyond_chance(length(y), length(terms))
+      |> fit(length(y), length(terms))
     else
-      0.0
+      {0.0, 1.0}
     end
   end
 
   # The adjusted multiple correlation, from the share of the variance that `terms` explain of
-  # `n` trials: with nothing left to judge by, 0.
-  defp beyond_chance(_share, n, terms) when terms == 0 or n - terms - 1 <= 0, do: 0.0
+  # `n` trials, and the F test's p of that share; with nothing left to judge by, {0, 1}.
+  defp fit(_share, n, terms) when terms == 0 or n - terms - 1 <= 0, do: {0.0, 1.0}
 
-  defp beyond_chance(share, n, terms) do
-    adjusted = 1 - (1 - share) * (n - 1) / (n - terms - 1)
-    adjusted |> max(0.0) |> min(1.0) |> :math.sqrt() |> Float.round(6)
+  defp fit(share, n, terms) do
+    rest = n - terms - 1
+    adjusted = 1 - (1 - share) * (n - 1) / rest
+
+    p =
+      if share >= 1,
+        do: 0.0,
+        else: Tycho.Seeds.f_tail(share / terms / ((1 - share) / rest), terms, rest)
+
+    {adjusted |> max(0.0) |> min(1.0) |> :math.sqrt() |> Float.round(6), p}
   end
 
   defp centered(values) do
@@ -597,11 +824,17 @@ defmodule Tycho.Search do
   for `Kino.DataTable.new/1` or a CSV.
   """
   def rows(%{trials: trials, mode: mode}) do
+    own = ~w(trial value status epochs)
+
     trials
     |> Enum.sort_by(&{&1.value == nil, if(mode == :min, do: &1.value, else: -(&1.value || 0))})
     |> Enum.map(fn t ->
       t.config
-      |> Map.new(fn {k, v} -> {to_string(k), label(v)} end)
+      |> Map.new(fn {k, v} ->
+        k = to_string(k)
+        # A hyperparameter named like a column of the trial keeps its own column.
+        {if(k in own, do: "hyperparameter #{k}", else: k), label(v)}
+      end)
       |> Map.merge(%{
         "trial" => t.trial,
         "value" => t.value,
