@@ -29,14 +29,19 @@ defmodule Tycho.LRFinder do
 
   ## Result
 
-  `%{points: [%{lr, loss, smooth}], suggestion: lr, clear: boolean, steepest: lr,
-  min_loss: lr}`:
+  `%{points: [%{lr, loss, smooth}], suggestion: lr, clear: boolean, lowest_at_end: boolean,
+  steepest: lr, min_loss: lr}`:
 
     * `suggestion`: the rate of the lowest loss divided by 10 (also under `min_loss`). The
       lowest loss is right before the explosion, and a training needs a margin;
     * `clear`: whether the loss fell by more than the noise from batch to batch. When it is
       `false` the test learned nothing, and the suggestion is chance: give it more `:steps`,
-      or a larger `:max`;
+      or a larger `:max`; if the loss rose from the first rates, a smaller `:min`;
+    * `lowest_at_end`: whether the lowest loss is among the last rates of the test (its
+      last 5%, two points at least). Then the test did not reach the rates that are too
+      big, or only in its last steps, and a training at the suggestion may diverge: it did
+      in 10 of the 11 such tests over 24 trainings on public data (a loss that falls to
+      nearly 0 on most batches, as with rare classes, hides it). Take a smaller rate;
     * `steepest`: where the loss falls fastest, a common rule too, by the slope of a fifth
       of the test. `nil` when the loss never fell.
 
@@ -64,25 +69,47 @@ defmodule Tycho.LRFinder do
       stop_factor = Keyword.get(opts, :stop_factor, 4)
       run = Keyword.get(opts, :run)
 
-      unless min > 0 and max > min and steps >= 10,
-        do: raise(ArgumentError, "need 0 < :min < :max and :steps >= 10")
+      unless is_number(min) and is_number(max) and min >= 1.0e-30 and max > min and max <= 1.0e30,
+        do:
+          raise(
+            ArgumentError,
+            "need numbers 0 < :min < :max, from 1.0e-30 to 1.0e30, got: min #{inspect(min)}, max #{inspect(max)}"
+          )
+
+      unless is_integer(steps) and steps >= 10,
+        do:
+          raise(ArgumentError, ":steps must be an integer of 10 or more, got: #{inspect(steps)}")
+
+      unless is_number(stop_factor) and stop_factor > 1,
+        do:
+          raise(
+            ArgumentError,
+            ":stop_factor must be a number above 1 (a multiple of the lowest loss), got: #{inspect(stop_factor)}"
+          )
+
+      if Enum.empty?(data), do: raise(ArgumentError, "the data has no batches")
 
       ratio = max / min
       lr_at = fn count -> min * :math.pow(ratio, count / (steps - 1)) end
       schedule = fn count -> Nx.multiply(min, Nx.pow(ratio, Nx.divide(count, steps - 1))) end
       optimizer = optimizer(Keyword.get(opts, :optimizer, :adam), schedule)
 
-      {:ok, acc} = Agent.start_link(fn -> %{points: [], avg: 0.0, best: nil, prev: {0, 0.0}} end)
+      {:ok, acc} = Agent.start_link(fn -> %{points: [], avg: 0.0, best: nil} end)
 
       record = fn state ->
-        %{i: i, loss: running} = state.step_state
-        i = Nx.to_number(i)
-        total = Nx.to_number(running) * i
+        # The trainer keeps a running average of the loss. Set back to nothing after every
+        # step, it is the loss of the last batch: the same, to the last bit. (Taken out of
+        # the average instead, a loss near 0 came out below 0, by the rounding of the rest.)
+        %{i: i, loss: running} = step = state.step_state
+        batch = Nx.to_number(running)
+
+        state = %{
+          state
+          | step_state: %{step | i: Nx.multiply(i, 0), loss: Nx.multiply(running, 0)}
+        }
 
         result =
           Agent.get_and_update(acc, fn a ->
-            {i0, total0} = a.prev
-            batch = if is_number(total) and i > i0, do: (total - total0) / (i - i0), else: :nan
             n = length(a.points)
             lr = lr_at.(n)
 
@@ -99,8 +126,7 @@ defmodule Tycho.LRFinder do
               # A spike would squash the rest of the chart.
               shown = min(batch, above.(first))
 
-              {{point, shown, stop},
-               %{a | points: points, avg: avg, best: best, prev: {i, total}}}
+              {{point, shown, stop}, %{a | points: points, avg: avg, best: best}}
             else
               {{nil, nil, true}, a}
             end
@@ -108,6 +134,13 @@ defmodule Tycho.LRFinder do
 
         case result do
           {nil, _, _} ->
+            if Agent.get(acc, &(&1.points == [])) do
+              raise ArgumentError,
+                    "the loss was #{inspect(batch)} from the first step, at a learning rate of " <>
+                      "#{min}: nothing to measure. Look for NaN in the data, or a loss that cannot " <>
+                      "be computed on it"
+            end
+
             {:halt_loop, state}
 
           {point, shown, stop} ->
@@ -159,17 +192,35 @@ defmodule Tycho.LRFinder do
       end
     end
 
-    defp optimizer(name, schedule) when is_atom(name),
-      do: apply(Polaris.Optimizers, name, [[learning_rate: schedule]])
+    defp optimizer(name, schedule) when is_atom(name) do
+      Code.ensure_loaded(Polaris.Optimizers)
+
+      unless function_exported?(Polaris.Optimizers, name, 1),
+        do: raise(ArgumentError, "no optimizer #{inspect(name)} in Polaris.Optimizers")
+
+      apply(Polaris.Optimizers, name, [[learning_rate: schedule]])
+    end
 
     defp optimizer(fun, schedule) when is_function(fun, 1), do: fun.(schedule)
+
+    defp optimizer(other, _schedule) do
+      ready = if is_tuple(other), do: " A ready optimizer keeps its own learning rate.", else: ""
+
+      raise ArgumentError,
+            "optimizer: takes a name from Polaris.Optimizers (:adam) or a function that " <>
+              "takes the learning-rate schedule, as &Polaris.Optimizers.sgd(learning_rate: &1, " <>
+              "momentum: 0.9), got: #{inspect(other)}." <> ready
+    end
   end
 
   @doc """
-  The suggestions for a list of `%{lr, smooth}` points (see the moduledoc). Works on
-  points from anywhere, e.g. a range test you ran yourself.
+  The suggestions for a list of `%{lr, smooth}` points (see the moduledoc), `:loss` too
+  when there is one. Works on points from anywhere, e.g. a range test you ran yourself, or
+  the events of one read back (their keys are strings). They are taken in the order of
+  their rates, and a point whose loss is not a number (where it diverged) is left out.
   """
   def suggest(points) do
+    points = points |> Enum.flat_map(&point/1) |> Enum.sort_by(& &1.lr)
     # The live curve is an exponential moving average, which lags: on it the fall seems
     # to happen at higher rates than it really does. The suggestions use a centered
     # moving average of the raw loss instead, which has no lag.
@@ -189,12 +240,17 @@ defmodule Tycho.LRFinder do
 
     min_loss = min_point && min_point.lr / 10
 
+    # Points after the lowest: none or few, and the test did not see where the rates are too
+    # big, or only in its last steps.
+    beyond = length(usable) - length(upto)
+
     %{
       points: points,
       steepest: steepest(upto, max(5, div(length(points), 5))),
       min_loss: min_loss,
       suggestion: min_loss,
-      clear: min_point != nil and clear?(points, min_point.lr)
+      clear: min_point != nil and clear?(points, min_point.lr),
+      lowest_at_end: min_point != nil and beyond < max(2, div(length(points), 20))
     }
   end
 
@@ -236,6 +292,18 @@ defmodule Tycho.LRFinder do
       error = :math.sqrt(noise / length(first) + max(noise, variance(around)) / length(around))
       mean(first) - mean(around) > @clear * error
     end
+  end
+
+  defp point(p) do
+    get = fn key -> Map.get(p, key, Map.get(p, to_string(key))) end
+    taken = for key <- [:lr, :loss, :smooth], v = get.(key), into: %{}, do: {key, v}
+
+    taken = Map.put_new(taken, :smooth, taken[:loss])
+
+    if Enum.all?(Map.values(taken), &is_number/1) and is_number(taken[:lr]) and
+         is_number(taken[:smooth]),
+       do: [taken],
+       else: []
   end
 
   defp mean(list), do: Enum.sum(list) / length(list)

@@ -142,6 +142,14 @@ it, and those that were wrong too often were fixed.
 
 **Did not say it, and should have**
 
+* **A learning rate that diverges**, from `Tycho.LRFinder`: when the loss falls to nearly 0
+  on most batches (a rare class), the test can end with its loss still at its lowest, and the
+  suggestion was then a tenth of the last rates, in green. Over 24 trainings on public data,
+  10 of the 11 such suggestions diverged when trained, all with `clear: true` (0.3.0 said
+  that every bad rate came from a test without a clear fall). The result now has
+  `lowest_at_end`, and the chart says the rate may diverge. Of the other tests, none
+  suggested a rate that diverged; the guide gives how well they trained.
+
 * **Validated every few epochs**, in `Tycho.Search`: without `metric:`, an epoch without a
   validation loss counted with its training loss, far lower. The best trial and what
   mattered followed the training loss: a hyperparameter that only moved it had an
@@ -220,6 +228,10 @@ it, and those that were wrong too often were fixed.
 
 **Broke, or lost something**
 
+* `Tycho.LRFinder.run/3` with `stop_factor: nil` killed the process that called it; with a
+  loss that is not a number from the first step, or `max: 1.0e308`, it raised an
+  arithmetic error.
+
 * `Tycho.Search` with `sampler: :halton` and six hyperparameters or more: the dimensions of
   the larger primes rose together when there were fewer trials than the prime (with eight
   and ten trials, two of them moved as one and one covered half of its range); with eight
@@ -264,6 +276,15 @@ it, and those that were wrong too often were fixed.
   A run started again counts its steps from 0.
 
 **Other fixes**
+
+* `Tycho.LRFinder` took the loss of each batch back out of the trainer's running average, in
+  32-bit floats: a loss near 0 after larger ones came out wrong, below 0 in 26 of 120 tests
+  (on two sets of six), and the test then stopped by its rule for losses below zero, in 5
+  of them 1 to 60 steps later. Each point now has the loss of its batch, to the last bit. Options it cannot use (`steps: 10.5`, `stop_factor: 1`, an
+  optimizer already built, which keeps its own rate) are said; `suggest/1` takes points in
+  any order, with the string keys of recorded events, and leaves out those that are not a
+  number. A chart whose place another one took says so, as the other widgets do, and "no
+  clear fall" no longer says to try more steps, which was not always the way.
 
 * `Tycho.Search`: `trials:` of 0 raised an arithmetic error with `:latin`, -1 ran nothing,
   2.5 or `nil` raised about ranges; a hyperparameter given twice kept the last silently; an

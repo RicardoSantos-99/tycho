@@ -1,6 +1,9 @@
 defmodule Tycho.LRFinderTest do
   use ExUnit.Case, async: false
+  import Kino.Test
   alias Tycho.LRFinder
+
+  setup :configure_livebook_bridge
 
   test "suggest takes the rate of the lowest loss, with a margin" do
     lrs = for i <- 0..40, do: 1.0e-5 * :math.pow(10, i / 8)
@@ -20,8 +23,15 @@ defmodule Tycho.LRFinderTest do
     assert r.steepest > 1.0e-4 and r.steepest < 1.0e-1
     assert_in_delta :math.log10(r.min_loss), -2, 0.2
     assert r.suggestion == r.min_loss and r.clear
+    refute r.lowest_at_end
 
-    assert %{suggestion: nil, steepest: nil, clear: false} = LRFinder.suggest([])
+    # Still falling at the last rate: where the rates are too big was not seen.
+    falling = for lr <- lrs, do: %{lr: lr, smooth: 1.0 - :math.log10(lr) / 10}
+    assert %{lowest_at_end: true, clear: true} = LRFinder.suggest(falling)
+
+    assert %{suggestion: nil, steepest: nil, clear: false, lowest_at_end: false} =
+             LRFinder.suggest([])
+
     assert %{clear: false} = LRFinder.suggest([%{lr: 0.1, smooth: 1.0}])
   end
 
@@ -97,7 +107,16 @@ defmodule Tycho.LRFinderTest do
     marks = &Tycho.Kino.LRFinder.marks/1
     assert [%{lr: 0.01, label: "suggested 1.0e-02"}] = marks.(%{suggestion: 0.01, clear: true})
     assert [%{lr: 0.01, label: label}] = marks.(%{suggestion: 0.01, clear: false})
-    assert label =~ "no clear fall"
+    assert label == "no clear fall: the suggestion is chance"
+
+    assert [%{kind: "unclear", label: "lowest at the end: 1.0e-02 may diverge"}] =
+             marks.(%{suggestion: 0.01, clear: true, lowest_at_end: true})
+
+    # The label on the side of its rule with room for it.
+    points = for x <- [-6, -3, 1], do: %{lr: :math.pow(10, x)}
+    assert [%{side: "left"}] = marks.(%{suggestion: 1.0, clear: true, points: points})
+    assert [%{side: "right"}] = marks.(%{suggestion: 1.0e-3, clear: true, points: points})
+
     assert marks.(%{suggestion: nil, clear: false}) == []
   end
 
@@ -108,5 +127,93 @@ defmodule Tycho.LRFinderTest do
     Tycho.emit(%{}, %{type: :lr_range_done, result: %{suggestion: 0.01, min_loss: 0.002}})
     assert %Kino.JS.Live{} = chart
     Tycho.stop(:test_lr_chart)
+  end
+
+  test "a chart whose place another one took says so on itself" do
+    old = Tycho.Kino.LRFinder.new(id: :test_lr_replaced)
+    connect(old)
+    _new = Tycho.Kino.LRFinder.new(id: :test_lr_replaced)
+    assert_broadcast_event(old, "push", %{dataset: "notes", data: [%{text: text}]})
+    assert text =~ "no longer follows" and text =~ "id: :second"
+    assert text |> String.split("\n") |> Enum.all?(&(String.length(&1) <= 90))
+    Tycho.stop(:test_lr_replaced)
+  end
+
+  # Before each step the trainer averages the loss of every batch so far, in 32-bit floats;
+  # a loss near 0 after a large one, taken back out of that average, came out below 0.
+  test "each point has the loss of its batch, to the last bit" do
+    x = Nx.iota({40, 1}, type: :f32)
+    # The first batch far off, the others almost right.
+    y = Nx.concatenate([Nx.broadcast(300.0, {4, 1}), Nx.broadcast(1.0e-3, {36, 1})])
+    data = Enum.zip(Nx.to_batched(x, 4) |> Enum.to_list(), Nx.to_batched(y, 4) |> Enum.to_list())
+
+    model =
+      Axon.input("x", shape: {nil, 1})
+      |> Axon.dense(1, kernel_initializer: :zeros, bias_initializer: :zeros)
+
+    # The weights never move: the prediction is 0, the loss of a batch the mean of y².
+    still = fn schedule ->
+      Polaris.Optimizers.sgd(learning_rate: &Nx.multiply(schedule.(&1), 0))
+    end
+
+    r =
+      LRFinder.run(model, data,
+        loss: :mean_squared_error,
+        optimizer: still,
+        steps: 30,
+        stop_factor: 1.0e9
+      )
+
+    expected =
+      for {_, b} <- Stream.cycle(data) |> Enum.take(30),
+          do: b |> Nx.pow(2) |> Nx.mean() |> Nx.to_number()
+
+    assert Enum.map(r.points, & &1.loss) == expected
+  end
+
+  test "options it cannot use, and a loss that is not a number from the start, are said" do
+    {x, _} = Nx.Random.uniform(Nx.Random.key(0), shape: {64, 2})
+
+    data =
+      Enum.zip(Nx.to_batched(x, 16) |> Enum.to_list(), Nx.to_batched(x, 16) |> Enum.to_list())
+
+    model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(2)
+    run = &LRFinder.run(model, data, Keyword.merge([loss: :mean_squared_error], &1))
+
+    for {opts, text} <- [
+          {[steps: 10.5], ":steps must be an integer of 10 or more, got: 10.5"},
+          {[steps: nil], ":steps must be an integer"},
+          {[min: 0], "need numbers 0 < :min < :max"},
+          {[max: :infinity], "got: min 1.0e-6, max :infinity"},
+          {[max: 1.0e308], "from 1.0e-30 to 1.0e30"},
+          {[stop_factor: 1], ":stop_factor must be a number above 1"},
+          {[stop_factor: nil], ":stop_factor must be a number above 1"},
+          {[optimizer: :nope], "no optimizer :nope in Polaris.Optimizers"},
+          {[optimizer: Polaris.Optimizers.adam(learning_rate: 0.01)],
+           "keeps its own learning rate"},
+          {[optimizer: "adam"], "got: \"adam\""},
+          {[
+             loss: fn y, p ->
+               Nx.add(Axon.Losses.mean_squared_error(y, p, reduction: :mean), Nx.Constants.nan())
+             end
+           ], "the loss was :nan from the first step"}
+        ] do
+      assert_raise ArgumentError, ~r/#{Regex.escape(text)}/, fn -> run.(opts) end
+    end
+
+    assert_raise ArgumentError, "the data has no batches", fn ->
+      LRFinder.run(model, [], loss: :mean_squared_error)
+    end
+  end
+
+  test "suggest takes the points in any order, with string keys, and leaves out NaN" do
+    points = noisy(100, fn x -> if x < -3, do: 0.0, else: 0.8 - (x + 1) ** 2 / 5 end)
+    r = LRFinder.suggest(points)
+    strings = for p <- points, do: Map.new(p, fn {k, v} -> {to_string(k), v} end)
+    nan = List.insert_at(points, 40, %{lr: 1.0e-3, loss: :nan, smooth: :nan})
+
+    for other <- [Enum.shuffle(points), strings, nan] do
+      assert Map.delete(LRFinder.suggest(other), :points) == Map.delete(r, :points)
+    end
   end
 end

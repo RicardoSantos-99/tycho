@@ -26,6 +26,23 @@ to fall by more than the noise from batch to batch. The chart then says "no clea
 `result.clear` is `false`: the suggestion is chance, and the same test with `steps: 300`
 tells more.
 
+When the loss is still at its lowest among the last rates of the test, the test did not see
+where the rates become too big, or only in its last steps: `result.lowest_at_end` is `true`,
+and the chart says the rate may diverge. It happens when the loss falls to nearly 0 on most
+batches, as with a rare class: the batches that a large rate throws off are not in the test.
+In our trainings, 10 of the 11 such suggestions diverged. Take a smaller rate.
+
+How good is the suggestion? We trained 24 networks on public data (nine sets, from a linear
+model to a convolutional one, with Adam, AdamW, RMSprop and SGD with and without momentum),
+each at 23 rates a quarter of a decade apart, and ran the test 10 times on each. Of the tests
+of 100 steps with neither warning, the suggested rate learned at least 90% of what the best
+of those rates learned (the loss on held-out rows, at the best epoch) in 79%, and at least
+half in 94%; none diverged. With 300 steps, 82% and 97%. When it missed, it was mostly too
+small: it was a third of the best rate in the median, so twice or ten times more is worth a
+try. The test starts from random weights, and runs on the same batches suggested rates
+apart by a third of a decade in the median, by up to a decade and a half (more, when the
+loss did not clearly fall).
+
 ## The optimizer race
 
 ```elixir

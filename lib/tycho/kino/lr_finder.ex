@@ -3,7 +3,8 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     @moduledoc """
     The chart of the learning-rate range test (`Tycho.LRFinder.run/3`), drawn while it
     runs: loss by learning rate on a log scale, raw (faint) and smoothed, with the
-    suggestion marked at the end, or that the loss did not clearly fall. Create it before
+    suggestion marked at the end: in green, or in gray when the loss did not clearly fall,
+    or was lowest at the end of the test (a rate that may diverge). Create it before
     running the finder.
 
         Tycho.Kino.LRFinder.new()
@@ -19,6 +20,20 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       Tycho.Args.options!(opts, ~w(run id)a, "Tycho.Kino.LRFinder.new/1")
       id = Keyword.get(opts, :id, :tycho_lr_finder)
       x = [field: "lr", type: :quantitative, title: "learning rate", scale: [type: :log]]
+
+      label = fn align, dx, side ->
+        Vl.new()
+        |> Vl.data(name: "marks")
+        |> Vl.transform(filter: "datum.side == '#{side}'")
+        |> Vl.mark(:text, align: align, dx: dx, y: 10, font_weight: :bold)
+        |> Vl.encode(:x, x)
+        |> Vl.encode_field(:text, "label")
+        |> Vl.encode_field(:color, "kind",
+          type: :nominal,
+          legend: nil,
+          scale: [domain: ["suggestion", "unclear"], range: ["#16a34a", "#9ca3af"]]
+        )
+      end
 
       chart =
         Vl.new(width: 600, height: 280, title: "Learning-rate range test")
@@ -51,16 +66,24 @@ if Code.ensure_loaded?(Kino.VegaLite) do
             title: nil,
             scale: [domain: ["suggestion", "unclear"], range: ["#16a34a", "#9ca3af"]]
           ),
+          # The label beside its rule, on the side with room for it.
+          label.(:left, 4, "right"),
+          label.(:right, -4, "left"),
+          # What the chart says of itself, at its bottom left, where the loss of the first
+          # rates is seldom.
           Vl.new()
-          |> Vl.data(name: "marks")
-          |> Vl.mark(:text, align: :left, dx: 4, y: 10, font_weight: :bold)
-          |> Vl.encode(:x, x)
-          |> Vl.encode_field(:text, "label")
-          |> Vl.encode_field(:color, "kind",
-            type: :nominal,
-            legend: nil,
-            scale: [domain: ["suggestion", "unclear"], range: ["#16a34a", "#9ca3af"]]
+          |> Vl.data(name: "notes")
+          |> Vl.mark(:text,
+            align: :left,
+            baseline: :top,
+            x: 6,
+            # Its three lines go down from here, and end above the axis.
+            y: 232,
+            line_break: "\n",
+            font_weight: :bold,
+            color: "#b45309"
           )
+          |> Vl.encode_field(:text, "text")
         ])
         |> Kino.VegaLite.new()
 
@@ -82,20 +105,58 @@ if Code.ensure_loaded?(Kino.VegaLite) do
           _, _ ->
             :ok
         end,
-        Keyword.take(opts, [:run])
+        Keyword.take(opts, [:run]) ++
+          [
+            replaced: fn ->
+              Kino.VegaLite.push(chart, %{text: wrap(Tycho.Kino.Assets.replaced())},
+                dataset: "notes"
+              )
+            end
+          ]
       )
 
       chart
     end
 
+    # Lines of about 90 characters, for the width of the chart.
+    defp wrap(text) do
+      text
+      |> String.split(" ")
+      |> Enum.chunk_while(
+        "",
+        fn word, line ->
+          cond do
+            line == "" -> {:cont, word}
+            String.length(line) + 1 + String.length(word) > 90 -> {:cont, line, word}
+            true -> {:cont, line <> " " <> word}
+          end
+        end,
+        &{:cont, &1, ""}
+      )
+      |> Enum.join("\n")
+    end
+
     @doc false
     def marks(%{suggestion: nil}), do: []
 
-    def marks(%{clear: false, suggestion: lr}),
-      do: [%{lr: lr, kind: "unclear", label: "no clear fall: try more steps"}]
+    def marks(%{suggestion: lr} = result) do
+      {kind, label} =
+        cond do
+          result[:clear] == false -> {"unclear", "no clear fall: the suggestion is chance"}
+          result[:lowest_at_end] -> {"unclear", "lowest at the end: #{fmt_lr(lr)} may diverge"}
+          true -> {"suggestion", "suggested #{fmt_lr(lr)}"}
+        end
 
-    def marks(%{suggestion: lr}),
-      do: [%{lr: lr, kind: "suggestion", label: "suggested #{fmt_lr(lr)}"}]
+      [%{lr: lr, kind: kind, label: label, side: side(lr, result[:points])}]
+    end
+
+    # Right of the rule, unless it is in the last third of the rates shown.
+    defp side(lr, [_, _ | _] = points) do
+      {low, high} = points |> Enum.map(&:math.log10(&1.lr)) |> Enum.min_max()
+      if high > low and (:math.log10(lr) - low) / (high - low) > 2 / 3, do: "left", else: "right"
+    end
+
+    defp side(_, _), do: "right"
 
     defp fmt_lr(lr), do: :erlang.float_to_binary(lr / 1, [{:scientific, 1}])
   end
