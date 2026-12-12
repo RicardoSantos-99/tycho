@@ -58,6 +58,11 @@ defmodule Tycho.Recorder do
   @annotation [:tycho_annotation, :train_viz_annotation]
   @control [:tycho_control, :train_viz_control]
   @control_poll 500
+  # After the end of the run, the findings that widgets report a moment later (they
+  # measure each epoch in their own process): kept until none has come for this long, and
+  # for this long at most.
+  @late 2_000
+  @late_max 30_000
   # Frames larger than this are events with weights: skipped when only listing runs.
   @small 65_536
 
@@ -71,7 +76,10 @@ defmodule Tycho.Recorder do
     * `:model`: an Axon model or a topology, saved in the header so widgets can be
       built from the recording alone (see `info/1`);
     * `:until`: `:done` (default) stops by itself when the run ends (the `:done`
-      event of `Tycho.Axon.attach/2`); `:stop` waits for `stop/1`;
+      event of `Tycho.Axon.attach/2`); when analyses reported findings during the run, once
+      those that widgets report a moment after the last epoch are in (until none has come
+      for 2 seconds, 30 at most);
+      `:stop` waits for `stop/1`;
     * `:id`: listener id (default: one per path);
     * `:hyperparams`, `:note`, `:tags`: describe the run (the hyperparameters given to
       `Tycho.Axon.attach/2` are taken from its events as well);
@@ -621,7 +629,8 @@ defmodule Tycho.Recorder do
 
           event = {measurements, meta, has}
 
-          # The end of the run is synchronous: when training returns, the file is complete.
+          # The end of the run is synchronous: when training returns, the file has all of its
+          # events (and late findings are added for a moment, see :until).
           if meta[:type] == :done and until == :done,
             do: call(me, {:event, event, :last}),
             else: GenServer.cast(me, {:event, event})
@@ -637,6 +646,8 @@ defmodule Tycho.Recorder do
        owner: owner,
        started: false,
        ended: nil,
+       closing: nil,
+       reported: false,
        session: session,
        start: System.monotonic_time(:millisecond),
        summary: Tycho.Run.summary_new(),
@@ -653,8 +664,11 @@ defmodule Tycho.Recorder do
     {:noreply, %{state | control_offset: offset}}
   end
 
-  # The training was stopped from outside (the cell was interrupted): no more events.
-  def handle_info({:DOWN, _ref, :process, owner, _reason}, %{owner: owner} = state),
+  def handle_info({:close, at}, %{closing: {_run, at, _}} = state), do: {:stop, :normal, state}
+
+  # The training was stopped from outside (the cell was interrupted): no more events. Once
+  # it ended, its process may end too: the late findings are still taken.
+  def handle_info({:DOWN, _ref, :process, owner, _reason}, %{owner: owner, closing: nil} = state),
     do: {:stop, :normal, %{state | ended: :interrupted}}
 
   def handle_info(_msg, state), do: {:noreply, state}
@@ -684,6 +698,18 @@ defmodule Tycho.Recorder do
   end
 
   @impl true
+  # After the end of the run, only the findings reported on it.
+  def handle_cast({:event, {_, meta, _} = event}, %{closing: {run, _, deadline}} = state) do
+    if meta[:type] == :findings and meta[:run] in [run, nil] do
+      case record(state, event) do
+        {:ok, state} -> {:noreply, close_later(state, run, deadline)}
+        {:error, state} -> {:stop, :normal, state}
+      end
+    else
+      {:noreply, state}
+    end
+  end
+
   # The process that trains starts over: this training raised, and said nothing. The new
   # one has a recorder of its own.
   def handle_cast({:event, {_, %{type: :start}, _}}, %{owner: owner, started: true} = state)
@@ -698,9 +724,23 @@ defmodule Tycho.Recorder do
   end
 
   @impl true
-  def handle_call({:event, event, :last}, _from, state) do
-    {_, state} = record(state, event)
-    {:stop, :normal, :ok, state}
+  def handle_call({:event, {_, meta, _} = event, :last}, _from, state) do
+    case record(state, event) do
+      # Analyses reported findings during the run: those of its last epoch may still come.
+      {:ok, %{reported: true} = state} ->
+        deadline = System.monotonic_time(:millisecond) + @late_max
+        {:reply, :ok, close_later(state, meta[:run], deadline)}
+
+      {_, state} ->
+        {:stop, :normal, :ok, state}
+    end
+  end
+
+  defp close_later(state, run, deadline) do
+    at = make_ref()
+    wait = min(@late, max(deadline - System.monotonic_time(:millisecond), 0))
+    Process.send_after(self(), {:close, at}, wait)
+    %{state | closing: {run, at, deadline}}
   end
 
   @impl true
@@ -726,7 +766,14 @@ defmodule Tycho.Recorder do
     case write(state.file, {t, measurements, meta}) do
       :ok ->
         summary = Tycho.Run.summary_add(state.summary, t, measurements, meta, has)
-        {:ok, %{state | summary: summary, started: state.started or meta[:type] == :start}}
+
+        {:ok,
+         %{
+           state
+           | summary: summary,
+             started: state.started or meta[:type] == :start,
+             reported: state.reported or meta[:type] == :findings
+         }}
 
       {:error, reason} ->
         Logger.error(

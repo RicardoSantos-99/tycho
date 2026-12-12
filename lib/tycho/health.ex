@@ -96,7 +96,7 @@ defmodule Tycho.Health do
         )
 
     %{
-      loss: to_string(Keyword.get(opts, :loss, "loss")),
+      loss: to_string(opts[:loss] || "loss"),
       dead: dead,
       group: Keyword.get(opts, :group, :auto),
       topology: topology,

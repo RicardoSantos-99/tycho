@@ -8,6 +8,13 @@ defmodule Tycho.DiagnosisTest do
   defp epoch(state, e, loss, run \\ "d"),
     do: Diagnosis.observe(state, %{"loss" => loss}, %{type: :epoch, epoch: e, run: run})
 
+  defp self_pid, do: :persistent_term.get({__MODULE__, :test})
+
+  setup do
+    :persistent_term.put({__MODULE__, :test}, self())
+    :ok
+  end
+
   defp reported(source, findings, opts),
     do: Map.merge(%{type: :findings, source: source, findings: findings}, Map.new(opts))
 
@@ -101,6 +108,122 @@ defmodule Tycho.DiagnosisTest do
       Diagnosis.observe(state, %{}, reported("calibration", [other], key: :by_class, epoch: 2))
 
     assert length(Diagnosis.findings(state)) == 2
+  end
+
+  test "a recording waits a moment for the findings reported after its last epoch",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "late.tycho")
+    Tycho.record(path, run: "late")
+    Tycho.emit(%{}, %{type: :start, run: "late", epochs: 1})
+    f = fn e -> [%{id: "x", level: "warning", title: "As of #{e}", detail: ""}] end
+    Diagnosis.report(:slices, f.(0), run: "late", epoch: 0)
+    Tycho.emit(%{}, %{type: :done, run: "late", status: :completed, epoch: 1})
+
+    # A widget measures in its own process: its last epoch comes after the end.
+    Process.sleep(300)
+    Diagnosis.report(:slices, f.(1), run: "late", epoch: 1)
+    Tycho.emit(%{}, %{type: :epoch, epoch: 2, run: "late"})
+    Process.sleep(2_500)
+
+    assert [%{title: "As of 1", epoch: 1}] = Tycho.diagnose(path).findings
+    assert [%{status: :completed, epochs: 0}] = Tycho.Runs.read(path)
+  end
+
+  test "takes what it can of findings of one's own, and says what it cannot" do
+    odd = [
+      "text",
+      nil,
+      [id: "kw"],
+      %{id: 1, level: :critical, title: 42, detail: %{a: 1}, hint: {:x}},
+      %{}
+    ]
+
+    s = Diagnosis.summary(Diagnosis.observe(Diagnosis.new(), %{}, reported("x", odd, [])))
+
+    assert [
+             %{id: "1", level: "critical", title: "42", detail: "%{a: 1}", hint: "{:x}"},
+             %{id: "finding", level: "info", title: "", detail: "", hint: nil}
+           ] = s.findings
+
+    assert_raise ArgumentError, ~r/takes a list of findings/, fn ->
+      Diagnosis.report(:data, nil)
+    end
+
+    assert_raise ArgumentError, ~r/takes a list of findings/, fn ->
+      Diagnosis.report(:data, ["leak"])
+    end
+
+    assert_raise ArgumentError, ~r/named by its id/, fn -> Diagnosis.act(%{1 => :stop}) end
+    assert_raise ArgumentError, ~r/map a finding's id/, fn -> Diagnosis.act(nil) end
+
+    # loss: nil is the default name.
+    s =
+      Diagnosis.new(loss: nil)
+      |> Diagnosis.observe(%{"loss" => 1.0}, %{type: :step, step: 1, epoch: 0})
+
+    assert s.health.loss == "loss"
+  end
+
+  test "an action that fails is said, and the others still act" do
+    import ExUnit.CaptureLog
+    me = self()
+
+    log =
+      capture_log(fn ->
+        pid =
+          Diagnosis.act(
+            %{
+              "a" => [fn _ -> raise "boom" end, fn f -> send(me, {:acted, f.id}) end],
+              "b" => fn f -> send(me, {:acted, f.id}) end
+            },
+            id: :failing_action
+          )
+
+        # An event no finding can be read from does not take it down either.
+        Tycho.emit(%{}, reported("x", ["text"], run: "q"))
+        Tycho.emit(%{}, reported("x", [%{id: "a", level: "warning"}], run: "q"))
+        assert_receive {:acted, "a"}, 1_000
+        Tycho.emit(%{}, reported("y", [%{id: "b", level: "warning"}], run: "q"))
+        assert_receive {:acted, "b"}, 1_000
+        assert Process.alive?(pid)
+        Tycho.stop(:failing_action)
+      end)
+
+    assert log =~ ~s(the action) and log =~ "boom"
+  end
+
+  test "a break keeps one checkpoint, with :checkpoint next to it or not" do
+    run = "break_once"
+    id = {:break_once, make_ref()}
+
+    Tycho.listen(id, fn _, meta ->
+      case meta do
+        %{type: :checkpoint} -> send(self_pid(), {:checkpoint, meta.epoch, meta.reason})
+        %{type: :change, change: :break} -> Tycho.Control.request(run, :resume)
+        _ -> :ok
+      end
+    end)
+
+    Diagnosis.act(%{"x" => [:break, :checkpoint]}, run: run, id: {:act, id})
+    x = Nx.iota({20, 2}, type: :f32)
+    data = Enum.zip(Nx.to_batched(x, 10), Nx.to_batched(Nx.broadcast(0.5, {20, 1}), 10))
+
+    Axon.input("x", shape: {nil, 2})
+    |> Axon.dense(1)
+    |> Axon.Loop.trainer(:mean_squared_error, :sgd, log: 0, seed: 0)
+    |> Axon.Loop.handle_event(:epoch_completed, fn state ->
+      if state.epoch == 1,
+        do: Diagnosis.report(:mine, [%{id: "x", level: "warning"}], run: run, wait: true)
+
+      {:continue, state}
+    end)
+    |> Tycho.Axon.attach(run: run)
+    |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 3)
+
+    Tycho.stop(id)
+    Tycho.stop({:act, id})
+    assert_receive {:checkpoint, 1, "x"}, 1_000
+    refute_receive {:checkpoint, _, _}, 300
   end
 
   test "a recorded run keeps what was reported during it", %{tmp_dir: dir} do

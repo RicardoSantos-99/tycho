@@ -240,11 +240,13 @@ at first, then the gap between the groups stays.
 ## The diagnosis, at the end
 
 Back at the top, everything in one list, most serious first: the data check's findings
-(reported before training), the slices', the calibration's (well calibrated: ECE about
-0.03), the timing's (about a third of each step waits for the next batch: the network
-is so small that slicing the batches out of a stream costs as much as computing them),
-and the health checks', none here. Each says where it comes from, as of which epoch, and
-which widget shows it.
+(reported before training), the slices', the calibration's (ECE about 0.03; in two runs
+of three it adds that the model is a little too sure when it says more than 50,000, and
+the temperature that would correct it), the timing's (the network is so small that a
+quarter of each step goes to the widgets listening to the training, and nearly a third
+to slicing the batches out of a stream: notes, about half a second each), and the health
+checks', none here. Each says where it comes from, as of which epoch, and which widget
+shows it.
 
 The run was recorded with what was reported during it, so the diagnosis can be read
 again from the file, without the widgets:

@@ -66,7 +66,8 @@ Tycho.Kino.Diagnosis.new(run: "adam",
 
 When a finding of the diagnosis appears (see `guides/something_broken.md`), it acts on
 the training: keep a checkpoint (named after the finding), change the learning rate,
-pause or stop, or call a function. Once per finding and training. Without Livebook,
+pause or stop, or call a function. Once per finding and training. An action that fails
+(a function that raises) is logged, and the others still act. Without Livebook,
 `Tycho.Diagnosis.act/2` does the same; without `run:`, it diagnoses every run on its
 own, a base and each of its forks.
 

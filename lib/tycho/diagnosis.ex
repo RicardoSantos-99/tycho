@@ -80,7 +80,8 @@ defmodule Tycho.Diagnosis do
         entry = %{
           source: source,
           epoch: Map.get(meta, :epoch),
-          findings: List.wrap(findings),
+          # An event of one's own may hold anything: only maps are findings.
+          findings: findings |> List.wrap() |> Enum.filter(&is_map/1),
           order: Map.get(state.reported, key, %{order: state.order}).order
         }
 
@@ -142,11 +143,11 @@ defmodule Tycho.Diagnosis do
   defp normalize(source, f, epoch, order) do
     %{
       source: source,
-      id: to_string(get(f, :id) || "finding"),
+      id: text(get(f, :id) || "finding"),
       level: level(get(f, :level)),
-      title: to_string(get(f, :title) || ""),
-      detail: to_string(get(f, :detail) || ""),
-      hint: get(f, :hint),
+      title: text(get(f, :title)),
+      detail: text(get(f, :detail)),
+      hint: with(h when h != nil <- get(f, :hint), do: text(h)),
       epoch: epoch,
       active: true,
       widget: Map.get(@widgets, source),
@@ -155,6 +156,11 @@ defmodule Tycho.Diagnosis do
   end
 
   defp get(f, key), do: Map.get(f, key, Map.get(f, to_string(key)))
+
+  defp text(nil), do: ""
+  defp text(v) when is_binary(v), do: v
+  defp text(v) when is_atom(v) or is_number(v), do: to_string(v)
+  defp text(v), do: inspect(v)
 
   defp level(l) when is_atom(l) and l != nil, do: level(to_string(l))
   defp level(l) when is_map_key(@levels, l), do: l
@@ -241,6 +247,12 @@ defmodule Tycho.Diagnosis do
   def report(source, findings, opts \\ []) do
     Tycho.Args.options!(opts, ~w(run epoch key wait)a, "Tycho.Diagnosis.report/3")
 
+    unless is_list(findings) and Enum.all?(findings, &is_map/1) do
+      raise ArgumentError,
+            "Tycho.Diagnosis.report/3 takes a list of findings, maps with :id, :level, " <>
+              ":title and :detail, got: #{inspect(findings)}"
+    end
+
     Tycho.emit(%{}, %{
       type: :findings,
       source: to_string(source),
@@ -269,13 +281,15 @@ defmodule Tycho.Diagnosis do
   `Tycho.Control.change/2`), `:pause`, `:stop`, `:break`, `{:what_if, fork, change}`
   or `{:what_if, fork, change, opts}`, or `fun.(finding)`. Each acts once per finding
   and training, when the finding first shows up active (a "good" finding never acts).
-  `Tycho.Kino.Diagnosis` does the same with its `:on` option.
+  An action that fails (a function that raises) is logged as a warning, and the others
+  still act. `Tycho.Kino.Diagnosis` does the same with its `:on` option.
 
   ## Breakpoints
 
   A finding seen at the end of an epoch acts before the next epoch starts: the
   training waits for the decision. So `:break` stops the training *at the end of that
-  epoch*: it keeps a checkpoint there (the finding's id as its reason), pauses, and says
+  epoch*: it keeps a checkpoint there (the finding's id as its reason; `:checkpoint` next
+  to it adds no second one), pauses, and says
   why (a `:change` event of kind `:break`, which `Tycho.Kino.Progress` lists). While
   it is paused there, the widgets show that moment, the learning rate can be changed,
   and the forks and experiments asked start from that very state; Resume (or
@@ -382,8 +396,8 @@ defmodule Tycho.Diagnosis do
     {due, acted} = due(state, acted, on)
 
     for {actions, f} <- due,
-        action <- List.wrap(actions),
-        do: perform(run, action, Map.put(f, :epoch, meta[:epoch]))
+        action <- once(List.wrap(actions)),
+        do: safely(run, action, Map.put(f, :epoch, meta[:epoch]))
 
     {state, acted}
   end
@@ -404,16 +418,37 @@ defmodule Tycho.Diagnosis do
 
   @doc false
   def actions!(on) when is_map(on) or is_list(on) do
-    Map.new(on, fn {key, action} ->
-      key =
-        case key do
-          {source, id} -> {to_string(source), to_string(id)}
-          id when is_binary(id) or is_atom(id) -> to_string(id)
-        end
+    Map.new(on, fn
+      {key, action} ->
+        key =
+          case key do
+            {source, id}
+            when (is_binary(source) or is_atom(source)) and (is_binary(id) or is_atom(id)) ->
+              {to_string(source), to_string(id)}
 
-      Enum.each(List.wrap(action), &check_action!/1)
-      {key, action}
+            id when is_binary(id) or (is_atom(id) and id != nil) ->
+              to_string(id)
+
+            other ->
+              raise ArgumentError,
+                    "a finding is named by its id (\"overfitting\") or by {source, id} " <>
+                      "({\"health\", \"overfitting\"}), got: #{inspect(other)}"
+          end
+
+        Enum.each(List.wrap(action), &check_action!/1)
+        {key, action}
+
+      other ->
+        raise ArgumentError,
+              "the actions map a finding's id to what to do, as " <>
+                "%{\"overfitting\" => :checkpoint}, got: #{inspect(other)}"
     end)
+  end
+
+  def actions!(other) do
+    raise ArgumentError,
+          "the actions map a finding's id to what to do, as " <>
+            "%{\"overfitting\" => :checkpoint}, got: #{inspect(other)}"
   end
 
   defp check_action!(action) when action in [:checkpoint, :pause, :stop, :break], do: :ok
@@ -440,6 +475,31 @@ defmodule Tycho.Diagnosis do
           ":stop, :break, {:what_if, fork, change}, {:what_if, fork, change, opts} or a " <>
           "function of the finding (or a list of these), got: #{inspect(other)}"
       )
+
+  # :break keeps a checkpoint itself: a second one there would be the same state again.
+  defp once(actions) do
+    actions = Enum.uniq(actions)
+    if :break in actions, do: actions -- [:checkpoint], else: actions
+  end
+
+  # An action that fails (a function of yours that raises) is said, and the others, of
+  # this finding and of those to come, still act.
+  defp safely(run, action, f) do
+    perform(run, action, f)
+  rescue
+    error -> warn(run, action, f, Exception.message(error))
+  catch
+    kind, reason -> warn(run, action, f, "#{kind}: #{inspect(reason)}")
+  end
+
+  defp warn(run, action, f, message) do
+    require Logger
+
+    Logger.warning(
+      "Tycho.Diagnosis: the action #{inspect(action)} on #{inspect(f.id)} of " <>
+        "#{inspect(run)} failed: #{message}"
+    )
+  end
 
   defp perform(run, :checkpoint, f), do: Tycho.Control.change(run, {:checkpoint, f.id})
 

@@ -16,7 +16,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     the learning rate, stop, break at the end of the epoch, ask a what-if (see
     `Tycho.Diagnosis.act/2`):
 
-        Tycho.Kino.Diagnosis.new(run: "adam", on: %{"overfitting" => [:break, :checkpoint]})
+        Tycho.Kino.Diagnosis.new(run: "adam", on: %{"overfitting" => :break, "nan" => :stop})
 
     The widget is one diagnosis: give it `run:` when several runs train at once (a base
     and its forks), or act on all of them with `Tycho.Diagnosis.act/2`, which

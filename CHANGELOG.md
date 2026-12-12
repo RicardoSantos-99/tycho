@@ -142,6 +142,16 @@ it, and those that were wrong too often were fixed.
 
 **Did not say it, and should have**
 
+* **A diagnosis read from a recording was behind**: the widgets that report findings
+  (`Tycho.Kino.Slices`, `Tycho.Kino.Calibration`, `Tycho.Kino.Regression`) measure each
+  epoch in their own process, a moment later, and those of the last epochs came after the
+  end of the run, when the recording had stopped. In the census notebook, the file had the
+  slices of epoch 12 of 14 and the calibration of epoch 13: it said "Well calibrated" where
+  the final model was a little too sure when it said more than 50,000. With a tracker on the
+  same rows too, each slice was listed twice, with the numbers of two epochs (4 warnings for
+  2). A recording of a run that reported findings now waits for them, until none has come
+  for 2 seconds (30 at most).
+
 * **A slow handler of your own**, in `Tycho.Kino.Performance`: a handler of
   `:iteration_completed` added to the loop before `Tycho.Axon.attach/2` (Axon's log is one)
   was timed as part of the training step. With 5 ms of it after each step, the widget said
@@ -241,6 +251,14 @@ it, and those that were wrong too often were fixed.
 
 **Broke, or lost something**
 
+* `Tycho.Diagnosis.act/2` and `Tycho.Kino.Diagnosis`: an action that raised (a function of
+  yours) took down the process that acts, and no action acted after, without a word. A
+  `:findings` event holding something other than a map, or a detail that is not text, took
+  down the widget too. A failing action is now logged and the others act; such findings
+  are left out, or shown as text. `report/3` with something other than a list of maps,
+  `act/2` with a key that is not a finding's id, and `loss: nil` (which looked for a loss
+  named "") are said or taken as the default.
+
 * `Tycho.Kino.Performance` with `batch_size: "64"` stopped at the first step; 0, −1 or 2.5
   gave samples per second of 0, below 0 or a fraction. `batch_size:` must now be a whole
   number above 0, and `Tycho.Performance.new/1` names the options it does not know (it
@@ -294,6 +312,9 @@ it, and those that were wrong too often were fixed.
   A run started again counts its steps from 0.
 
 **Other fixes**
+
+* `:break` with `:checkpoint` next to it kept the same state twice, as the example of
+  `Tycho.Kino.Diagnosis` did; once now.
 
 * The flight recorder's time (0.1 ms a step, more than the whole step of a small network)
   was counted as waiting for data: it is now Tycho's own. A widget said "finished" when one

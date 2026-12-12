@@ -266,7 +266,9 @@ first, each with where it comes from, as of which epoch, and which widget shows 
   "income")`.
 
 The reported findings are events, so a recording keeps them, `Tycho.diagnose("run.tycho")`
-reads the diagnosis back from the file, the HTML report opens with it, and the terminal
+reads the diagnosis back from the file (the widgets measure each epoch in their own
+process, a moment later: the recording waits for the findings of the last epoch, until
+none has come for 2 seconds), the HTML report opens with it, and the terminal
 (`Tycho.Terminal`) prints the new ones as they appear.
 
 [`slices.livemd`](https://github.com/RicardoSantos-99/tycho/blob/main/notebooks/slices.livemd) shows all of this on the 1994 US census, and
