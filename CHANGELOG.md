@@ -90,8 +90,20 @@ it, and those that were wrong too often were fixed.
   it sees the wrong labels a network learns by heart: 32 of 5800 were named. `Tycho.Examples` has the table, and
   says that most wrong labels are not among the suspects.
 * **Better than the baseline**: of ten equally good configurations, `Tycho.Seeds` called some
-  better or worse in one comparison out of three. The intervals now hold for all of them
+  better or worse about three times in ten. The intervals now hold for all of them
   together, and the verdict says so.
+* **Better than the baseline, from a few resamples**: `Tycho.Seeds` drew its intervals from a
+  bootstrap that, with few seeds and several configurations, read the far ends of the spread
+  from a handful of resamples. Between equal configurations it called one better up to 24
+  times in 100 (accuracies in steps, ten configurations, five seeds), and 11 to 15 with a
+  skewed spread or one run in ten that stalls. Student's t, now: 0 to 7 from five seeds. On
+  three recipes trained on six sets of public data, five seeds drawn from 200, its interval
+  holds the truth 96 to 99 times in 100, where the bootstrap's held it 82 to 97, and it finds
+  a real difference up to 17 times in 100 more often; less often only on frauds (1 or 2 times
+  fewer, and 9 to 11 with 10 or 20 seeds by the error rate, about 11 errors in 11000). The
+  same gain with every seed (accuracies on a few examples) made an interval of no width, and
+  a winner from three seeds: how many seeds agree now decides. Two equal values whose means
+  differed in the last bit made a winner "by 0".
 * **Served worst by** named a group by chance in up to 70% of the cases with 60 small groups:
   it now takes into account how many there are, and when the worst one has too few examples to
   tell, says that.
@@ -123,6 +135,13 @@ it, and those that were wrong too often were fixed.
   other sets of public data, it costs 0 to 4 in 100 of the differences found.
 
 **Did not say it, and should have**
+
+* **Validated every few epochs**: without `metric:`, `Tycho.Seeds` took each epoch's validation
+  loss, or its training loss when it had none. The last epoch's result, or the best, could be
+  a training loss, lower than any validation loss and the same for every configuration: a
+  difference of 0.2 came out as "No difference". Now the validation loss of the epochs that
+  report one, in `Tycho.Kino.Seeds` too. A metric that no epoch reported was called a training
+  that diverged, with advice to lower the learning rate; it is now said.
 
 * **A learning rate far too high**: the loss reached 10³² and all that was said was vanishing
   gradients, as it had blown up before the first reading. `Tycho.Axon.attach/2` sends the loss
@@ -217,6 +236,13 @@ it, and those that were wrong too often were fixed.
   A run started again counts its steps from 0.
 
 **Other fixes**
+
+* `Tycho.Seeds`: runs without a seed, or with one given twice, were counted once per seed
+  (five runs became one, and "too few seeds"); two seeds in common out of twenty made it
+  compare two pairs and ask for more seeds, where there were two samples of twenty; values
+  near 1e300 raised an arithmetic error, and near 1e-300 were "better by 0"; when every run
+  failed it said "run more" instead of the error; `summarize/2` with no runs, or a run
+  without `:config`, and `rows/1` of its result, raised obscure errors.
 
 * `Tycho.Data.check/3` took a time that grew with the square of the columns and the rows: a million
   rows of 5 features took 156 seconds, and now 10. Its widget drew all the columns of a table of

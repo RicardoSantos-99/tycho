@@ -28,7 +28,7 @@ defmodule Tycho.WhatIf do
 
   The result says how much the change moved the metric (the mean of the differences
   within each pair of seeds, with its 95% interval as `Tycho.Seeds` computes it:
-  Student's t below five pairs, bootstrap-t from five), whether that is beyond the
+  Student's t), whether that is beyond the
   spread of the placebo, and, with a model and examples, which examples the change
   moved the same way in every pair, against how many chance alone moves.
 

@@ -202,8 +202,8 @@ Guides: [`guides/learning_rate_and_optimizers.md`](guides/learning_rate_and_opti
 * `Tycho.Seeds.run/3` and `Tycho.Kino.Seeds`: is the difference real, or luck of
   the seed? Each configuration trained over several seeds (in parallel; with the same
   seed, the same initial weights and batches, so the comparison is seed by seed). A
-  plain verdict ("adam 0.04 is better than sgd in 20 of 20 seeds, by 0.131 to 0.185 of
-  validation_loss", or "within the seeds' noise"), with bootstrap intervals, the sign
+  plain verdict ("adam 0.04 is better than sgd in 20 of 20 seeds, by 0.126 to 0.185 of
+  validation_loss", or "within the seeds' noise"), with Student's t intervals, the sign
   test, divergences and time per run. The widget draws the curves as a mean with a
   band, the final values as distributions and each seed's gain; a seed clicked is
   picked out everywhere. `Tycho.Seeds.from_runs/2` compares recorded runs.

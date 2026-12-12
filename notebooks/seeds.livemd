@@ -115,7 +115,7 @@ IO.puts(Tycho.Seeds.verdict(result))
 
 **The verdict** says that the difference is within the seeds' noise: Adam has the lower
 validation loss in 15 of the 20 seeds, but the 95% interval of the mean gain goes from
-slightly negative to positive (about −0.013 to 0.081). The sign test, which only counts
+slightly negative to positive (about −0.006 to 0.085). The sign test, which only counts
 who wins each seed, does see a difference (p ≈ 0.04). Both are true: Adam usually wins,
 by little, and when SGD wins it wins by more. "Adam is better" would be an overstatement;
 "Adam is better more often than not, by an amount we cannot pin down with 20 seeds" is
@@ -155,7 +155,7 @@ IO.puts(Tycho.Seeds.verdict(by_rate))
 (A new widget takes over from the previous one, which keeps its last picture.)
 
 Adam at 0.005 loses to SGD on every seed, by about 0.5; Adam at 0.04 beats it on every
-seed, by 0.13 to 0.19. Two clear verdicts in opposite directions, for the same optimizer.
+seed, by 0.13 to 0.19 on average (the interval of the mean gain). Two clear verdicts in opposite directions, for the same optimizer.
 A comparison of optimizers is a comparison of optimizers **at their learning rates**: if
 one was tuned and the other was not, the tuning is what is being measured.
 
@@ -193,8 +193,8 @@ Tycho.Seeds.summarize(unpaired, metric: paired.metric, configs: ["adam 0.03", "a
 |> IO.puts()
 ```
 
-Paired, the interval of the gain is about 0.006 to 0.048; unpaired, 0.001 to 0.054: a
-fifth wider, from the same runs. With a smaller difference, that is the gap between a
+Paired, the interval of the gain is about 0.008 to 0.049; unpaired, 0.003 to 0.054: a
+quarter wider, from the same runs. With a smaller difference, that is the gap between a
 verdict and "within the noise"; or, the other way round, pairing reaches the same
 certainty with fewer seeds.
 
@@ -217,11 +217,11 @@ for c <- result.comparisons,
     do: Map.take(c, [:other, :baseline, :wins, :losses, :gain, :ci, :p, :superiority])
 ```
 
-* `ci` is a **bootstrap** interval (bootstrap-t: the runs resampled 2000 times, the
-  interval from how far the resampled means fall, in standard errors). It makes no
-  assumption about the shape of the distribution, and it is wider than the textbook
-  interval with few seeds, as it should be. Below five seeds it is Student's t
-  interval: too few distinct resamples for the bootstrap.
+* `ci` is **Student's t** interval of the mean (Welch's when the seeds are not shared).
+  In simulations of equal configurations, with spreads normal, skewed, heavy tailed, in
+  steps, with a run in ten that stalls, it called one better 0 to 7 times in 100 from five
+  seeds. A bootstrap, which was used before, did it up to 24 times: with few seeds, it
+  reads the far ends of the spread from a handful of resamples.
 * `p` is the **sign test**: if the two were equal, how likely would at least this
   lopsided a count of wins be.
 * `superiority` is the share of all pairs of runs (one of each) that the other

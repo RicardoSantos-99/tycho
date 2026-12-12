@@ -36,8 +36,17 @@ defmodule Tycho.Seeds do
   order of the batches; dropout), two configurations with the same seed start from the
   same weights and see the same batches, and the comparison is **paired**: seed by
   seed, which removes the luck they share and finds smaller differences with fewer
-  seeds. When they do not share seeds (runs from elsewhere, `from_runs/2`), the
-  comparison is between the two distributions.
+  seeds. When they do not share seeds (runs from elsewhere, `from_runs/2`), or share
+  fewer than half of them, the comparison is between the two distributions, over all their
+  runs.
+
+  The intervals are Student's t (Welch's when the seeds are not shared). When every seed
+  gives the same gain (accuracies on a few examples), the interval has no width and says
+  nothing: then how many seeds agree decides (the sign test). How sure, in simulations of
+  equal configurations (normal, skewed, heavy tailed, in steps, one run in ten that stalls,
+  two basins), compared seed by seed or apart, with 2 to 10 configurations: one was called
+  better in 0 to 7 of 100 from 5 seeds; with 3 seeds and runs that land in one of two
+  places, up to 18.
 
   Runs are started seed by seed (every configuration with seed 1, then with seed 2...),
   so with `max_concurrency` the configurations share the machine evenly and their times
@@ -50,8 +59,8 @@ defmodule Tycho.Seeds do
 
   ## Many configurations
 
-  Of ten configurations that are equally good, one looks better or worse than the baseline one
-  time in three when each is judged on its own. The intervals of the comparisons are as much
+  Of ten configurations that are equally good, one looks better or worse than the baseline
+  about three times in ten when each is judged on its own. The intervals of the comparisons are as much
   wider as it takes to hold for all of them together 95% of the time, so each one more
   configuration asks for a larger difference, or for more seeds. To choose among many, narrow
   them down first (`Tycho.Search`) and compare the few that are left here, on new seeds.
@@ -60,7 +69,7 @@ defmodule Tycho.Seeds do
 
     * `:seeds`: how many (`20`: the seeds 1 to 20) or which (`[7, 11, 42]`); default 10;
     * `:metric`: the measurement compared (default: `"validation_loss"` when reported,
-      `"loss"` otherwise);
+      from the epochs that report it, `"loss"` otherwise);
     * `:mode`: `:min` (lower is better) or `:max` (default: what the runs declare in
       `modes:` of `Tycho.Axon.attach/2`, or the metric's name, see `Tycho.better?/4`);
     * `:value`: which epoch's value is a run's result: `:last` (default) or `:best`
@@ -68,8 +77,8 @@ defmodule Tycho.Seeds do
     * `:baseline`: the configuration the others are compared with (default: the
       first);
     * `:confidence`: of the intervals (default 0.95; those of the comparisons hold for all of
-      them together, see "Many configurations"); `:resamples`: of the bootstrap
-      (default 2000; from 5 seeds: below, the interval is Student's t);
+      them together, see "Many configurations"); `:resamples`: no longer used (the
+      intervals were a bootstrap; they are Student's t), accepted as it was;
     * `:max_concurrency`: runs at the same time (default 1);
     * `:id`: a name for this comparison, in its events and run names.
 
@@ -83,8 +92,9 @@ defmodule Tycho.Seeds do
       `:completed` or `:failed` (with `:error`), `value` `nil` when the metric was never
       a finite number (the run diverged);
     * a group sums up one configuration's runs: `n` (runs with a value), `diverged`,
-      `failed`, `mean`, `std`, `median`, `q1`, `q3`, `min`, `max`, `ci` (`{lo, hi}`, a
-      bootstrap-t interval of the mean; Student's t below 5 runs, `nil` below 3), `best` and `worst` (`%{seed, run, value}`),
+      `failed`, `error` (of the first run that failed), `mean`, `std`, `median`, `q1`, `q3`,
+      `min`, `max`, `ci` (`{lo, hi}`, Student's t interval of the mean, `nil` below 3),
+      `best` and `worst` (`%{seed, run, value}`),
       `seconds` (mean time per run) and `curve` (per epoch: `n`, `mean`, `std`, `min`,
       `max` over the seeds);
     * a comparison is each other configuration against the baseline: `paired`, `n`,
@@ -99,8 +109,6 @@ defmodule Tycho.Seeds do
   `%{type: :seeds_start}`, `:seed_start`, `:seed_done` and `:seeds_done`, each with
   `seeds:` (the id).
   """
-
-  alias Tycho.Search
 
   @doc "Runs every configuration over every seed and compares them (see the moduledoc)."
   def run(configs, fun, opts \\ []) when is_function(fun, 3) do
@@ -147,14 +155,14 @@ defmodule Tycho.Seeds do
       try do
         runs =
           jobs
-          |> Task.async_stream(&one(&1, fun, state, pick, id),
+          |> Task.async_stream(&one(&1, fun, state, pick, id, metric),
             max_concurrency: Keyword.get(opts, :max_concurrency, 1),
             timeout: :infinity,
             ordered: true
           )
           |> Enum.map(fn {:ok, run} -> run end)
 
-        {runs, Agent.get(state, & &1.mode)}
+        {one_metric(runs), Agent.get(state, & &1.mode)}
       after
         Tycho.stop(listener)
         Agent.stop(state)
@@ -230,6 +238,26 @@ defmodule Tycho.Seeds do
   defp default_mode(:auto), do: :min
   defp default_mode(metric), do: Tycho.Metric.mode(metric)
 
+  # Some runs reported a validation loss and others only the loss: those cannot be
+  # compared, and are left out.
+  defp one_metric(runs) do
+    if Enum.any?(runs, &(&1[:metric] == "validation_loss")) do
+      Enum.map(runs, fn
+        %{metric: "loss", status: :completed} = run ->
+          Map.merge(run, %{
+            value: nil,
+            status: :failed,
+            error: "reported no validation_loss, where other runs did"
+          })
+
+        run ->
+          run
+      end)
+    else
+      runs
+    end
+  end
+
   defp resolved_metric(:auto, runs) do
     if Enum.any?(runs, &(&1[:metric] == "validation_loss")),
       do: "validation_loss",
@@ -251,27 +279,14 @@ defmodule Tycho.Seeds do
         Agent.update(state, fn all ->
           all
           |> Map.update!(:mode, &Tycho.Metric.adopt(&1, given, metric, meta))
-          |> Map.put(run, %{history: [], metric: nil})
+          |> Map.put(run, %{epochs: []})
         end)
 
       {true, :epoch} ->
-        value = Search.metric_value(measurements, metric)
-
-        name =
-          case metric do
-            :auto ->
-              if Map.has_key?(measurements, "validation_loss"),
-                do: "validation_loss",
-                else: "loss"
-
-            m ->
-              to_string(m)
-          end
-
         Agent.update(state, fn all ->
           all = Map.update!(all, :mode, &Tycho.Metric.adopt(&1, given, metric, meta))
-          entry = Map.get(all, run, %{history: [], metric: nil})
-          Map.put(all, run, %{entry | history: [value | entry.history], metric: name})
+          entry = Map.get(all, run, %{epochs: []})
+          Map.put(all, run, %{entry | epochs: [measurements | entry.epochs]})
         end)
 
       _ ->
@@ -281,7 +296,7 @@ defmodule Tycho.Seeds do
     :ok
   end
 
-  defp one(job, fun, state, pick, id) do
+  defp one(job, fun, state, pick, id, metric) do
     # The names repeat from a comparison to the next: one stopped in the last would stop
     # this one, if the training does not say it starts.
     Tycho.Control.reset(job.run)
@@ -308,27 +323,33 @@ defmodule Tycho.Seeds do
     seconds =
       System.convert_time_unit(System.monotonic_time() - t0, :native, :microsecond) / 1.0e6
 
-    {seen, mode} =
-      Agent.get(state, &{Map.get(&1, job.run, %{history: [], metric: nil}), &1.mode})
-
-    history = Enum.reverse(seen.history)
+    {seen, mode} = Agent.get(state, &{Map.get(&1, job.run, %{epochs: []}), &1.mode})
+    epochs = Enum.reverse(seen.epochs)
+    {entries, name} = entries(epochs, metric)
+    history = Enum.map(entries, &finite/1)
 
     # A number that is not one is an answer too: the run diverged.
     diverged? = returned in [:nan, :infinity, :neg_infinity]
 
-    # Neither a number nor an epoch: the training did not say which run it is.
     error =
-      if error == nil and history == [] and not is_number(returned) and not diverged?,
-        do:
+      cond do
+        error != nil or is_number(returned) or diverged? ->
+          error
+
+        # Neither a number nor an epoch: the training did not say which run it is.
+        epochs == [] ->
           "no epoch event for run #{inspect(job.run)} and no number returned: give the run " <>
-            "name to the training (Tycho.Axon.attach(run: run)) or return the metric",
-        else: error
+            "name to the training (Tycho.Axon.attach(run: run)) or return the metric"
+
+        true ->
+          absent(entries, name, epochs)
+      end
 
     value =
       cond do
         error != nil or diverged? -> nil
         is_number(returned) -> returned * 1.0
-        true -> pick_value(history, pick, mode)
+        true -> pick_value(entries, pick, mode)
       end
 
     run = %{
@@ -340,7 +361,7 @@ defmodule Tycho.Seeds do
       epochs: length(history),
       history: history,
       seconds: seconds,
-      metric: seen.metric
+      metric: name
     }
 
     run = if error, do: Map.put(run, :error, error), else: run
@@ -353,15 +374,53 @@ defmodule Tycho.Seeds do
     run
   end
 
-  # A run's result from its history: the last epoch's value (nil if it is not finite:
-  # the run ended diverged), or the best.
-  defp pick_value([], _pick, _mode), do: nil
-  defp pick_value(history, :last, _mode), do: List.last(history)
+  # Per epoch, the metric's value as reported (`:absent` when that epoch did not report it),
+  # and its name. Without `metric:`, the validation loss if any epoch reported one, the loss
+  # otherwise: never the one for some epochs and the other for the rest (the training loss
+  # of an epoch without validation would be taken for its result, or for its best).
+  defp entries(epochs, metric) do
+    name =
+      case metric do
+        :auto ->
+          if Enum.any?(epochs, &Map.has_key?(&1, "validation_loss")),
+            do: "validation_loss",
+            else: "loss"
 
-  defp pick_value(history, :best, mode) do
-    case Enum.filter(history, &is_number/1) do
-      [] -> nil
-      values -> if mode == :min, do: Enum.min(values), else: Enum.max(values)
+        m ->
+          to_string(m)
+      end
+
+    {Enum.map(epochs, &Map.get(&1, name, :absent)), name}
+  end
+
+  defp finite(v) when is_number(v), do: v * 1.0
+  defp finite(_), do: nil
+
+  # Epochs that never reported the metric are not a run that diverged.
+  defp absent(entries, name, epochs) do
+    if entries != [] and Enum.all?(entries, &(&1 == :absent)) do
+      seen = epochs |> Enum.flat_map(&Map.keys/1) |> Enum.uniq() |> Enum.map(&to_string/1)
+
+      "no #{inspect(name)} in its epochs (they had #{Enum.map_join(seen, ", ", &inspect/1)}): " <>
+        "give metric: one of those"
+    end
+  end
+
+  # A run's result: the last value reported (nil if it is not finite: the run ended
+  # diverged), or the best.
+  defp pick_value(entries, pick, mode) do
+    case Enum.reject(entries, &(&1 == :absent)) do
+      [] ->
+        nil
+
+      reported when pick == :last ->
+        finite(List.last(reported))
+
+      reported ->
+        case Enum.filter(reported, &is_number/1) do
+          [] -> nil
+          values -> if mode == :min, do: Enum.min(values), else: Enum.max(values)
+        end
     end
   end
 
@@ -410,19 +469,15 @@ defmodule Tycho.Seeds do
       |> Enum.sort_by(&(&1.started_at && DateTime.to_unix(&1.started_at, :microsecond)))
       |> Enum.with_index()
       |> Enum.map(fn {run, i} ->
-        history = Enum.map(run.history, &Search.metric_value(&1.metrics, metric))
-        completed? = run.status in [:completed, :halted]
+        epochs = Enum.map(run.history, & &1.metrics)
+        {entries, name} = entries(epochs, metric)
 
-        name =
-          case metric do
-            :auto ->
-              if Enum.any?(run.history, &Map.has_key?(&1.metrics, "validation_loss")),
-                do: "validation_loss",
-                else: "loss"
+        error =
+          if run.status in [:completed, :halted],
+            do: absent(entries, name, epochs),
+            else: "it ended #{run.status}"
 
-            m ->
-              to_string(m)
-          end
+        completed? = error == nil
 
         config =
           case attribute(run, group) do
@@ -439,14 +494,16 @@ defmodule Tycho.Seeds do
           config: config,
           seed: attribute(run, seed) || seed_from_name(run.name) || -i - 1,
           run: run.name,
-          value: if(completed?, do: pick_value(history, pick, mode)),
+          value: if(completed?, do: pick_value(entries, pick, mode)),
           status: if(completed?, do: :completed, else: :failed),
-          epochs: length(history),
-          history: history,
+          epochs: length(entries),
+          history: Enum.map(entries, &finite/1),
           seconds: run.duration_ms && run.duration_ms / 1000,
           metric: name
         }
+        |> then(&if(error, do: Map.put(&1, :error, error), else: &1))
       end)
+      |> one_metric()
 
     configs = runs |> Enum.map(& &1.config) |> Enum.uniq()
 
@@ -482,8 +539,6 @@ defmodule Tycho.Seeds do
 
   ## Statistics
 
-  @most_resamples 20_000
-
   @doc """
   Groups, comparisons and verdicts from a list of runs (`%{config, seed, value, ...}`, as
   in the result of `run/3`). `run/3` and `from_runs/2` call it; it is public for runs
@@ -499,6 +554,12 @@ defmodule Tycho.Seeds do
 
     unless is_float(confidence) and confidence > 0 and confidence < 1,
       do: raise(ArgumentError, "confidence must be between 0 and 1, got: #{inspect(confidence)}")
+
+    if runs == [] and opts[:configs] in [nil, []],
+      do: raise(ArgumentError, "no runs to summarize")
+
+    if bad = Enum.find(runs, &(Map.get(&1, :config) == nil)),
+      do: raise(ArgumentError, "every run needs a :config, got: #{inspect(bad)}")
 
     runs =
       Enum.map(runs, &Map.merge(%{status: :completed, seconds: nil, history: [], run: nil}, &1))
@@ -518,16 +579,11 @@ defmodule Tycho.Seeds do
 
     scale = scale(metric, runs)
 
-    # Of ten that are equally good, one looks better than the baseline one time in three if
-    # each is judged on its own: the intervals hold for all the comparisons together
-    # (Bonferroni), and with more resamples, as they are read further out in the tails.
+    # Of ten that are equally good, one looks better or worse than the baseline about three
+    # times in ten if each is judged on its own: the intervals hold for all the comparisons
+    # together (Bonferroni).
     many = max(length(configs) - 1, 1)
-
-    stats = %{
-      stats
-      | confidence: 1 - (1 - confidence) / many,
-        resamples: min(resamples * many, max(resamples, @most_resamples))
-    }
+    stats = %{stats | confidence: 1 - (1 - confidence) / many}
 
     comparisons =
       for other <- configs, other != baseline do
@@ -572,6 +628,7 @@ defmodule Tycho.Seeds do
       runs: length(runs),
       n: n,
       failed: Enum.count(runs, &(&1.status == :failed)),
+      error: Enum.find_value(runs, &(&1.status == :failed and Map.get(&1, :error))),
       diverged: Enum.count(runs, &(&1.status != :failed and not is_number(&1.value))),
       mean: mean(values),
       std: std(values),
@@ -580,7 +637,7 @@ defmodule Tycho.Seeds do
       q3: quantile(sorted, 0.75),
       min: List.first(sorted),
       max: List.last(sorted),
-      ci: bootstrap([values], &mean_se/1, stats),
+      ci: interval([values], &mean_se/1, stats),
       best: ranked |> List.first() |> brief(),
       worst: ranked |> List.last() |> brief(),
       seconds: mean(times),
@@ -611,12 +668,29 @@ defmodule Tycho.Seeds do
   end
 
   defp compare(a, b, runs_a, runs_b, stats) do
-    value = fn runs -> for r <- runs, is_number(r.value), into: %{}, do: {r.seed, r.value} end
-    va = value.(runs_a)
-    vb = value.(runs_b)
+    xs = for r <- runs_a, is_number(r.value), do: r.value
+    ys = for r <- runs_b, is_number(r.value), do: r.value
+    # By seed, the seeds a configuration has once (no seed, or one given twice, pairs nothing).
+    by_seed = fn runs ->
+      runs
+      |> Enum.filter(&(is_number(&1.value) and &1.seed != nil))
+      |> Enum.group_by(& &1.seed, & &1.value)
+      |> Map.filter(&match?({_, [_]}, &1))
+      |> Map.new(fn {seed, [v]} -> {seed, v} end)
+    end
+
+    va = by_seed.(runs_a)
+    vb = by_seed.(runs_b)
     shared = va |> Map.keys() |> Enum.filter(&Map.has_key?(vb, &1)) |> Enum.sort()
-    paired = length(shared) >= 2
-    gain = fn x, y -> if stats.mode == :min, do: x - y, else: y - x end
+    # Paired on the seeds both have, when they are most of the runs: two seeds in common
+    # out of twenty would leave out the other eighteen.
+    paired = length(shared) >= 3 and 2 * length(shared) >= min(length(xs), length(ys))
+
+    # Equal but for the last bits of a sum (0.7 summed six times and five) is equal.
+    gain = fn x, y ->
+      d = if stats.mode == :min, do: x - y, else: y - x
+      if abs(d) <= 1.0e-12 * (abs(x) + abs(y)), do: 0.0, else: d
+    end
 
     base = %{
       baseline: a.name,
@@ -624,9 +698,6 @@ defmodule Tycho.Seeds do
       paired: paired,
       time_ratio: if(a.seconds && b.seconds && a.seconds > 0, do: b.seconds / a.seconds)
     }
-
-    xs = Map.values(va)
-    ys = Map.values(vb)
 
     superiority =
       if xs != [] and ys != [] do
@@ -650,7 +721,7 @@ defmodule Tycho.Seeds do
           losses: losses,
           ties: length(gains) - wins - losses,
           gain: mean(gains),
-          ci: bootstrap([gains], &mean_se/1, stats),
+          ci: interval([gains], &mean_se/1, stats),
           p: sign_test(wins, losses),
           gains: Enum.zip(shared, gains) |> Enum.map(fn {s, g} -> %{seed: s, gain: g} end)
         }
@@ -664,7 +735,7 @@ defmodule Tycho.Seeds do
           ci:
             if(xs != [] and ys != [],
               do:
-                bootstrap(
+                interval(
                   [xs, ys],
                   fn [x, y] ->
                     {gain.(mean(x), mean(y)),
@@ -680,16 +751,30 @@ defmodule Tycho.Seeds do
 
     c = base |> Map.merge(numbers) |> Map.put(:superiority, superiority)
 
+    # With no spread at all (the same gain in every seed: accuracies on a few examples),
+    # the interval has no width and says nothing; how many agree does: the sign test, or
+    # how rarely every run of one would fall on one side by chance.
+    flat_p =
+      if c.paired,
+        do: c.p,
+        else: min(1.0, 2 / binomial(length(xs) + length(ys), length(xs)))
+
+    sure = fn lo, hi ->
+      hi - lo > 1.0e-9 * max(abs(lo), abs(hi)) or flat_p <= 1 - stats.confidence
+    end
+
     better =
       case c.ci do
-        {lo, _} when c.n >= 3 and lo > 0 -> b.name
-        {_, hi} when c.n >= 3 and hi < 0 -> a.name
+        {lo, hi} when c.n >= 3 and lo > 0 -> if sure.(lo, hi), do: b.name
+        {lo, hi} when c.n >= 3 and hi < 0 -> if sure.(lo, hi), do: a.name
         _ -> nil
       end
 
     c = Map.put(c, :better, better)
     Map.put(c, :verdict, verdict_text(c, a, b, stats))
   end
+
+  defp binomial(n, k), do: Enum.reduce(1..k//1, 1.0, fn i, acc -> acc * (n - k + i) / i end)
 
   defp sign_score(g) when g > 0, do: 1.0
   defp sign_score(g) when g == 0, do: 0.5
@@ -716,7 +801,21 @@ defmodule Tycho.Seeds do
   ## The verdict
 
   defp verdict_text(%{n: n}, a, b, _stats) when n < 3 do
-    case Enum.filter([a, b], &(&1.n < 3 and &1.diverged >= 3 and 2 * &1.diverged > &1.runs)) do
+    all_failed = Enum.filter([a, b], &(&1.runs > 0 and &1.failed == &1.runs))
+    diverged = Enum.filter([a, b], &(&1.n < 3 and &1.diverged >= 3 and 2 * &1.diverged > &1.runs))
+
+    case diverged do
+      # More seeds would fail the same way.
+      [] when all_failed != [] ->
+        said =
+          Enum.map_join(
+            all_failed,
+            "; ",
+            &"every run of #{&1.name} failed (#{&1.error || "no error given"})"
+          )
+
+        "Nothing to compare between #{a.name} and #{b.name}: #{said}."
+
       [] ->
         "Too few seeds to compare #{a.name} and #{b.name} (#{n} with a value in both): run " <>
           "more." <> lost(a, b)
@@ -742,6 +841,9 @@ defmodule Tycho.Seeds do
 
     main =
       case c.better do
+        nil when hi - lo <= 1.0e-9 * max(abs(lo), abs(hi)) ->
+          flat(c, a, b, lo, stats)
+
         nil ->
           {w, total} = if c.paired, do: {c.wins, c.n}, else: {nil, nil}
 
@@ -771,6 +873,31 @@ defmodule Tycho.Seeds do
       end
 
     main <> lost(a, b) <> time(c, a, b)
+  end
+
+  defp flat(c, a, b, gain, stats) do
+    {winner, loser} = if gain > 0, do: {b.name, a.name}, else: {a.name, b.name}
+    by = "#{range(abs(gain), abs(gain), stats.scale)} #{unit(stats)}#{stats.metric}"
+
+    cond do
+      gain == 0 and c.paired ->
+        "No difference between #{a.name} and #{b.name}: they end at the same " <>
+          "#{stats.metric} with every seed."
+
+      gain == 0 ->
+        "No difference between #{a.name} and #{b.name}: all their runs end at the same " <>
+          "#{stats.metric}."
+
+      c.paired ->
+        "The difference between #{a.name} and #{b.name} is within the seeds' noise: " <>
+          "#{winner} is better with each of the #{c.n} seeds, by #{by} every time, but so few " <>
+          "seeds can agree by chance."
+
+      true ->
+        "The difference between #{a.name} and #{b.name} is within the seeds' noise: every " <>
+          "run of #{winner} is #{by} better than every run of #{loser}, but so few runs can " <>
+          "fall that way by chance."
+    end
   end
 
   # The mean can be carried by a few seeds: say so when the seeds do not agree.
@@ -837,8 +964,24 @@ defmodule Tycho.Seeds do
 
   defp range(lo, hi, scale, joiner \\ "to") do
     {lo, hi} = {lo * scale, hi * scale}
-    ref = if hi > lo, do: hi - lo, else: max(abs(lo), abs(hi))
-    d = if ref > 0, do: (1 - floor(:math.log10(ref))) |> max(0) |> min(8), else: 2
+    top = max(abs(lo), abs(hi))
+
+    if top >= 1.0e9 or (top > 0 and top < 1.0e-6),
+      do: Enum.uniq([sci(lo), sci(hi)]) |> Enum.join(" #{joiner} "),
+      else: fixed(lo, hi, joiner)
+  end
+
+  # 3.25e-301, 1.2e12
+  defp sci(x) do
+    [mantissa, exponent] = String.split(to_string(:io_lib.format("~.3e", [x * 1.0])), "e")
+    mantissa = mantissa |> String.trim_trailing("0") |> String.trim_trailing(".")
+    String.replace("#{mantissa}e#{String.to_integer(exponent)}", "-", "−")
+  end
+
+  defp fixed(lo, hi, joiner) do
+    # By the width of the interval; one number alone, to three figures.
+    {ref, figures} = if hi > lo, do: {hi - lo, 1}, else: {max(abs(lo), abs(hi)), 2}
+    d = if ref > 0, do: (figures - floor(:math.log10(ref))) |> max(0) |> min(8), else: 2
     # Both with the same decimals, dropping the zeros they both end with.
     d = Enum.find(d..0//-1, 0, &(not (zero_end?(lo, &1) and zero_end?(hi, &1))))
     {a, b} = {num(lo, d), num(hi, d)}
@@ -869,7 +1012,15 @@ defmodule Tycho.Seeds do
 
   defp std(xs) do
     m = mean(xs)
-    :math.sqrt(Enum.sum(Enum.map(xs, &((&1 - m) ** 2))) / (length(xs) - 1))
+    # The same value every time has no spread, whatever the last bits of its mean.
+    if Enum.min(xs) == Enum.max(xs), do: 0.0, else: spread(xs, m)
+  end
+
+  # In units of the largest distance from the mean, so that 1e300 squared does not overflow.
+  defp spread(xs, m) do
+    far = xs |> Enum.map(&abs(&1 - m)) |> Enum.max()
+    units = Enum.map(xs, &((&1 - m) / far))
+    far * :math.sqrt(Enum.sum(Enum.map(units, &(&1 ** 2))) / (length(xs) - 1))
   end
 
   defp quantile([], _q), do: nil
@@ -884,23 +1035,28 @@ defmodule Tycho.Seeds do
 
   defp mean_se([xs]), do: {mean(xs), std(xs) / :math.sqrt(length(xs))}
 
-  # A bootstrap-t interval (studentized): the samples are resampled with replacement
-  # (each on its own), and the interval comes from how far the resampled estimates fall
-  # from the estimate, in standard errors. Wider than the plain percentile interval with
-  # few seeds, as it should be. `stat` returns {estimate, standard error}. From a fixed
-  # seed: the same runs give the same interval. nil below 3 values.
+  # Student's t interval of the mean (Welch's for two samples), nil below 3 values.
   #
-  # Below 5 values a sample has too few distinct resamples for that (3 values: 10), and
-  # the interval came out too narrow: with 3 pairs and no difference at all, it left out
-  # 0 in about 16% of the cases instead of 5%. There, Student's t interval (Welch's for
-  # two samples), exact for values spread normally.
-  @bootstrap_from 5
+  # It was a bootstrap-t from 5 values. Read at the far ends that many comparisons ask for, it
+  # came out of a few resamples: between ten configurations that were equal, with accuracies
+  # in steps, one was called better than the baseline in 24 of 100 simulations with 5 seeds;
+  # with one seed in ten that stalls, or a skewed spread, 11 to 15 of 100 with 10 to 30
+  # seeds. Student's t, in the same simulations: 0 to 7 from 5 seeds, with about as much power.
+  defp interval(samples, stat, %{confidence: c}) do
+    if Enum.any?(samples, &(length(&1) < 3)), do: nil, else: in_range(samples, stat, c)
+  end
 
-  defp bootstrap(samples, stat, %{confidence: c, resamples: r}) do
-    cond do
-      Enum.any?(samples, &(length(&1) < 3)) -> nil
-      Enum.any?(samples, &(length(&1) < @bootstrap_from)) -> t_interval(samples, stat, c)
-      true -> bootstrap_t(samples, stat, c, r)
+  # Variances squared (Welch's degrees of freedom) overflow from values of 1e77: beyond 1e50,
+  # or under 1e-50, in units of the largest.
+  defp in_range(samples, stat, c) do
+    top = samples |> List.flatten() |> Enum.map(&abs/1) |> Enum.max()
+
+    if top > 1.0e50 or (top > 0 and top < 1.0e-50) do
+      units = Enum.map(samples, fn s -> Enum.map(s, &(&1 / top)) end)
+      {lo, hi} = t_interval(units, stat, c)
+      {lo * top, hi * top}
+    else
+      t_interval(samples, stat, c)
     end
   end
 
@@ -924,30 +1080,6 @@ defmodule Tycho.Seeds do
     if a + b == 0,
       do: length(xs) + length(ys) - 2,
       else: (a + b) ** 2 / (a ** 2 / (length(xs) - 1) + b ** 2 / (length(ys) - 1))
-  end
-
-  defp bootstrap_t(samples, stat, c, r) do
-    {theta, se} = stat.(samples)
-    tuples = Enum.map(samples, &List.to_tuple/1)
-
-    {ts, _} =
-      Enum.map_reduce(1..r//1, :rand.seed_s(:exsss, {13, 31, 97}), fn _, st ->
-        {resampled, st} = Enum.map_reduce(tuples, st, &resample/2)
-        {estimate, s} = stat.(resampled)
-        {if(s > 0, do: (estimate - theta) / s), st}
-      end)
-
-    case ts |> Enum.filter(&is_number/1) |> Enum.sort() do
-      _ when se == 0 ->
-        {theta, theta}
-
-      [] ->
-        {theta, theta}
-
-      sorted ->
-        {theta - quantile(sorted, 1 - (1 - c) / 2) * se,
-         theta - quantile(sorted, (1 - c) / 2) * se}
-    end
   end
 
   # Student's t: the quantile by bisection on its distribution function, which is the
@@ -1046,15 +1178,6 @@ defmodule Tycho.Seeds do
     0.5 * :math.log(2 * :math.pi()) + (z + 0.5) * :math.log(t) - t + :math.log(x)
   end
 
-  defp resample(t, st) do
-    n = tuple_size(t)
-
-    Enum.map_reduce(1..n, st, fn _, st ->
-      {i, st} = :rand.uniform_s(n, st)
-      {elem(t, i - 1), st}
-    end)
-  end
-
   @doc """
   The runs as plain rows (one per run, by configuration then seed), for
   `Kino.DataTable.new/1` or a CSV.
@@ -1068,7 +1191,7 @@ defmodule Tycho.Seeds do
         "seed" => r.seed,
         "value" => r.value,
         "status" => Atom.to_string(r.status),
-        "epochs" => r.epochs,
+        "epochs" => Map.get(r, :epochs, length(r.history)),
         "seconds" => r.seconds
       }
     end)

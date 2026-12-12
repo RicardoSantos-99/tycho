@@ -40,7 +40,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS.Live
     use Tycho.Kino.Assets, "seeds.js"
 
-    alias Tycho.{Search, Seeds}
+    alias Tycho.Seeds
 
     @flush 150
 
@@ -156,6 +156,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         value: nil,
         epochs: 0,
         history: [],
+        measured: [],
         seconds: nil
       }
 
@@ -163,12 +164,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     def handle_cast({:seed_done, _m, meta}, ctx) do
-      old = Map.get(ctx.assigns.runs, meta.run, %{history: []})
+      old = Map.get(ctx.assigns.runs, meta.run, %{measured: []})
 
       run =
         meta
         |> Map.take([:config, :seed, :run, :value, :status, :epochs, :seconds, :error, :metric])
-        |> Map.put(:history, old.history)
+        |> Map.put(:measured, old.measured)
 
       # The runs may have declared which way the metric is better.
       ctx = assign(ctx, mode: Map.get(meta, :mode, ctx.assigns.mode))
@@ -182,18 +183,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def handle_cast({:epoch, measurements, meta}, ctx) do
       case Map.get(ctx.assigns.runs, meta.run) do
         %{status: :running} = run ->
-          metric = if ctx.assigns.metric == "auto", do: :auto, else: ctx.assigns.metric
-          history = run.history ++ [Search.metric_value(measurements, metric)]
+          keys =
+            if ctx.assigns.metric == "auto",
+              do: ["validation_loss", "loss"],
+              else: [ctx.assigns.metric]
 
-          label =
-            ctx.assigns.label ||
-              if(Map.has_key?(measurements, "validation_loss"),
-                do: "validation_loss",
-                else: "loss"
-              )
-
-          run = %{run | history: history, epochs: length(history)}
-          {:noreply, ctx |> put_run(run) |> assign(label: label) |> schedule()}
+          measured = run.measured ++ [Map.take(measurements, keys)]
+          run = %{run | measured: measured, epochs: length(measured)}
+          {:noreply, ctx |> put_run(run) |> schedule()}
 
         _ ->
           {:noreply, ctx}
@@ -217,9 +214,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     # The statistics over the runs that finished; the curves over every run so far.
     defp payload(a) do
-      runs = a.runs |> Map.values() |> Enum.sort_by(&{&1.seed, index(a.configs, &1.config)})
+      metric = a.label || label(a)
+
+      # One metric for every epoch: the validation loss if any run reported one (as
+      # Tycho.Seeds takes it), never the training loss of the epochs without it.
+      runs =
+        a.runs
+        |> Map.values()
+        |> Enum.sort_by(&{&1.seed, index(a.configs, &1.config)})
+        |> Enum.map(&history(&1, metric))
+
       finished = Enum.reject(runs, &(&1.status == :running))
-      metric = a.label || if(a.metric == "auto", do: "loss", else: a.metric)
 
       summary =
         if a.configs != [] do
@@ -228,8 +233,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             mode: a.mode,
             value: a.value,
             confidence: a.confidence,
-            # Fewer resamples while it runs (it is redone at every update), all at the end.
-            resamples: if(a.done, do: a.resamples, else: min(a.resamples, 400)),
+            resamples: a.resamples,
             baseline: a.baseline,
             configs: a.configs
           )
@@ -261,6 +265,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           end
       }
     end
+
+    # A result drawn as it is has its histories; runs followed have what they measured.
+    defp history(%{measured: measured} = r, metric),
+      do: Map.put(r, :history, Enum.map(measured, &finite(&1[metric])))
+
+    defp history(r, _metric), do: r
+
+    defp label(%{metric: "auto", runs: runs}) do
+      validation? = fn r ->
+        Enum.any?(Map.get(r, :measured, []), &Map.has_key?(&1, "validation_loss"))
+      end
+
+      if Enum.any?(Map.values(runs), validation?), do: "validation_loss", else: "loss"
+    end
+
+    defp label(%{metric: metric}), do: metric
+
+    defp finite(v) when is_number(v), do: v * 1.0
+    defp finite(_), do: nil
 
     defp index(list, x), do: Enum.find_index(list, &(&1 == x)) || 0
 

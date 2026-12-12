@@ -65,7 +65,7 @@ defmodule Tycho.SeedsTest do
     assert c.p == 2 * 0.5 ** 6
 
     assert c.verdict =~
-             ~r/^adam is better than sgd in 6 of 6 seeds, by 0\.033 of validation_loss \(95% interval of the mean gain\)\.$/
+             ~r/^adam is better than sgd in 6 of 6 seeds, by 0\.0333 of validation_loss \(95% interval of the mean gain\)\.$/
 
     assert Seeds.verdict(result) == c.verdict
     assert [%{"config" => "adam", "seed" => 1} | _] = Seeds.rows(result)
@@ -103,7 +103,7 @@ defmodule Tycho.SeedsTest do
         fn
           0.5, 2, _run -> raise "out of memory"
           0.5, 3, run -> Tycho.emit(%{"loss" => :nan}, %{type: :epoch, run: run, epoch: 0})
-          level, seed, _run -> level + seed / 100
+          level, seed, _run -> level + seed / 100 + if(level == 0.5, do: seed / 1000, else: 0.0)
         end,
         seeds: [1, 2, 3, 4, 5]
       )
@@ -118,7 +118,7 @@ defmodule Tycho.SeedsTest do
     assert c.n == 3 and c.wins == 3
 
     assert c.verdict =~
-             "new is better than base in 3 of 3 seeds, by 0.5 of loss (95% interval of the mean gain). 1 diverged and 1 failed of the 5 runs of new (left out)."
+             ~r/^new is better than base in 3 of 3 seeds, by 0\.49\d* to 0\.50\d* of loss \(95% interval of the mean gain\)\. 1 diverged and 1 failed of the 5 runs of new \(left out\)\.$/
   end
 
   test "a configuration that diverges with nearly every seed" do
@@ -217,7 +217,7 @@ defmodule Tycho.SeedsTest do
       path = Path.join(dir, "#{run}.tycho")
       rec = Tycho.record(path, run: run, hyperparams: [optimizer: opt, seed: seed])
       ref = Process.monitor(rec)
-      train(level, seed, run)
+      train(level, seed, run, own: 0.02)
       Tycho.emit(%{}, %{type: :done, run: run, status: :completed, epoch: 2})
       # The recorder stops at the run's end, after writing it.
       assert_receive {:DOWN, ^ref, _, _, _}, 2000
@@ -236,6 +236,156 @@ defmodule Tycho.SeedsTest do
     assert_raise ArgumentError, ~r/has no :units to group it by/, fn ->
       dir |> Tycho.Runs.list() |> Seeds.from_runs(group: :units)
     end
+  end
+
+  test "the same gain with every seed: how many agree decides, not an interval of no width" do
+    flat = fn n, gain ->
+      for s <- 1..n,
+          {config, v} <- [{"a", 1.0 + s / 10}, {"b", 1.0 + s / 10 - gain}],
+          do: %{config: config, seed: s, value: v}
+    end
+
+    # Five seeds that agree: the sign test says 1 in 16 by chance.
+    [c] = Seeds.summarize(flat.(5, 0.0125), metric: "loss", mode: :min).comparisons
+    assert c.wins == 5 and c.better == nil
+
+    assert c.verdict ==
+             "The difference between a and b is within the seeds' noise: b is better with each of the 5 seeds, by 0.0125 of loss every time, but so few seeds can agree by chance."
+
+    # Ten: 1 in 512.
+    [c] = Seeds.summarize(flat.(10, 0.0125), metric: "loss", mode: :min).comparisons
+
+    assert c.better == "b" and
+             c.verdict =~ "b is better than a in 10 of 10 seeds, by 0.0125 of loss"
+
+    # Not shared: three runs of each, every one of b lower, is 1 in 10 by chance; five, 1 in 126.
+    apart = fn n ->
+      for s <- 1..n,
+          {config, v, k} <- [{"a", 0.7, 0}, {"b", 0.65, 100}],
+          do: %{config: config, seed: s + k, value: v}
+    end
+
+    [c] = Seeds.summarize(apart.(3), metric: "accuracy", mode: :max).comparisons
+    assert c.better == nil and not c.paired
+
+    assert c.verdict =~
+             "every run of a is 5 points of accuracy better than every run of b, but so few runs can fall that way by chance."
+
+    [c] = Seeds.summarize(apart.(5), metric: "accuracy", mode: :max).comparisons
+    assert c.better == "a"
+
+    # The same value six times against five: the means differ in the last bit only.
+    runs =
+      for(
+        {s, k} <- [{1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}],
+        do: %{config: "a", seed: s + k, value: 0.7}
+      ) ++
+        for s <- 101..105, do: %{config: "b", seed: s, value: 0.7}
+
+    [c] = Seeds.summarize(runs, metric: "f1", mode: :max).comparisons
+    assert c.gain == 0.0 and c.better == nil
+
+    assert c.verdict ==
+             "No difference between a and b: all their runs end at the same f1."
+  end
+
+  test "paired on the seeds they share only when those are most of them" do
+    # Twenty runs each, two seeds in common: compared as two samples of twenty.
+    runs =
+      for(s <- 1..20, do: %{config: "a", seed: s, value: 1.0 + :math.sin(s)}) ++
+        for s <- 19..38, do: %{config: "b", seed: s, value: 0.5 + :math.cos(s)}
+
+    [c] = Seeds.summarize(runs, metric: "loss", mode: :min).comparisons
+    assert not c.paired and c.n == 20 and c.better == "b"
+  end
+
+  test "the validation loss of the epochs that have it, never the training loss of the others" do
+    # Validated every other epoch: its training loss, the same for both, is lower than any
+    # validation loss and was taken for the best, or for the last epoch's.
+    train = fn every, last ->
+      fn d, s, run ->
+        Tycho.emit(%{}, %{type: :start, run: run})
+
+        for e <- 0..last do
+          m = %{"loss" => 0.1 + s / 1000}
+
+          m =
+            if rem(e, every) == 0,
+              do: Map.put(m, "validation_loss", 1.0 + d + s / 100 + :math.sin(s) / 30),
+              else: m
+
+          Tycho.emit(m, %{type: :epoch, run: run, epoch: e})
+        end
+
+        nil
+      end
+    end
+
+    for {every, last, value} <- [{2, 4, :best}, {2, 3, :last}] do
+      result = Seeds.run([a: 0.0, b: 0.2], train.(every, last), seeds: 6, value: value)
+      assert result.metric == "validation_loss"
+      [c] = result.comparisons
+      assert c.better == "a" and c.wins == 0 and c.losses == 6
+      assert_in_delta c.gain, -0.2, 1.0e-9
+    end
+  end
+
+  test "a metric that no epoch reported is said, not taken for a training that diverged" do
+    result =
+      Seeds.run(
+        [a: 1.0, b: 0.9],
+        fn _, _, run ->
+          Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: 0})
+          nil
+        end,
+        seeds: 3,
+        metric: "accuracy"
+      )
+
+    assert Enum.all?(result.runs, &(&1.status == :failed))
+
+    assert hd(result.comparisons).verdict =~
+             ~s/Nothing to compare between a and b: every run of a failed (no "accuracy" in its epochs (they had "loss"): give metric: one of those)/
+  end
+
+  test "runs without a seed, or with one twice, are compared as they are" do
+    runs =
+      for c <- ["a", "b"],
+          s <- 1..6,
+          do: %{config: c, seed: nil, value: s / 10 + if(c == "b", do: 1.0, else: 0.0)}
+
+    [c] = Seeds.summarize(runs, metric: "loss", mode: :min).comparisons
+    assert not c.paired and c.n == 6 and c.better == "a"
+
+    twice = Enum.map(runs, &%{&1 | seed: rem((&1.value * 10) |> round(), 3)})
+    [c] = Seeds.summarize(twice, metric: "loss", mode: :min).comparisons
+    assert not c.paired and c.n == 6 and c.better == "a"
+  end
+
+  test "values near 1e300 or 1e-300" do
+    for size <- [1.0e300, 1.0e-300] do
+      runs =
+        for c <- ["a", "b"],
+            s <- 1..6,
+            do: %{
+              config: c,
+              seed: s,
+              value: size * (s + if(c == "b", do: 0.5 + s / 100, else: 0))
+            }
+
+      [c] = Seeds.summarize(runs, metric: "loss", mode: :min).comparisons
+      assert c.better == "a"
+      assert c.verdict =~ ~r/by 5\.\d+e−?\d+ to 5\.\d+e−?\d+ of loss/u
+    end
+
+    assert_raise ArgumentError, "no runs to summarize", fn -> Seeds.summarize([]) end
+
+    assert_raise ArgumentError, ~r/every run needs a :config/, fn ->
+      Seeds.summarize([%{config: nil, seed: 1, value: 1.0}])
+    end
+
+    rows = Seeds.summarize([%{config: "a", seed: 1, value: 1.0}], metric: "loss") |> Seeds.rows()
+    assert [%{"epochs" => 0}] = rows
   end
 
   test "options are checked" do
@@ -269,8 +419,10 @@ defmodule Tycho.Kino.SeedsTest do
   setup :configure_livebook_bridge
 
   defp train(level, seed, run) do
+    own = 0.02 * (:erlang.phash2(run, 10_000) / 10_000 - 0.5)
+
     for epoch <- 0..2 do
-      Tycho.emit(%{"loss" => level / (epoch + 1) + seed / 100}, %{
+      Tycho.emit(%{"loss" => level / (epoch + 1) + seed / 100 + own}, %{
         type: :epoch,
         run: run,
         epoch: epoch
@@ -304,7 +456,11 @@ defmodule Tycho.Kino.SeedsTest do
     assert data.runs == [] and data.configs == []
 
     result =
-      Tycho.Seeds.run([adam: 0.9, sgd: 1.0], &train/3, seeds: 5, id: "w", baseline: :sgd)
+      Tycho.Seeds.run([adam: 0.9, sgd: 1.0], &train/3,
+        seeds: 5,
+        id: "w",
+        baseline: :sgd
+      )
 
     assert_broadcast_event(widget, "update", %{done: true, total: 10}, 2000)
     data = connect(widget)

@@ -153,7 +153,7 @@ state and train 3 epochs.
 * **Chance.** Between seeds the order and the masks differ. The placebo branches spread
   as far as chance alone takes this training from this point: the gray band.
 * **The verdict.** The mean of the differences within the pairs, with its 95% interval
-  (as `Tycho.Seeds` computes it: Student's t below five pairs). The change *helped*
+  (as `Tycho.Seeds` computes it: Student's t). The change *helped*
   or *made it worse* when the interval leaves 0, and otherwise cannot be told from
   chance; the size of the effect is compared with the placebo's spread. Three pairs
   that all agree are not enough by themselves: that happens by chance one time in

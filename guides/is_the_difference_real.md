@@ -51,21 +51,25 @@ configuration shares the machine alike, and their times compare.
 Each configuration is compared with the first (or `baseline:`), on the last epoch's
 value of the metric (`value: :best` for the best epoch):
 
-* "adam 0.04 is better than sgd in 20 of 20 seeds, by 0.127 to 0.189 of
+* "adam 0.04 is better than sgd in 20 of 20 seeds, by 0.126 to 0.185 of
   validation_loss (95% interval of the mean gain, for the 2 comparisons together)": the
   interval of the mean gain excludes zero;
 * "The difference between sgd and adam is within the seeds' noise: adam is better in 15
-  of 20 seeds, and the mean gain is between −0.013 and 0.081": it does not. When the
+  of 20 seeds, and the mean gain is between −0.006 and 0.085": it does not. When the
   count of wins is lopsided anyway, the verdict adds what the sign test sees;
+* "...adam is better with each of the 5 seeds, by 1.25 points of validation_accuracy every
+  time, but so few seeds can agree by chance": every seed gave the same gain (accuracies
+  on a few examples), so there is no spread to make an interval of; how many seeds agree
+  decides (the sign test: from six, with one comparison);
 * "Too few seeds to compare...": fewer than three seeds with a value in both;
 * "Nothing to compare...: the training diverged with adam 3.0 in 8 of 10 runs": more seeds
   would not help there, a lower learning rate would.
 
-With many configurations some win by luck: of ten equally good ones, in one comparison out of
-three some would look better or worse than the baseline if each were judged on its own. So the
+With many configurations some win by luck: of ten equally good ones, about three times in ten
+one would look better or worse than the baseline if each were judged on its own. So the
 intervals hold for all the comparisons together, and each one more asks for a larger
 difference, or for more seeds. A configuration 1 standard deviation better was found in half
-of the cases with 10 seeds when it was the only one, in 30% among four and in 13% among ten.
+of the cases with 10 seeds when it was the only one, in 30% among four and in 15% among ten.
 To choose among many, narrow them down first, and compare the few left on new seeds.
 
 It also says which runs diverged or failed (left out of the numbers), when the mean
@@ -74,21 +78,26 @@ longer. Accuracies are told in points.
 
 ## The numbers
 
-* each configuration: mean, standard deviation, median, quartiles, a bootstrap interval
-  of the mean, best and worst seed, time per run, and the curve (mean and spread per
+* each configuration: mean, standard deviation, median, quartiles, an interval of the
+  mean, best and worst seed, time per run, and the curve (mean and spread per
   epoch);
 * each comparison: wins, losses and ties seed by seed, the mean gain and its interval,
   the sign test's p, the share of pairs of runs won (when the seeds are not shared:
   runs from elsewhere), the ratio of times.
 
-The intervals are bootstrap-t: the runs resampled 2000 times (`resamples:`) from a fixed
-seed, and the interval drawn from how far the resampled means fall, in standard errors.
-No assumption about the shape of the distribution, and wider than the plain percentile
-interval with few seeds, as it should be. Below five seeds there are too few distinct
-resamples for that (three values give ten), and the interval is Student's t (Welch's
-when the seeds are not shared): with three pairs that differ by chance alone, the
-bootstrap left out 0 about one time in six, where a 95% interval should do it one time
-in twenty.
+The intervals are Student's t (Welch's when the seeds are not shared). In simulations of
+equal configurations, with spreads normal, skewed, heavy tailed, in steps (accuracies on a few
+examples), with one run in ten that stalls, and with runs that land in one of two places,
+compared seed by seed or apart, among 2 to 10 configurations, one was called better 0 to 7
+times in 100 from five seeds. With three seeds and runs that land in one of two places, up to
+18 times: three seeds say little. They were a bootstrap-t from five seeds, which reads the far
+ends of the spread from a handful of resamples: in the same simulations it called one better
+up to 24 times in 100 (in steps, ten configurations, five seeds), and 11 to 15 with a skewed
+spread or a run that stalls.
+
+Without `metric:`, the validation loss is compared when the runs report one, from the epochs
+that do (the last of them, or the best), never the training loss of the others. Runs that
+share fewer than half of their seeds are compared as two samples, over all their runs.
 
 ## The widget
 
