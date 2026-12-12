@@ -35,8 +35,9 @@ defmodule Tycho.Versus do
   Given one model of each, the result is about **those two models**: which of them to use. It
   is not about how they were trained. Trained again with another seed, either could win, and
   more examples do not help: they only make surer a difference that the seed made. (One
-  training repeated with 40 seeds, all the pairs compared: one of the two "does better" in 24
-  of 100 by the loss on 1000 examples, and in 74 on 10000.)
+  training repeated with 40 seeds on six sets of public data, all the pairs compared: one of
+  the two "does better" in 1 to 34 of 100 by the loss on 1000 examples, and in 6 to 70 on
+  10000.)
 
   To compare two ways of training, train each one with several seeds and give all the runs:
 
@@ -50,7 +51,7 @@ defmodule Tycho.Versus do
   The errors are then the means over the runs, example by example, and the margin counts both
   lucks, that of the examples and that of the seeds. It takes **three runs of each** to say
   anything, and five or more to see a difference that is not large. In the same experiment,
-  between trainings that are equal one is then said to do better in 1 to 4 of 100.
+  between trainings that are equal one is then said to do better in 0 to 8 of 100.
 
   With `paired: true`, run 1 of one is compared with run 1 of the other, run 2 with run 2...:
   for runs given in the order of their seeds, each seed used in both (the same initial
@@ -71,16 +72,20 @@ defmodule Tycho.Versus do
   The margin is the 95% interval of the mean difference. The positions of a game, the visits
   of a patient, the frames of a video are alike: **say which rows go together with
   `:group`**, as in `Tycho.Slices`, and each group counts as one. Without it 40 positions of
-  a game count as 40 proofs: in simulations with games that are alike, the interval
-  "of 95%" held the truth 47 times in 100, and 95 with `:group`. When neighboring rows look
-  alike and no group was given, the result says so.
+  a game count as 40 proofs: in simulations of 60 games of 40 positions, the interval "of
+  95%" held the truth 56 to 94 times in 100, by how much the games differed, and 93 to 96
+  with `:group`. When no group was given and the difference varies more from one block of
+  neighboring rows to the next than independent rows would, the result says so, and by how
+  much the margins may be too narrow.
 
   It is Student's t over the groups (or the rows) with the spread measured by leaving each
   one out in turn, which holds with few groups and, nearly, with groups of very different
   sizes (91 times in 100 with half of the rows in one game of twelve). A model is said to do
   better when the interval leaves out 0 and, besides, the difference would not come from
   flipping at random which model each group favors: six groups that differ are the least that
-  can prove anything.
+  can prove anything. Nor when the spread of the differences rests on a few rows (two frauds
+  in a thousand transactions, which hold most of it): the mean is then that of how many such
+  rows happened to be drawn, and it says so.
 
   With several runs, the spread of the runs adds its own margin, Student's t over them
   (Welch's when they are not paired), less what both margins would count twice. With three
@@ -253,6 +258,18 @@ defmodule Tycho.Versus do
       true when a.several and b.several and length(a.runs) == length(b.runs) ->
         true
 
+      true when not (a.several and b.several) ->
+        as_is =
+          cond do
+            a.several -> b.name
+            b.several -> a.name
+            true -> "each"
+          end
+
+        raise ArgumentError,
+              "paired: true compares run 1 of one with run 1 of the other, run 2 with run 2... " <>
+                "and needs several runs of each, got one model of #{as_is}"
+
       true ->
         raise ArgumentError,
               "paired: true compares run 1 of one with run 1 of the other, run 2 with run 2... " <>
@@ -322,6 +339,7 @@ defmodule Tycho.Versus do
       do: raise(ArgumentError, "limit: must be a count, got: #{inspect(limit)}")
 
     rate? = setup.rate?
+    sizes!(sides)
     # Several runs count by their mean, example by example.
     [a, b] = for side <- sides, do: mean_of(side.runs)
     diffs = Enum.zip_with(b, a, &(&1 - &2))
@@ -372,12 +390,29 @@ defmodule Tycho.Versus do
       }
     }
 
-    alike = if Slices.alike?(seen = Slices.observe(diffs, search)), do: seen.alike
+    alike = if setup.units == nil, do: alike(diffs, setup.groupings)
     findings = findings(result, overall, alike, search)
 
     result
     |> Map.put(:findings, findings)
     |> Map.put(:text, Enum.map_join(findings, "\n", &"#{&1.title}. #{&1.detail}"))
+  end
+
+  # Squares of the errors are summed: past 1e100 they would overflow, under 1e-100 vanish.
+  defp sizes!(sides) do
+    top =
+      sides
+      |> Enum.flat_map(& &1.runs)
+      |> Enum.map(&Enum.max(Enum.map(&1, fn e -> abs(e) end)))
+      |> Enum.max()
+
+    if top > 1.0e100 or (top > 0 and top < 1.0e-100),
+      do:
+        raise(
+          ArgumentError,
+          "the errors go up to #{top}: to be summed and squared, the largest must be between " <>
+            "1.0e-100 and 1.0e100. Multiply them all by a power of ten"
+        )
   end
 
   defp mean_of([one]), do: one
@@ -421,13 +456,15 @@ defmodule Tycho.Versus do
 
   defp by_run(rows, margin, level, ctx) do
     [a, b] = errors = for side <- ctx.runs.errors, do: Enum.map(side, &mean(rows, &1))
-    diffs = if ctx.runs.paired, do: Enum.zip_with(b, a, &(&1 - &2))
+    # Two runs as good on these rows can differ by the last bit of their sums: even.
+    apart = fn x, y -> if abs(y - x) <= 1.0e-12 * (abs(x) + abs(y)), do: 0.0, else: y - x end
+    diffs = if ctx.runs.paired, do: Enum.zip_with(a, b, apart)
     these = %{margin | seeds: nil}
 
     %{
       errors: errors,
       diffs: diffs,
-      wins: wins(diffs || for(x <- a, y <- b, do: y - x)),
+      wins: wins(diffs || for(x <- a, y <- b, do: apart.(x, y))),
       interval: interval(these, @level),
       better: better(these, level, ctx)
     }
@@ -602,7 +639,33 @@ defmodule Tycho.Versus do
         :math.sqrt((k - 1) / k * squares)
       end
 
-    %{n: n, mean: mean, se: se, totals: Enum.map(sums, &elem(&1, 0))}
+    %{
+      n: n,
+      mean: mean,
+      se: se,
+      totals: Enum.map(sums, &elem(&1, 0)),
+      rests_on: rests_on(sums, mean)
+    }
+  end
+
+  # On how many groups (rows) the spread of the differences rests: (sum of squares)^2 over the
+  # sum of fourth powers, of each one's distance from the mean. About a third of them for a
+  # normal; 2 for 1000 transactions of which two are frauds, which hold most of the difference.
+  # Then the mean is that of how many such rows happened to be drawn, and the interval does not
+  # hold: 1000 transactions drawn anew from 11000, two recipes, and "does better" went the
+  # wrong way in 318 of 3200 comparisons; under 5, it is not said, and 67 are left, most with
+  # one fraud drawn or none. On five other sets it costs 0 to 4 in 100 of what was found.
+  # Under 30 the flips of the dozen largest are exact, and a third of a few is few anyway.
+  defp rests_on(sums, _mean) when length(sums) < 30, do: nil
+
+  defp rests_on(sums, mean) do
+    {two, four} =
+      Enum.reduce(sums, {0.0, 0.0}, fn {s, c}, {two, four} ->
+        e = s - mean * c
+        {two + e * e, four + e ** 4}
+      end)
+
+    if four > 0, do: two * two / four
   end
 
   defp interval(m, level), do: interval(m, level, level)
@@ -617,8 +680,9 @@ defmodule Tycho.Versus do
   # The two margins add up as the sides of a right triangle, after taking from that of the
   # rows what the runs count already. (From the rows, which are many, and not from the runs:
   # three of them may be close by chance.) Simulated with 3 to 20 runs and 6 to 600 groups,
-  # whatever the share of each luck: a winner among equals in 2 to 6 of 100. A training is
-  # never surer than the runs of it that were seen.
+  # whatever the share of each luck, paired or not: a winner among equals in 0 to 5 of 100,
+  # and the interval held the truth 95 to 100 times. A training is never surer than the runs
+  # of it that were seen.
   defp half(%{seeds: nil} = m, level, _seeds_level), do: rows_half(m, m.se, level)
 
   defp half(m, level, seeds_level) do
@@ -653,7 +717,10 @@ defmodule Tycho.Versus do
     end
   end
 
-  defp sure?(m, level), do: by_flips(m.totals) < level
+  # Neither from a few groups that chance could flip, nor from a spread that rests on a few.
+  defp sure?(m, level), do: by_flips(m.totals) < level and not few?(m)
+
+  defp few?(%{rests_on: r}), do: is_number(r) and r < 5
 
   # If neither were better, each group could as well have favored the other: how often a sum
   # this far from 0 comes from flipping their signs at random. The dozen largest are flipped
@@ -872,20 +939,37 @@ defmodule Tycho.Versus do
 
   defp unclear_text(%{interval: nil}, _), do: "One example proves nothing."
 
-  defp unclear_text(%{interval: {low, high}} = r, _) when low <= 0 and high >= 0,
-    do:
-      "Chance alone could do it: the 95% interval#{if r.runs, do: "#{counting(r)},"} goes from #{amount(r, low)} lower to " <>
-        "#{amount(r, high)} higher."
+  # The interval itself is not to be trusted: said before anything else of it.
+  defp unclear_text(%{interval: {low, high}} = r, overall) do
+    cond do
+      few?(overall) ->
+        of =
+          if r.group,
+            do: "of the #{r.group.count} #{r.group.name} groups",
+            else: "of the #{r.n} examples"
 
-  defp unclear_text(r, overall) do
-    differ = Enum.count(overall.totals, &(&1 != 0))
-    what = if r.group, do: "by #{r.group.name}, only #{differ}", else: "only #{differ} examples"
+        "The 95% interval#{if r.runs, do: "#{counting(r)},"} goes from #{change(r, low)} to " <>
+          "#{change(r, high)}, but the spread of the differences rests on about " <>
+          "#{max(1, round(overall.rests_on))} #{of}: the mean is that of how many like them " <>
+          "happened to be drawn, and the interval does not hold. It takes more examples, of " <>
+          "those most of all."
 
-    "The 95% interval leaves out 0 (#{range(r, r.interval)}), but " <>
-      if(differ <= 12,
-        do: "#{what} differ, too few to tell from chance.",
-        else: "it rests on a few large differences, and chance alone could do it."
-      )
+      low <= 0 and high >= 0 ->
+        "Chance alone could do it: the 95% interval#{if r.runs, do: "#{counting(r)},"} goes from " <>
+          "#{amount(r, low)} lower to #{amount(r, high)} higher."
+
+      true ->
+        differ = Enum.count(overall.totals, &(&1 != 0))
+
+        what =
+          if r.group, do: "by #{r.group.name}, only #{differ}", else: "only #{differ} examples"
+
+        "The 95% interval leaves out 0 (#{range(r, r.interval)}), but " <>
+          if(differ <= 12,
+            do: "#{what} differ, too few to tell from chance.",
+            else: "it rests on a few large differences, and chance alone could do it."
+          )
+    end
   end
 
   # How much more data the difference seen would take, if it is the real one; or how many
@@ -1176,22 +1260,81 @@ defmodule Tycho.Versus do
   defp units_text(%{group: nil}, _), do: ""
   defp units_text(%{group: g}, x), do: " (#{g.name}: #{x.units} of #{g.count})"
 
+  # Rows that go together, seen from their order alone: the means of blocks of neighboring
+  # rows vary more than those of independent rows would, by as much as the variance of the
+  # mean is short. Blocks of 2, 4, 8... rows, as long as there are ten of them; the most
+  # telling is kept when it is sure (z of 4, the spread of a variance with the tails of the
+  # differences) and large (the margin 1.2 times too narrow). The groups given with :by are
+  # taken out first: rows sorted by class are not rows that go together. A correlation of
+  # next rows only saw the shortest blocks: with forty rows to a game it missed most of them.
+  defp alike(diffs, groupings) do
+    n = length(diffs)
+    d = apart(diffs, groupings)
+    top = d |> Enum.map(&abs/1) |> Enum.max(fn -> 0.0 end)
+    d = if top > 0, do: d |> Enum.map(&(&1 / top)) |> List.to_tuple(), else: List.to_tuple(d)
+    mu = Enum.sum(Tuple.to_list(d)) / n
+    var = Enum.sum(for x <- Tuple.to_list(d), do: (x - mu) ** 2) / n
+
+    if n >= 20 and var > 0 do
+      excess = Enum.sum(for x <- Tuple.to_list(d), do: (x - mu) ** 4) / n / var ** 2 - 3
+
+      Stream.iterate(2, &(&1 * 2))
+      |> Stream.take_while(&(div(n, &1) >= 10))
+      |> Enum.map(&blocks(d, &1, var, excess))
+      |> Enum.filter(fn %{ratio: r, z: z} -> z >= 4 and r >= 1.44 end)
+      |> Enum.max_by(& &1.z, fn -> nil end)
+    end
+  end
+
+  defp blocks(d, size, var, excess) do
+    k = div(tuple_size(d), size)
+
+    means =
+      for j <- 0..(k - 1) do
+        Enum.sum(for i <- (j * size)..(j * size + size - 1), do: elem(d, i)) / size
+      end
+
+    mean = Enum.sum(means) / k
+    ratio = size * Enum.sum(for m <- means, do: (m - mean) ** 2) / (k - 1) / var
+    spread = :math.sqrt(2 / (k - 1) + max(0.0, excess) / (size * k))
+    %{size: size, ratio: ratio, z: (ratio - 1) / spread}
+  end
+
+  # Each difference less the mean of the rows that share its groups.
+  defp apart(diffs, []), do: diffs
+
+  defp apart(diffs, groupings) do
+    keys = for i <- 0..(length(diffs) - 1), do: Enum.map(groupings, &elem(&1.of, i))
+
+    means =
+      Enum.zip(keys, diffs)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Map.new(fn {k, v} -> {k, Enum.sum(v) / length(v)} end)
+
+    Enum.zip_with(keys, diffs, &(&2 - means[&1]))
+  end
+
   defp alike_finding(nil), do: []
 
-  defp alike_finding(r) do
+  defp alike_finding(%{size: size, ratio: ratio}) do
     [
       %{
         id: "alike",
         level: "warning",
         title: "Rows next to each other are alike",
         detail:
-          "Their differences go together (correlation #{:erlang.float_to_binary(r, decimals: 2)}): " <>
-            "if they are of the same game, patient or video, the margins here are narrower than " <>
-            "they should be.",
+          "The mean difference varies #{about(ratio)} times as much from one block of #{size} " <>
+            "rows to the next as it would if the rows were independent: if they are of the same " <>
+            "game, patient or video, the margins here are about #{about(:math.sqrt(ratio))} " <>
+            "times too narrow. Rows sorted by something the difference depends on (a date, a class not " <>
+            "given with by:) look alike too.",
         hint: "Say which rows go together with group:."
       }
     ]
   end
+
+  defp about(x) when x < 10, do: :erlang.float_to_binary(x, decimals: 1)
+  defp about(x), do: "#{round(x)}"
 
   defp value(%{rate: true} = r, v), do: percent(r, v) <> "%"
   defp value(_, v), do: Slices.num(v)

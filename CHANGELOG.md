@@ -114,6 +114,13 @@ it, and those that were wrong too often were fixed.
   the middle of its range, as a learning rate is: 0.21 before, 0.85 now.
 * **Target values far from the others** in every normal target with many rows: the limit goes
   up with the rows. **Drift** because of a single huge value in a small test set.
+* **A winner from a few rows**, in `Tycho.Versus`: two frauds in 1000 transactions hold most of
+  the difference between two models, and the mean is that of how many happened to be drawn.
+  With two recipes trained on public data and 1000 transactions drawn anew each time from
+  11000, "does better" went the wrong way in 318 of 3200 comparisons. When the spread of the
+  differences rests on fewer than 5 rows (or groups) it is not said, and why is: 67, most of
+  them with one fraud drawn or none, which no comparison of these rows could see. On five
+  other sets of public data, it costs 0 to 4 in 100 of the differences found.
 
 **Did not say it, and should have**
 
@@ -163,6 +170,15 @@ it, and those that were wrong too often were fixed.
   rows. It is now joined to the thresholds whose cost the counts cannot tell from the lowest:
   87 to 100. So is the range of costs for which a threshold placed by hand is the right one,
   in the widget: it held 74 to 89 times in 100, and now 91 to 100.
+* **Rows next to each other that go together**, in `Tycho.Versus` without `group:`: the
+  warning looked at how alike the difference of each row is to the next one's. With 20 games
+  of 200 positions in a row, where the game moves how much one model errs, the 95% interval
+  held the truth 56 times in 100 and the warning came 0 times; with 60 games of 40, 70 and 4.
+  It now measures how much more the mean of blocks of neighboring rows varies than that of
+  independent rows would, and says by how much the margins may be too narrow: 98 and 100
+  times. On independent rows it comes at most once in 100. Rows sorted by class, where the
+  margins are right, were told 4 to 98 times in 100 even with the class in `by:`: the groups
+  of `by:` are taken out first, and it is 0 or 1 in 200.
 
 **Broke, or lost something**
 
@@ -257,6 +273,11 @@ it, and those that were wrong too often were fixed.
 * `Tycho.Threshold.move/2` took logits for probabilities, and gave numbers of no meaning: it
   reads them as `curve/3` does, and a list too, and gives probabilities. `at/4` with `nil` for
   a threshold, and no examples at all, say what was expected.
+* `Tycho.Versus` counted two runs as good on the rows as one ahead of the other when their
+  errors add up to the same in another order (0.1 + 0.2 + 0.3 and 0.3 + 0.2 + 0.1), and said
+  "ahead in all 3" seeds where they were even. Errors whose largest is over 10¹⁰⁰ or under
+  10⁻¹⁰⁰ broke it with "bad argument in arithmetic expression", and `paired: true` with one
+  model on a side said that the counts of runs differed: they raise, in words.
 * `Tycho.Regression.metrics/2` measured predictions and targets of different lengths on the
   shorter, an `inverse:` that gives back another shape (a sum) was measured as one example,
   and a single feature given as a vector was never looked at. The first two raise, in words,

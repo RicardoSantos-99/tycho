@@ -151,9 +151,16 @@ where the *difference* departs from its average, either way. `confirm: 0.5` meas
 rows the search did not see.
 
 **Say which rows go together** (`group:`): the positions of a game, the visits of a patient.
-In simulations of two models equally good, with 60 games of 40 alike positions, someone won 53
-times in 100 without it, and 5 with it. At least six groups must differ for anything to be
-clear.
+In simulations of two models equally good, with 60 games of 40 positions, someone won up to 44
+times in 100 without it, the more the games differed the more often, and 3 to 6 with it. At
+least six groups must differ for anything to be clear. Without `group:`, when the difference
+varies more from one block of neighboring rows to the next than independent rows would, it says
+so, and by how much the margins may be too narrow.
+
+**A difference that rests on a few rows** is not a winner either: two frauds in a thousand
+transactions, where the two models differ most, decide the mean, and another thousand would
+hold none, or five. It says on how many rows the spread rests. What the examples do not hold at
+all it cannot see: with no fraud among them, the comparison is of the rest.
 
 With errors you already have (one per example, the larger the worse), no model is needed:
 
@@ -165,16 +172,17 @@ Tycho.Versus.compare([old: regrets_a, new: regrets_b], group: {"game", game_ids}
 
 What is true of two models is not true of their recipes: trained again with another seed,
 either could win. And it is not a matter of more examples, which only make surer a difference
-that the seed made. One recipe, trained with 40 seeds, against itself, in all the pairs:
+that the seed made. One recipe, trained with 40 seeds, against itself, in all the pairs, on six
+sets of public data:
 
 | someone "does better" | 1000 examples | 10000 examples |
 |---|---|---|
-| by the error rate | 4% | 20% |
-| by the loss | 24% | 74% |
+| by the error rate | 0 to 9% | 0 to 54% |
+| by the loss | 1 to 34% | 6 to 70% |
 
-So `Tycho.Versus` says that it speaks of those two models. To compare the recipes, give it
-several runs of each, and it counts the luck of the seeds too (then, in the same experiment,
-1 to 4%):
+(The least where almost nothing is wrong: frauds, 0.2% of the transactions.) So
+`Tycho.Versus` says that it speaks of those two models. To compare the recipes, give it several
+runs of each, and it counts the luck of the seeds too (then, in the same experiment, 0 to 8%):
 
 ```elixir
 train = fn recipe, seed -> {model, trained_params(recipe, seed)} end
@@ -199,12 +207,13 @@ That was the same recipe on both sides.
   on: the luck they share cancels out. Without it, the two sets of runs are compared as they
   are. Runs sorted by their result are never pairs.
 * Three runs of each are the least that can say anything. Between two recipes that do
-  differ (by 3% of the loss, on 1000 examples), it was found 4 times in 10 with three runs
-  of each, 7 with five and 9 with ten. The finding says about how many it would take.
+  differ (by 2% to 3% of the loss, on 1000 examples), it was found 1 to 4 times in 10 with
+  three runs of each, 2 to 8 with five and 3 to 9 with ten; paired on their seeds, up to 5, 9
+  and 10. The finding says about how many it would take.
 * **Where** is told at two strengths: "new does better where..." holds for the recipe; "In
   these runs, new does better where..." holds for the runs given, with in how many of the
-  seeds. Between equal recipes the second is common (6 to 9 times in 10 with the loss), so it is a
-  place to look at, not a result.
+  seeds. Between equal recipes the second is common (8 to 10 times in 10 with the loss; the first,
+  0 to 7 times in 100), so it is a place to look at, not a result.
 * The model in production can stay as it is: `[old: {model, params}, new: [run_1, run_2,
   run_3]]` asks whether the new recipe does better than that one model.
 

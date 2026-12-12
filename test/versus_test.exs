@@ -101,6 +101,67 @@ defmodule Tycho.VersusTest do
       refute finding(v, "alike")
     end
 
+    test "rows next to each other that go together are told, by blocks of them" do
+      # Twenty games of 200 positions in a row, where the game moves how much the second errs.
+      # Next rows hardly look alike (a correlation of about 0.03), but 200 of them do: the
+      # margin is about twice too narrow.
+      :rand.seed(:exsss, {3, 1, 4})
+      game = for g <- 0..19, _ <- 1..200, do: g
+      shift = for _ <- 0..19, do: 0.25 * normal()
+      a = for _ <- game, do: abs(normal())
+      b = for g <- game, do: (1 + Enum.at(shift, g)) * abs(normal())
+      v = Versus.compare(a: a, b: b)
+      assert %{level: "warning", detail: detail} = finding(v, "alike")
+      assert detail =~ ~r/varies [\d.]+ times as much from one block of \d+ rows/
+      assert detail =~ ~r/the margins here are about [\d.]+ times too narrow/
+      refute finding(Versus.compare([a: a, b: b], group: {"game", game}), "alike")
+
+      # Independent rows sorted by class, where the class changes the difference: told without
+      # by:, and not with the class given there.
+      class = Enum.sort(for _ <- 1..3000, do: :rand.uniform(10) - 1)
+      shift = for _ <- 0..9, do: 0.6 * normal()
+      a = for _ <- class, do: abs(normal())
+      b = for c <- class, do: (1 + Enum.at(shift, c)) * abs(normal())
+      assert finding(Versus.compare(a: a, b: b), "alike")
+      refute finding(Versus.compare([a: a, b: b], by: [{"class", class}]), "alike")
+
+      # Independent rows, as they come: nothing to tell.
+      for seed <- 1..5 do
+        :rand.seed(:exsss, {seed, 5, 5})
+        a = for _ <- 1..4000, do: abs(normal())
+        b = for _ <- 1..4000, do: :math.exp(normal())
+        refute finding(Versus.compare(a: a, b: b), "alike")
+      end
+    end
+
+    test "a difference whose spread rests on a few rows is not a winner" do
+      # 1000 transactions, two of them frauds: new errs a little less on all the others, and
+      # more on the two. The mean is that of two frauds in a thousand, which another thousand
+      # would not have.
+      :rand.seed(:exsss, {2, 7, 1})
+
+      old =
+        for i <- 1..1000, do: if(i in [10, 500], do: 2.0, else: 0.002 + 0.001 * :rand.uniform())
+
+      new =
+        for {e, i} <- Enum.with_index(old, 1),
+            do: if(i in [10, 500], do: e + 0.05 + 0.03 * i / 500, else: e - 0.0004)
+
+      v = Versus.compare(old: old, new: new)
+      {low, high} = v.interval
+      assert high < 0 and low < high
+      assert v.better == nil
+      assert %{id: "unclear", detail: detail} = hd(v.findings)
+      assert detail =~ "rests on about 2 of the 1000 examples"
+      assert detail =~ "the interval does not hold"
+
+      # Under 30 rows, the flips of the largest are exact: the rule is not needed.
+      small =
+        Versus.compare(old: Enum.take(old, 20), new: Enum.map(Enum.take(old, 20), &(&1 - 0.0004)))
+
+      assert small.better == "new"
+    end
+
     test "chance does not make a winner, and 95% intervals hold the truth" do
       runs = 400
 
@@ -495,9 +556,20 @@ defmodule Tycho.VersusTest do
         Versus.compare([a: a, b: a ++ [[0, 1]]], paired: true)
       end)
 
-      raises.(~r/needs as many runs/, fn ->
+      raises.(~r/needs several runs of each, got one model of each$/, fn ->
         Versus.compare([a: [1, 2], b: [2, 1]], paired: true)
       end)
+
+      raises.(~r/needs several runs of each, got one model of a$/, fn ->
+        Versus.compare([a: [1, 2], b: a], paired: true)
+      end)
+
+      # Squares of errors past 1e100 overflow, under 1e-100 vanish: said, not a crash.
+      for e <- [1.0e200, 1.0e-160],
+          do:
+            raises.(~r/between 1.0e-100 and 1.0e100. Multiply them all by a power of ten/, fn ->
+              Versus.compare(a: [e, 2 * e, 3 * e], b: [e, e, e])
+            end)
 
       raises.(~r/paired: must be true or false, got: 3/, fn ->
         Versus.compare([a: a, b: a], paired: 3)
@@ -512,6 +584,24 @@ defmodule Tycho.VersusTest do
       raises.(~r/b, run 2: expected \{model, params\}, got: 7/, fn ->
         Versus.models([a: {1, 2}, b: [{1, 2}, 7]], Nx.iota({4, 2}), Nx.iota({4}))
       end)
+
+      # Runs as good on the rows, but summed in another order, are even: 0.1 + 0.2 + 0.3 is
+      # not 0.3 + 0.2 + 0.1 to the last bit.
+      even =
+        Versus.compare(
+          [a: List.duplicate([0.1, 0.2, 0.3], 3), b: List.duplicate([0.3, 0.2, 0.1], 3)],
+          paired: true
+        )
+
+      assert even.runs.wins == [0, 3, 0] and even.runs.diffs == [0.0, 0.0, 0.0]
+
+      apart =
+        Versus.compare(
+          a: List.duplicate([0.1, 0.2, 0.3], 3),
+          b: List.duplicate([0.3, 0.2, 0.1], 3)
+        )
+
+      assert apart.runs.wins == [0, 9, 0]
 
       # Tensors, of one column too, and the same runs on both sides.
       t = for r <- a, do: r |> Nx.tensor() |> Nx.new_axis(1)
