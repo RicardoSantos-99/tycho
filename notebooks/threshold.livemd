@@ -94,9 +94,9 @@ plain = train.("plain", :binary_cross_entropy)
 * **The dashed line** is 0.5, the model as it is. It finds about a third of the frauds. The
   accuracy there is 98%, which is what always answering "payment" gets.
 * **The black line** is the threshold chosen, near 0.05, and the band around it is where the
-  best one may be. It finds about 80% of the frauds, with three false alarms for each, and the
-  mistakes cost about half. The number can be checked by hand: when the probabilities mean what
-  they say, calling is worth it from 5 / (100 + 5) = 0.048 on.
+  best one may be. It finds about 80% of the frauds, with three or four false alarms for each,
+  and the mistakes cost about half. The number can be checked by hand: when the probabilities
+  mean what they say, calling is worth it from 5 / (100 + 5) = 0.048 on.
 * **The average precision by epoch** climbs and then settles: it is how well the network puts
   the frauds first, whatever the threshold.
 
@@ -180,13 +180,13 @@ best =
 compare.(weighted, best.threshold)
 ```
 
-The line went to about 0.75, far above the 0.5 that the weight was meant to make right, and
+The line went to about 0.7, far above the 0.5 that the weight was meant to make right, and
 what it finds is what the first network found: about the same frauds for about the same false
 alarms. The weight moved the probabilities, the order of the payments stayed much as it was,
 and the order is what a threshold works with.
 
-So a weight in the loss is not needed for this, and it takes something away: its 75% does not
-mean 75%. It may still help a network to learn a class it hardly sees, and the average
+So a weight in the loss is not needed for this, and it takes something away: its 70% does not
+mean 70%. It may still help a network to learn a class it hardly sees, and the average
 precision in the widget says whether it did. Compare the two.
 
 ## In short

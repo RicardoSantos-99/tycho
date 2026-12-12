@@ -214,15 +214,16 @@ average and not 624, and those of the second 483 and not 750.
   false alarms is 0.5, and there choosing won nothing (415 at 0.5, 441 chosen).
 * **It is not the count of the validation set.** Where that is lowest is luck when there are
   few frauds. `choose/3` fits a smooth curve of how often each probability is right, and says
-  from where to where the best threshold may be: with 57 frauds, from 0.015 to 0.058.
+  from where to where the best threshold may be: with 57 frauds, from 0.015 to 0.46 (on the
+  test set it was 0.019).
 * **The average precision** says how well the model puts a class first, whatever the threshold:
   the number to compare two models by, or two epochs, when a class is rare. By chance it is the
   share of the class, here 0.0013. The first network gets 0.88 and the second 0.76.
 
-One class against all the others works too (`class: "melanoma"`). In three trainings, a small
-network on the photos of skin below answered "melanoma" for 0, 4 and 2 of the 60 melanomas kept
-aside. From the probability chosen for a miss that costs 10 false alarms, 0.09 to 0.12, it
-finds 45, 55 and 50 of them, with 145 to 202 false alarms among the other 442 photos.
+One class against all the others works too (`class: "melanoma"`). In six trainings, a small
+network on the photos of skin below answered "melanoma" for 0 to 3 of the 60 melanomas kept
+aside. From the probability chosen for a miss that costs 10 false alarms, 0.06 to 0.12, it
+finds 48 to 52 of them, with 156 to 179 false alarms among the other 442 photos.
 
 [`threshold.livemd`](https://github.com/RicardoSantos-99/tycho/blob/main/notebooks/threshold.livemd) does this on made-up payments, with and without a weight in the
 loss.

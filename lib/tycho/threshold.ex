@@ -42,8 +42,11 @@ defmodule Tycho.Threshold do
   :count`).
 
   In simulations with 16 examples of the class among 2000, and a miss that costs 50 alarms,
-  the mistakes of the counted threshold cost 8% more than those of the best one, and those of
-  the curve 2%.
+  the mistakes of the counted threshold cost 4% to 6% more than those of the best one, and
+  those of the curve about 2%. On 960 trainings on 13 public datasets, with 100 to 2000
+  examples and a miss that costs 1 to 1000 alarms, those of the curve cost a median 1% to 8%
+  more than at the best threshold of the examples not seen, and those of the counted one 1% to
+  34%, and up to 11 times as much with a miss that costs 1000.
 
   ## Chosen on one set, measured on another
 
@@ -74,8 +77,7 @@ defmodule Tycho.Threshold do
 
   @doc """
   What every threshold does, from the probabilities (`{n}` or `{n, 1}` with that of class 1,
-  or `{n, classes}`; logits are told apart) and the labels (class indices, a list or a
-  tensor, or one-hot rows):
+  or `{n, classes}`) and the labels (class indices, a list or a tensor, or one-hot rows):
 
       %{n, class, positives, negatives, auc, average_precision, current, points}
 
@@ -89,6 +91,11 @@ defmodule Tycho.Threshold do
   `average_precision` the mean share of right answers while going down the list until all are
   found. By chance it is the share of the class in the examples, and not 0.5: for a rare class
   it says more.
+
+  Logits are told apart: a column with a number below 0 or above 1 is taken for logits, and
+  so are rows of several that are not all between 0 and 1. Scores that are neither, such as
+  those of a linear model a little outside 0 and 1, are taken for logits too, and the
+  thresholds are those of their sigmoid.
 
   Options: `:class` (default 1 for two classes), `:classes`, the names of the classes.
 
@@ -116,14 +123,17 @@ defmodule Tycho.Threshold do
 
   `recall` is the share of the class that is found and `precision` the share of the answers
   that are right (`nil` when there are none), each with the range that 95 of 100 sets of this
-  size would give. `current` says the same of the model as it is.
+  size would give. These are the examples the threshold was chosen on: on public data, the
+  share on other examples was in it 82 to 98 times in 100. `current` says the same of the
+  model as it is.
 
   With `cost:`, both have their `cost`, the total of these examples, and the result has `by`
   (`:curve` or `:count`) and `threshold_range`, `{low, high}`: from where to where the best
   threshold may be, as far as these examples tell (`nil` with `:count`); 0.0 or 1.0 is no limit
-  on that side, when they are too few to tell. In simulations the
-  best one was in it in 92 to 100 of 100 sets, as long as the curve fits. With few examples
-  of the class it is wide: do not read much into the second digit.
+  on that side, when they are too few to tell. It is the range of the curve, joined to the
+  thresholds whose cost the counts cannot tell from the lowest. On 960 trainings on public
+  data, the best threshold of the examples not seen was in it 87 to 100 times in 100. With few
+  examples of the class it is wide: do not read much into the second digit.
 
   Other options: `:class` and `:classes`, as in `curve/3`.
 
@@ -150,38 +160,51 @@ defmodule Tycho.Threshold do
       iex> {point.found, point.missed, point.alarms, point.recall}
       {2, 0, 1, 1.0}
   """
-  def at(probs, labels, threshold, opts \\ []) when is_number(threshold) do
+  def at(probs, labels, threshold, opts \\ [])
+
+  def at(probs, labels, threshold, opts) when is_number(threshold) do
     Tycho.Args.options!(opts, ~w(class classes cost)a, "Tycho.Threshold.at/4")
     goal = if opts[:cost], do: goal!([cost: opts[:cost]], "Tycho.Threshold.at/4"), else: nil
     rows = rows!(probs, labels, opts)
     rows |> count(threshold) |> describe(rows, goal)
   end
 
+  def at(_probs, _labels, threshold, _opts) do
+    raise ArgumentError,
+          "Tycho.Threshold.at/4 takes a threshold, a number, got: #{inspect(threshold)}"
+  end
+
   @doc """
   The probabilities of two classes (`{n}`, `{n, 1}` or `{n, 2}`) moved so that `threshold`
   becomes 0.5. Their order stays, and only where the answer changes is moved. They are no
-  longer probabilities to take at their word.
+  longer probabilities to take at their word. Logits are read as `curve/3` reads them, and
+  what comes back is probabilities.
 
       iex> Tycho.Threshold.move(Nx.tensor([0.1, 0.25, 0.5]), 0.2) |> Nx.greater(0.5)
       Nx.tensor([0, 1, 1], type: :u8)
   """
   def move(probs, threshold) when is_number(threshold) and threshold > 0 and threshold < 1 do
-    case Nx.shape(probs) do
-      {_, 2} ->
-        yes = moved(probs[[.., 1]], threshold)
-        Nx.stack([Nx.subtract(1, yes), yes], axis: 1)
+    given = Tycho.Args.tensor!(probs, "probs")
+    shape = Nx.shape(given)
 
-      {_} ->
-        moved(probs, threshold)
+    unless match?({_}, shape) or match?({_, k} when k in [1, 2], shape),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Threshold.move/2 takes the probabilities of two classes, got: " <>
+            inspect(shape)
+        )
 
-      {_, 1} ->
-        moved(probs, threshold)
+    # Read as the threshold was chosen: logits too, and in f32.
+    yes = given |> Tycho.Predict.probabilities() |> then(& &1[[.., 1]]) |> moved(threshold)
+    type = if Nx.type(given) == {:f, 64}, do: {:f, 64}, else: {:f, 32}
 
-      shape ->
-        raise ArgumentError,
-              "Tycho.Threshold.move/2 takes the probabilities of two classes, got: " <>
-                inspect(shape)
+    case shape do
+      {_, 2} -> Nx.stack([Nx.subtract(1, yes), yes], axis: 1)
+      {_, 1} -> Nx.new_axis(yes, 1)
+      {_} -> yes
     end
+    |> Nx.as_type(type)
   end
 
   def move(_probs, threshold) do
@@ -199,7 +222,10 @@ defmodule Tycho.Threshold do
   @doc false
   # The probability of the class in each row, and whether it is of the class (1 or 0).
   def rows!(probs, labels, opts) do
+    empty = "there are no examples: the probabilities or the labels are empty"
+    if labels == [], do: raise(ArgumentError, empty)
     probs = Tycho.Args.tensor!(probs, "probs")
+    if Nx.size(probs) == 0, do: raise(ArgumentError, empty)
 
     labels =
       if is_list(labels) and Enum.all?(labels, &is_integer/1),
@@ -421,6 +447,7 @@ defmodule Tycho.Threshold do
     counted = Enum.min_by(curve.points, &cost(&1, costs, rows))
     {threshold, range, by} = from_fit(rows, fit || fit_of(rows), counted.threshold, costs)
     point = if by == :count, do: counted, else: count(rows, threshold)
+    range = range && joined(range, not_ruled_out(rows, costs))
 
     point
     |> chosen(rows, curve, goal)
@@ -489,10 +516,62 @@ defmodule Tycho.Threshold do
     {max(middle - half, 0.0), min(middle + half, 1.0)}
   end
 
+  # The band of the curve takes it at its word, and no curve of three numbers follows a model
+  # everywhere: on 960 trainings on public data, the best threshold of the rows not seen was in
+  # it 40 to 92 times in 100, the fewer the more rows. Joined to the thresholds the counts cannot
+  # rule out, 87 to 100.
+  defp joined({low, high}, {low2, high2}), do: {min(low, low2), max(high, high2)}
+
+  # The thresholds whose cost on these examples is not above the lowest by more than @z of its
+  # standard error: the rows between the two each cost a false alarm or save a miss. From the
+  # most flagged to the fewest, as a threshold; 0.0 or 1.0 when it may flag all or none.
+  defp not_ruled_out(%{values: values, hits: hits, n: n, positives: positives}, {miss, alarm}) do
+    groups =
+      values
+      |> Enum.zip(hits)
+      |> Enum.sort_by(&elem(&1, 0), :desc)
+      |> Enum.chunk_by(&elem(&1, 0))
+      |> Enum.map(fn [{v, _} | _] = same ->
+        yes = same |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+        {v, yes, length(same) - yes}
+      end)
+
+    # Each number of groups flagged, from none: {value of the last one, found, alarms}.
+    flagged =
+      Enum.scan(groups, {nil, 0, 0}, fn {v, yes, no}, {_, f, a} -> {v, f + yes, a + no} end)
+
+    flagged = [{nil, 0, 0} | flagged]
+    total = fn {_, f, a} -> miss * (positives - f) + alarm * a end
+    {_, bf, ba} = best = Enum.min_by(flagged, total)
+
+    kept =
+      for {{_, f, a} = g, i} <- Enum.with_index(flagged),
+          d = total.(g) - total.(best),
+          spread = miss * miss * abs(f - bf) + alarm * alarm * abs(a - ba) - d * d / n,
+          d <= @z * :math.sqrt(max(spread, 0.0)),
+          do: i
+
+    {fewest, most} = Enum.min_max(kept)
+    values = Enum.map(groups, &elem(&1, 0))
+
+    high = if fewest == 0, do: 1.0, else: Enum.at(values, fewest - 1)
+
+    low =
+      cond do
+        most == length(values) -> 0.0
+        most == 0 -> above(hd(values))
+        true -> between(Enum.at(values, most), Enum.at(values, most - 1))
+      end
+
+    {low, high}
+  end
+
   ## The smooth curve
 
-  # The log-odds it is looked for in: from 1e-30 to the last f32 below 1.
-  @lowest -69.0
+  # The log-odds it is looked for in: from below the smallest f32 above 0 (1.4e-45) to the last
+  # one below 1. From 1e-30 on, a curve that met the goal lower flagged the rows at 0 too: with
+  # weights 40 times too large, 2490 of 3000 rows were at 0, and the mistakes cost twice as much.
+  @lowest -104.0
   @highest 16.6
 
   # How often the class is right at each probability p: the logistic of
@@ -548,7 +627,10 @@ defmodule Tycho.Threshold do
   end
 
   # Newton's method on the cross-entropy, with b and c not below 0 (the order stays) and
-  # pulled a little towards 1, what the model says, so that a few rows do not bend them.
+  # pulled a little towards 1, what the model says, so that a few rows do not bend them. A b or
+  # c that its bound holds at 0 is left out of the step: the step of the other two then still
+  # goes down, where with all three it could go nowhere, and stop short (in 69 of 2994 fits on
+  # public data, by more than 0.1 of the cross-entropy; in none of 8000 now, as scipy finds).
   defp fit(values, hits) do
     rows = Enum.zip_with(values, hits, fn p, y -> {:math.log(p), -:math.log(1 - p), y} end)
     start = {0.0, 1.0, 1.0}
@@ -570,22 +652,58 @@ defmodule Tycho.Threshold do
         end
       )
 
-    {i00, i01, i02, i11, i12, i22} = spread = inverse(h00, h01, h02, h11, h12, h22)
-    d0 = i00 * g0 + i01 * g1 + i02 * g2
-    d1 = i01 * g0 + i11 * g1 + i12 * g2
-    d2 = i02 * g0 + i12 * g1 + i22 * g2
+    spread = inverse(h00, h01, h02, h11, h12, h22)
+    hessian = {h00, h01, h02, h11, h12, h22}
+    gradient = {g0, g1, g2}
+    free = {true, b > 0 or g1 < 0, c > 0 or g2 < 0}
+    {_, e1, e2} = direction(hessian, gradient, free)
+
+    # One that the whole step would take below 0 goes onto its bound, and the others move
+    # without it: else each step only takes it nearer, and they hardly move.
+    held1 = elem(free, 1) and g1 > 0 and b - e1 < 0
+    held2 = elem(free, 2) and g2 > 0 and c - e2 < 0
+    free = {true, elem(free, 1) and not held1, elem(free, 2) and not held2}
+    {d0, d1, d2} = direction(hessian, gradient, free)
+    {d1, d2} = {if(held1, do: b, else: d1), if(held2, do: c, else: d2)}
 
     {next, less} =
-      Enum.reduce_while(0..30, {weights, loss}, fn k, _ ->
+      Enum.reduce_while(0..60, {weights, loss}, fn k, _ ->
         s = :math.pow(0.5, k)
         next = {a - s * d0, max(b - s * d1, 0.0), max(c - s * d2, 0.0)}
         less = loss(rows, next)
-        if less <= loss, do: {:halt, {next, less}}, else: {:cont, {weights, loss}}
+        if less < loss, do: {:halt, {next, less}}, else: {:cont, {weights, loss}}
       end)
 
-    if step >= 50 or loss - less < 1.0e-8 * (1 + loss),
+    if step >= 100 or loss - less < 1.0e-10 * (1 + loss),
       do: {next, spread},
       else: newton(rows, next, less, step + 1)
+  end
+
+  # The Newton step of the parameters that are free to move; 0 for the others.
+  defp direction({h00, h01, h02, h11, h12, h22}, {g0, g1, g2}, free) do
+    case free do
+      {true, true, true} ->
+        {i00, i01, i02, i11, i12, i22} = inverse(h00, h01, h02, h11, h12, h22)
+
+        {i00 * g0 + i01 * g1 + i02 * g2, i01 * g0 + i11 * g1 + i12 * g2,
+         i02 * g0 + i12 * g1 + i22 * g2}
+
+      {true, true, false} ->
+        {d0, d1} = two(h00, h01, h11, g0, g1)
+        {d0, d1, 0.0}
+
+      {true, false, true} ->
+        {d0, d2} = two(h00, h02, h22, g0, g2)
+        {d0, 0.0, d2}
+
+      {true, false, false} ->
+        {g0 / h00, 0.0, 0.0}
+    end
+  end
+
+  defp two(a, b, d, g, k) do
+    det = a * d - b * b
+    {(d * g - b * k) / det, (a * k - b * g) / det}
   end
 
   defp loss(rows, {a, b, c}) do
@@ -640,7 +758,12 @@ defmodule Tycho.Threshold do
   # halves. Without one, 0.0 or 1.0: no limit.
   @steps 100
   defp limit(threshold, to, out) do
-    from = threshold |> max(1.0e-30) |> min(1 - 1.0e-7) |> then(&:math.log(&1 / (1 - &1)))
+    from =
+      threshold
+      |> max(logistic(@lowest))
+      |> min(1 - 1.0e-7)
+      |> then(&:math.log(&1 / (1 - &1)))
+
     at = &(from + (to - from) * &1 / @steps)
 
     case Enum.find(1..@steps, &out.(logistic(at.(&1)))) do

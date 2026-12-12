@@ -157,6 +157,13 @@ it, and those that were wrong too often were fixed.
   search done apart in numpy but for 26, where a slice is less than 0.2 from the bound; of
   3698 slices found, none has a z above the exact one.
 
+* **From where to where the best threshold may be**, in `Tycho.Threshold.choose/3` and its
+  widget, took the smooth curve at its word: on 960 trainings on public data, the best
+  threshold of the rows not seen was in that range 40 to 92 times in 100, the fewer the more
+  rows. It is now joined to the thresholds whose cost the counts cannot tell from the lowest:
+  87 to 100. So is the range of costs for which a threshold placed by hand is the right one,
+  in the widget: it held 74 to 89 times in 100, and now 91 to 100.
+
 **Broke, or lost something**
 
 * **A recording cut halfway through a write** (the node went down, the disk was full) could not
@@ -241,6 +248,15 @@ it, and those that were wrong too often were fixed.
   probabilities; a label with no column was wrong every time; predictions of other rows than `x`,
   `x` with no rows, `features:` or `classes:` as a map and `discover: "yes"` gave errors that did
   not say what was wrong, or none. They raise, in words.
+* **The curve of `Tycho.Threshold`** could stop short of its best fit when one of its numbers
+  was held at 0: in 69 of 2994 fits on public data, by more than 0.1 of the cross-entropy. It
+  changed 2% to 6% of the thresholds, with no harm on average. And a curve that met the cost
+  below a probability of 10⁻³⁰ flagged everything, the probabilities of 0 too: with weights 40
+  times too large, the mistakes cost twice as much. On 1280 trainings, 87 thresholds moved off
+  0, 9 of them cheaper on the rows not seen and none dearer.
+* `Tycho.Threshold.move/2` took logits for probabilities, and gave numbers of no meaning: it
+  reads them as `curve/3` does, and a list too, and gives probabilities. `at/4` with `nil` for
+  a threshold, and no examples at all, say what was expected.
 * `Tycho.Regression.metrics/2` measured predictions and targets of different lengths on the
   shorter, an `inverse:` that gives back another shape (a sum) was measured as one example,
   and a single feature given as a vector was never looked at. The first two raise, in words,

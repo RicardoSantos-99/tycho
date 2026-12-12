@@ -147,6 +147,80 @@ defmodule Tycho.ThresholdTest do
     assert_in_delta best.threshold, 0.9, 0.02
   end
 
+  test "the curve is fitted to the end when b or c is held at 0" do
+    logistic = fn z -> 1 / (1 + :math.exp(-z)) end
+
+    # In these, the steps of all three went nowhere, and the fit stopped up to 0.8 short.
+    for {seed, {a, b, c}} <- [
+          {1, {-2.0, 0.0, 0.9}},
+          {4, {-3.0, 1.2, 0.0}},
+          {19, {-1.0, 0.05, 1.5}}
+        ] do
+      :rand.seed(:exsss, {seed, 5, 5})
+      p = for _ <- 1..600, do: logistic.(2.5 * :rand.normal() - 1.0)
+
+      y =
+        for v <- p do
+          chance = logistic.(a + b * :math.log(v) - c * :math.log(1 - v))
+          if :rand.uniform() < chance, do: 1, else: 0
+        end
+
+      rows = Threshold.sized(%{values: p, hits: y, answers: nil, class: "c"})
+      {{a, b, c}, _} = Threshold.fit_of(rows)
+
+      # Where the cross-entropy, with its pull to b = c = 1, is lowest: no way down that the
+      # bounds allow.
+      {g0, g1, g2} =
+        Enum.zip_reduce(p, y, {0.0, b - 1, c - 1}, fn v, hit, {g0, g1, g2} ->
+          {u, w} = {:math.log(v), -:math.log(1 - v)}
+          r = logistic.(a + b * u + c * w) - hit
+          {g0 + r, g1 + r * u, g2 + r * w}
+        end)
+
+      assert abs(g0) < 1.0e-3
+      if b > 0, do: assert(abs(g1) < 1.0e-3), else: assert(g1 > -1.0e-3)
+      if c > 0, do: assert(abs(g2) < 1.0e-3), else: assert(g2 > -1.0e-3)
+      assert b == 0 or c == 0
+    end
+  end
+
+  test "the range holds every threshold the counts cannot tell from the best" do
+    {p, y} = rare(4, 2000)
+    rows = Threshold.rows!(f32(p), y, [])
+
+    for {miss, alarm} <- [{1, 1}, {10, 1}, {50, 1}, {1000, 1}, {1, 5}],
+        best = Threshold.choose(f32(p), y, cost: {miss, alarm}),
+        best.by == :curve do
+      {low, high} = best.threshold_range
+      cost = &(miss * (rows.positives - &1.found) + alarm * &1.alarms)
+      points = Threshold.curve_of(rows).points
+      lowest = Enum.min_by(points, cost)
+
+      for point <- points,
+          d = cost.(point) - cost.(lowest),
+          spread =
+            miss * miss * abs(point.found - lowest.found) +
+              alarm * alarm * abs(point.alarms - lowest.alarms) - d * d / rows.n,
+          d <= 1.96 * :math.sqrt(max(spread, 0.0)) do
+        assert low <= point.threshold and point.threshold <= high
+      end
+    end
+  end
+
+  test "a curve that meets the cost below 1e-30 does not flag the probabilities of 0" do
+    :rand.seed(:exsss, {8, 8, 8})
+    logistic = fn z -> 1 / (1 + :math.exp(-z)) end
+    s = for _ <- 1..3000, do: 1.6 * :rand.normal()
+    y = for v <- s, do: if(:rand.uniform() < logistic.(v - 4), do: 1, else: 0)
+    # Weights 40 times too large: most are 0 in f32.
+    p = f32(for v <- s, do: logistic.(40 * (v - 4)))
+    assert p |> Nx.equal(0) |> Nx.sum() |> Nx.to_number() > 1500
+
+    best = Threshold.choose(p, y, cost: {20, 1})
+    assert best.threshold > 0
+    assert best.cost < Threshold.at(p, y, 0.0, cost: {20, 1}).cost
+  end
+
   test "reads {n}, {n, 1}, {n, 2}, one-hot labels and logits alike" do
     {p, y} = random(4, 40, :spread)
     curve = Threshold.curve(p, y)
@@ -204,6 +278,22 @@ defmodule Tycho.ThresholdTest do
     assert_raise ArgumentError, ~r/between 0 and 1, got: 1/, fn -> Threshold.move(p, 1) end
   end
 
+  test "move/2 reads logits and lists as curve/3 does" do
+    {p, y} = random(7, 200, :spread)
+    logits = Nx.log(Nx.divide(p, Nx.subtract(1, p)))
+    flagged = Threshold.at(p, y, 0.2)
+
+    for given <- [logits, Nx.stack([Nx.multiply(logits, 0), logits], axis: 1), Nx.to_list(p)] do
+      moved = Threshold.move(given, 0.2)
+      yes = if Nx.rank(moved) == 2, do: moved[[.., 1]], else: moved
+
+      assert yes |> Nx.greater_equal(0.5) |> Nx.sum() |> Nx.to_number() ==
+               flagged.found + flagged.alarms
+    end
+
+    assert Threshold.move(Nx.as_type(p, :f64), 0.2) |> Nx.type() == {:f, 64}
+  end
+
   test "says what is wrong with what it was given" do
     p = f32([0.9, 0.2, 0.4])
 
@@ -220,7 +310,10 @@ defmodule Tycho.ThresholdTest do
           {~r/cost: takes \{miss, alarm\}/,
            fn -> Threshold.choose(p, [0, 1, 0], cost: {1, 0}) end},
           {~r/recall: takes a share between 0 and 1, got: 90/,
-           fn -> Threshold.choose(p, [0, 1, 0], recall: 90) end}
+           fn -> Threshold.choose(p, [0, 1, 0], recall: 90) end},
+          {~r/no examples/, fn -> Threshold.curve([], []) end},
+          {~r/no examples/, fn -> Threshold.at(p, [], 0.5) end},
+          {~r/takes a threshold, a number, got: nil/, fn -> Threshold.at(p, [0, 1, 0], nil) end}
         ] do
       assert_raise ArgumentError, message, call
     end
