@@ -30,22 +30,51 @@ defmodule Tycho.Performance do
 
   The first step is kept apart: it compiles the model (with EXLA, often seconds).
 
+  It follows one run at a time: a `:start` event starts over. When several runs train at
+  once (`Tycho.Fork`) and it gets the events of all of them, each figure is from the run
+  that reported last, and `summary/1` names them in `runs`: feed it the events of one.
+
   Each finding says how much time that took so far. Under #{@little} seconds in all it is a
   note (`"info"`) and not a warning: in a small network, whose steps take a tenth of a
   millisecond, most of the time is always around them, and nobody is waiting for it.
   """
 
-  defstruct intervals: [], epochs: [], first_step: nil, batch_size: nil, compiler: nil, max: 600
+  defstruct intervals: [],
+            epochs: [],
+            first_step: nil,
+            batch_size: nil,
+            compiler: nil,
+            max: 600,
+            runs: []
 
   @doc "A new accumulator. `:batch_size` turns steps per second into samples per second."
-  def new(opts \\ []), do: %__MODULE__{batch_size: opts[:batch_size]}
+  def new(opts \\ []) do
+    Tycho.Args.options!(opts, [:batch_size], "Tycho.Performance.new/1")
+
+    case opts[:batch_size] do
+      nil ->
+        :ok
+
+      n when is_integer(n) and n > 0 ->
+        :ok
+
+      other ->
+        raise ArgumentError,
+              ":batch_size must be a whole number above 0 (the rows in a batch), got: #{inspect(other)}"
+    end
+
+    %__MODULE__{batch_size: opts[:batch_size]}
+  end
 
   @doc "Takes in one event's meta (others than start, step and epoch are ignored)."
   def observe(%__MODULE__{} = perf, %{type: :start} = meta),
-    do: %{new() | batch_size: perf.batch_size, compiler: meta[:compiler]}
+    do: seen(%{new() | batch_size: perf.batch_size, compiler: meta[:compiler]}, meta)
 
   def observe(%__MODULE__{} = perf, %{type: :step, timing: %{steps: n} = t} = meta) when n > 0 do
+    perf = seen(perf, meta)
+
     interval = %{
+      run: meta[:run],
       step: meta[:step],
       epoch: meta[:epoch],
       steps: n,
@@ -62,9 +91,11 @@ defmodule Tycho.Performance do
   end
 
   def observe(%__MODULE__{} = perf, %{type: :epoch, timing: %{} = t} = meta) do
+    perf = seen(perf, meta)
     after_epoch = (t[:params] || 0) + (t[:gradients] || 0) + (t[:validation] || 0)
 
     epoch = %{
+      run: meta[:run],
       epoch: meta[:epoch],
       steps: t.steps,
       compute: t.compute,
@@ -84,6 +115,13 @@ defmodule Tycho.Performance do
 
   def observe(perf, _meta), do: perf
 
+  defp seen(perf, meta) do
+    case meta[:run] do
+      nil -> perf
+      run -> if run in perf.runs, do: perf, else: %{perf | runs: perf.runs ++ [run]}
+    end
+  end
+
   # Beyond `max` intervals, neighbours are merged two by two: the whole run stays, at a
   # coarser grain for its oldest part.
   defp squeeze(intervals, max) when length(intervals) <= max, do: intervals
@@ -97,6 +135,7 @@ defmodule Tycho.Performance do
 
       [a, b] ->
         %{
+          run: b[:run],
           step: b.step,
           epoch: b.epoch,
           steps: a.steps + b.steps,
@@ -112,12 +151,14 @@ defmodule Tycho.Performance do
   `:batch_size`), `step` (seconds per step), `shares` of the time (`compute`, `data`,
   `overhead`, `params`, `gradients`, `validation`, adding up to 1), `seconds` of each in
   the window, the `window` looked at (`"epoch N"` or `"the last N steps"`), `first_step`,
-  and `findings`, the largest first.
+  `findings`, the largest first, `run`, the run of the window (`nil` when its steps come
+  from several), and `runs`, the runs seen since the last start (more than one when
+  several train at once).
   """
   def summary(%__MODULE__{} = perf) do
     case window(perf) do
       nil ->
-        %{rate: nil, findings: [], first_step: perf.first_step}
+        %{rate: nil, findings: [], first_step: perf.first_step, run: nil, runs: perf.runs}
 
       {label, w} ->
         steps_time = w.compute + w.data + w.overhead
@@ -145,7 +186,9 @@ defmodule Tycho.Performance do
           seconds: seconds,
           shares: shares,
           first_step: perf.first_step,
-          findings: findings(w, seconds, steps_time, total, perf)
+          findings: findings(w, seconds, steps_time, total, perf),
+          run: w[:run],
+          runs: perf.runs
         }
     end
   end
@@ -161,9 +204,17 @@ defmodule Tycho.Performance do
   defp window(%{intervals: intervals}) do
     last = Enum.take(intervals, -20)
 
+    run =
+      case last |> Enum.map(& &1[:run]) |> Enum.uniq() do
+        [run] -> run
+        _ -> nil
+      end
+
     sum =
-      Enum.reduce(last, %{steps: 0, compute: 0.0, data: 0.0, overhead: 0.0}, fn i, acc ->
+      Enum.reduce(last, %{run: run, steps: 0, compute: 0.0, data: 0.0, overhead: 0.0}, fn i,
+                                                                                          acc ->
         %{
+          run: run,
           steps: acc.steps + i.steps,
           compute: acc.compute + i.compute,
           data: acc.data + i.data,
@@ -198,8 +249,8 @@ defmodule Tycho.Performance do
              "overhead",
              level(spent.overhead),
              "Tycho's own events",
-             "#{pct(overhead)} of each step goes to Tycho's step events and the widgets listening to them. #{in_all(spent.overhead)}",
-             "Emit less often: a larger every: in Tycho.Axon.attach/2."
+             "#{pct(overhead)} of each step goes to Tycho: its step events, the widgets listening to them and the flight recorder, if on. #{in_all(spent.overhead)}",
+             "Emit less often: a larger every: in Tycho.Axon.attach/2 (and flight: false when no loss spike is to be caught)."
            )}
       ]
       |> Enum.filter(& &1)
@@ -293,10 +344,10 @@ defmodule Tycho.Performance do
 
   defp pct(x), do: "#{round(100 * x)}%"
 
-  defp ms(s) when s >= 0.1, do: "#{Float.round(s * 1000, 0) |> trunc()} ms"
-  defp ms(s), do: "#{Float.round(s * 1000, 2)} ms"
+  defp ms(s) when s >= 0.1, do: "#{Float.round(s * 1000.0, 0) |> trunc()} ms"
+  defp ms(s), do: "#{Float.round(s * 1000.0, 2)} ms"
 
   defp secs(s) when s >= 10, do: "#{round(s)} s"
-  defp secs(s) when s >= 1, do: "#{Float.round(s, 1)} s"
+  defp secs(s) when s >= 1, do: "#{Float.round(s * 1.0, 1)} s"
   defp secs(s), do: ms(s)
 end

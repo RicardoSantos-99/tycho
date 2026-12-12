@@ -100,8 +100,9 @@ if Code.ensure_loaded?(Axon) do
     measurements, so curves are not affected):
 
       * `steps`, `compute` (the training steps themselves, from `:iteration_started` to
-        `:iteration_completed`), `data` (between one step and the next: getting the next
-        batch, and other handlers), `overhead` (this adapter's step events), and
+        `:iteration_completed`, before any other handler of it), `data` (between one step
+        and the next: getting the next batch, and the other handlers of the loop, yours
+        and Axon's), `overhead` (this adapter's step events and its flight recorder), and
         `first_step` (the very first step, which compiles the model; left out of the
         others). In step events, for the interval since the previous one; in epoch events,
         for the epoch;
@@ -724,6 +725,21 @@ if Code.ensure_loaded?(Axon) do
 
         {:continue, state}
       end)
+      |> first_to_run(:iteration_completed)
+    end
+
+    # The end of a step is the end of Axon's step function: Tycho's stamp runs before every
+    # other handler of :iteration_completed, those added before attach/2 too (a slow one of
+    # yours, Axon's log), whose time is then between steps and not in the computation.
+    # Axon keeps the handlers of an event newest first, and runs them oldest first.
+    defp first_to_run(%Axon.Loop{handlers: handlers} = loop, event) do
+      case handlers do
+        %{^event => [newest | older]} ->
+          %{loop | handlers: Map.put(handlers, event, older ++ [newest])}
+
+        _ ->
+          loop
+      end
     end
 
     defp zero, do: %{compute: 0, gap: 0, overhead: 0, steps: 0}
@@ -1225,6 +1241,7 @@ if Code.ensure_loaded?(Axon) do
         {:continue, state}
       end)
       |> Axon.Loop.handle_event(:iteration_completed, fn state ->
+        began = now()
         f = Process.get(key)
         {loss, prev} = step_loss(state.step_state, f.prev)
         f = %{f | prev: prev}
@@ -1247,6 +1264,8 @@ if Code.ensure_loaded?(Axon) do
 
         Process.put(key, %{f | before: nil, batch: nil})
         Process.delete({Tycho.Flight, :batch})
+        # Tycho's own time, not a wait for data.
+        overhead(counter, now() - began)
         {:continue, state}
       end)
     end

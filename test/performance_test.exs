@@ -84,6 +84,20 @@ defmodule Tycho.PerformanceTest do
     refute hd(Performance.summary(p).findings).hint =~ "EXLA"
   end
 
+  test "says what it cannot use" do
+    for bad <- ["64", 0, -1, 2.5] do
+      assert_raise ArgumentError, ~r/:batch_size must be a whole number above 0/, fn ->
+        Performance.new(batch_size: bad)
+      end
+    end
+
+    assert_raise ArgumentError, ~r/unknown option :batch/, fn -> Performance.new(batch: 64) end
+
+    # Seconds given as whole numbers, in events of one's own.
+    p = Performance.observe(Performance.new(), step(10, 1, 3))
+    assert hd(Performance.summary(p).findings).detail =~ "75% of each step"
+  end
+
   test "keeps a long run within its budget by merging neighbours" do
     p =
       Enum.reduce(1..1500, Performance.new(), fn i, p ->
@@ -93,6 +107,29 @@ defmodule Tycho.PerformanceTest do
     assert length(p.intervals) <= 600
     assert p.intervals |> Enum.map(& &1.steps) |> Enum.sum() == 15_000
     assert List.last(p.intervals).step == 1500
+  end
+
+  test "says which runs its figures come from" do
+    at = fn meta, run -> Map.put(meta, :run, run) end
+
+    # Two runs at once: each figure is from the one that reported last.
+    p =
+      Performance.new()
+      |> Performance.observe(%{type: :start, run: "a"})
+      |> Performance.observe(%{type: :start, run: "b"})
+      |> Performance.observe(at.(step(10, 0.1, 0.0), "a"))
+      |> Performance.observe(at.(step(10, 0.1, 0.3), "b"))
+
+    assert %{runs: ["b", "a"], run: nil} = Performance.summary(p)
+
+    p = Performance.observe(p, at.(epoch(0, %{}), "b"))
+    assert %{runs: ["b", "a"], run: "b", window: "epoch 0"} = Performance.summary(p)
+
+    # One after the other: a start starts over.
+    p = Performance.observe(p, %{type: :start, run: "c"})
+    assert %{runs: ["c"], rate: nil} = Performance.summary(p)
+    p = Performance.observe(p, at.(step(10, 0.1, 0.0), "c"))
+    assert %{runs: ["c"], run: "c"} = Performance.summary(p)
   end
 
   describe "the adapter's timing" do
@@ -160,6 +197,36 @@ defmodule Tycho.PerformanceTest do
       refute Enum.any?(collect([]), &Map.has_key?(&1, :timing))
     end
 
+    test "a handler of the loop is between steps, wherever it was added; the flight recorder is Tycho's" do
+      x = Nx.iota({100, 4}, type: :f32) |> Nx.divide(400)
+      data = Enum.zip(Nx.to_batched(x, 10), Nx.to_batched(Nx.broadcast(0.5, {100, 1}), 10))
+
+      # 4 ms after every step, by a handler added before Tycho's.
+      Axon.input("x", shape: {nil, 4})
+      |> Axon.dense(1)
+      |> Axon.Loop.trainer(:mean_squared_error, :sgd, log: 0, seed: 0)
+      |> Axon.Loop.handle_event(:iteration_completed, fn state ->
+        Process.sleep(4)
+        {:continue, state}
+      end)
+      |> Tycho.Axon.attach(every: 1000)
+      |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 2)
+
+      assert [_, %{timing: e1}] = Enum.filter(collect([]), &(&1.type == :epoch))
+      assert e1.steps == 10 and e1.data >= 10 * 0.004
+      assert e1.compute < 10 * 0.004 and e1.overhead == 0
+
+      # No step event (every: 1000): what is Tycho's is the flight recorder's.
+      Axon.input("x", shape: {nil, 4})
+      |> Axon.dense(1)
+      |> Axon.Loop.trainer(:mean_squared_error, :sgd, log: 0, seed: 0)
+      |> Tycho.Axon.attach(every: 1000, flight: true)
+      |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 2)
+
+      assert [_, %{timing: e1}] = Enum.filter(collect([]), &(&1.type == :epoch))
+      assert e1.overhead > 0
+    end
+
     test "a pause is not a wait for data" do
       x = Nx.iota({40, 4}, type: :f32)
       data = Enum.zip(Nx.to_batched(x, 10), Nx.to_batched(Nx.broadcast(0.5, {40, 1}), 10))
@@ -222,6 +289,22 @@ defmodule Tycho.PerformanceTest do
 
       Tycho.emit(%{}, epoch(0, %{validation: 0.5}))
       assert_broadcast_event(widget, "state", %{epochs: [%{validation: 0.5}]}, 2000)
+
+      # Another run still training after one is done.
+      Tycho.emit(%{}, %{type: :done})
+      assert_broadcast_event(widget, "state", %{status: "done"}, 2000)
+      Tycho.emit(%{}, epoch(1, %{}))
+      assert_broadcast_event(widget, "state", %{status: "running"}, 2000)
+    end
+
+    test "says when the events carry no timings" do
+      widget = Tycho.Kino.Performance.new(id: :perf_widget_untimed)
+      connect(widget)
+
+      Tycho.emit(%{}, %{type: :start, epochs: 1})
+      Tycho.emit(%{}, %{type: :step, epoch: 0, step: 10})
+      Tycho.emit(%{}, %{type: :done})
+      assert_broadcast_event(widget, "state", %{untimed: true, status: "done"}, 2000)
     end
   end
 end

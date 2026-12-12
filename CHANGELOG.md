@@ -142,6 +142,19 @@ it, and those that were wrong too often were fixed.
 
 **Did not say it, and should have**
 
+* **A slow handler of your own**, in `Tycho.Kino.Performance`: a handler of
+  `:iteration_completed` added to the loop before `Tycho.Axon.attach/2` (Axon's log is one)
+  was timed as part of the training step. With 5 ms of it after each step, the widget said
+  the computation was the limit: 5.2 s of compute, against 0.85 s without it. Tycho's end of
+  a step now comes before every other handler, and that time is between steps, as the docs
+  said: 3.51 s measured for 3.52 s spent.
+
+* **Several runs at once** (`Tycho.Fork`) in one widget without `run:`: each figure came
+  from the run that reported last, without saying which, and a run's start wiped what the
+  other had. The summary now has `run` (that of its figures) and `runs`, and the widget says
+  that several runs train at once and to give it `run:`. With `timing: false`, it said
+  "measuring…" to the end; it now says the events carry no timings.
+
 * **A learning rate that diverges**, from `Tycho.LRFinder`: when the loss falls to nearly 0
   on most batches (a rare class), the test can end with its loss still at its lowest, and the
   suggestion was then a tenth of the last rates, in green. Over 24 trainings on public data,
@@ -228,6 +241,11 @@ it, and those that were wrong too often were fixed.
 
 **Broke, or lost something**
 
+* `Tycho.Kino.Performance` with `batch_size: "64"` stopped at the first step; 0, −1 or 2.5
+  gave samples per second of 0, below 0 or a fraction. `batch_size:` must now be a whole
+  number above 0, and `Tycho.Performance.new/1` names the options it does not know (it
+  ignored them). Seconds given as whole numbers, in events of one's own, raised an error.
+
 * `Tycho.LRFinder.run/3` with `stop_factor: nil` killed the process that called it; with a
   loss that is not a number from the first step, or `max: 1.0e308`, it raised an
   arithmetic error.
@@ -276,6 +294,10 @@ it, and those that were wrong too often were fixed.
   A run started again counts its steps from 0.
 
 **Other fixes**
+
+* The flight recorder's time (0.1 ms a step, more than the whole step of a small network)
+  was counted as waiting for data: it is now Tycho's own. A widget said "finished" when one
+  run was done and another still trained.
 
 * `Tycho.LRFinder` took the loss of each batch back out of the trainer's running average, in
   32-bit floats: a loss near 0 after larger ones came out wrong, below 0 in 26 of 120 tests

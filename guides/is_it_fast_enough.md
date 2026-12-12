@@ -38,9 +38,24 @@ all, and it is a warning from 5 seconds on.
 `Tycho.Performance` is the same without Kino: feed it the events' `meta` and ask for
 `summary/1`.
 
+A step ends where Axon's step function returns, before any handler of the loop: those
+(yours, and Axon's log) are between steps, with getting the next batch, wherever they
+were added. Tycho's step events and its flight recorder are Tycho's part. On a CPU,
+with EXLA or without, each of these is measured where it is spent: in our tests, 3.51 s
+measured between steps for 3.52 s of a slow handler, 6.75 s for 6.75 s of a slow stream.
+
+A wait also slows the step after it: with EXLA on a CPU, a step of 1.4 ms took 5 ms after
+waiting 10 ms for its batch. Taking the wait away then saves more than its share of the
+bar.
+
+The widget follows one run: a new run starts it over. When several train at once
+(`Tycho.Fork`), give it `run:`; without, each figure is from the run that reported last,
+and it says so.
+
 The first step is kept apart: it compiles the model. Epoch 0's validation and gradients
 also include compiling them. On a GPU a step can return before its computation ends,
-so part of the compute may show up between steps. The memory is the BEAM's: tensors on
+so part of the compute may show up between steps (not measured: our tests ran on a
+CPU, where EXLA returns once the step is done). The memory is the BEAM's: tensors on
 a device are not in it.
 
 Notebook: [`performance.livemd`](https://github.com/RicardoSantos-99/tycho/blob/main/notebooks/performance.livemd) (augmentation in the data stream, uncompiled and then

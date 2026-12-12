@@ -106,7 +106,7 @@ train.("augmented, uncompiled", uncompiled, batch_size: 64)
 ```
 
 Nearly all of each step is amber: the network computes a batch in a couple of
-milliseconds, then waits some eighty for the next one. The GPU (or here, the CPU's
+milliseconds, then waits some sixty for the next one. The GPU (or here, the CPU's
 vector units) sits idle almost all the time; a faster model or a larger machine would
 change nothing.
 
