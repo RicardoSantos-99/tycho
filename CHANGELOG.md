@@ -1,9 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-12)
+
+Worth updating for what 0.3.0 says with confidence and is wrong: overfitting was said of 192 of
+345 ordinary trainings, where in nearly a quarter of them thousands of other rows said the
+network was no worse; in a search of ten trials, a hyperparameter that does nothing was given an
+importance of 0.5 or more in nearly half of them; a diagnosis read from a recording had the
+findings of earlier epochs; and a what-if whose branches went to NaN was "no effect at all".
 
 Nothing new to use: every finding was measured on data with the problem and on data without
-it, and those that were wrong too often were fixed.
+it, and those that were wrong too often were fixed. The details are below.
 
 **Said something was wrong, and nothing was**
 
