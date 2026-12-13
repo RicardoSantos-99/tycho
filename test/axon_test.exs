@@ -286,4 +286,109 @@ defmodule Tycho.AxonTest do
     assert Tycho.Axon.last_step_only(net.(unroll: :static)) == nil
     assert Tycho.Axon.last_step_only(Axon.input("x", shape: {nil, 2}) |> Axon.dense(1)) == nil
   end
+
+  defp tiny do
+    x = Nx.tensor([[0.1, 0.2], [0.5, -0.3], [-0.4, 0.8], [0.9, 0.1], [0.3, 0.3], [-0.2, 0.6]])
+    y = Nx.tensor([[1.0], [0.0], [1.0], [0.0], [1.0], [0.0]])
+
+    model =
+      Axon.input("x", shape: {nil, 2})
+      |> Axon.dense(3, activation: :relu)
+      |> Axon.dense(1, activation: :sigmoid)
+
+    data = Enum.zip(Nx.to_batched(x, 2) |> Enum.to_list(), Nx.to_batched(y, 2) |> Enum.to_list())
+    trainer = fn -> Axon.Loop.trainer(model, :binary_cross_entropy, :sgd, log: 0, seed: 0) end
+    %{x: x, y: y, model: model, data: data, trainer: trainer}
+  end
+
+  defp epoch_steps do
+    for {:event, _, %{type: :epoch, step: step}} <- flush(), do: step
+  end
+
+  defp flush do
+    receive do
+      message -> [message | flush()]
+    after
+      0 -> []
+    end
+  end
+
+  test "an epoch event carries the step it ends on, whatever every: is" do
+    %{data: data, trainer: trainer} = tiny()
+
+    trainer.()
+    |> Tycho.Axon.attach(run: "late", every: 100, params: false)
+    |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 2)
+
+    assert epoch_steps() == [3, 6]
+  end
+
+  test "a training that goes on with Axon's from_state counts on from its steps" do
+    %{data: data, trainer: trainer} = tiny()
+
+    state =
+      trainer.()
+      |> Tycho.Axon.attach(run: "first", every: 1, params: false)
+      |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 2)
+
+    flush()
+
+    # Axon 0.8 returns the model state: from_state needs the loop's (0.9).
+    if is_struct(state, Axon.Loop.State) do
+      trainer.()
+      |> Tycho.Axon.attach(run: "on", every: 1, params: false)
+      |> Axon.Loop.from_state(state)
+      |> Axon.Loop.run(data, %{}, epochs: 2)
+
+      assert epoch_steps() == [9, 12]
+    end
+  end
+
+  test "options are checked when attached, not in the first epoch" do
+    %{x: x, y: y, model: model, trainer: trainer} = tiny()
+    with_model = [model: model, loss: :binary_cross_entropy]
+
+    for {opts, message} <- [
+          {[every: 0], ~r/every: is a positive integer/},
+          {[every: nil], ~r/every: is a positive integer/},
+          {[params: "no"], ~r/params: is true or false/},
+          {[hyperparams: "lr=1"], ~r/hyperparams: is a map/},
+          {[model: model, loss: :nope, validation: {x, y}], ~r/loss: is the name/},
+          {[model: "net", loss: :binary_cross_entropy, validation: {x, y}],
+           ~r/model: is an Axon/},
+          {[metrics: [:accuracy]], ~r/metrics: are computed on validation/},
+          {with_model ++ [validation: {x, y}, metrics: :none], ~r/metrics: is :auto/},
+          {with_model ++ [validation: {x, y}, metrics: [:nope]], ~r/no :nope/},
+          {with_model ++ [validation: x], ~r/validation: is \{x, y\}/},
+          {with_model ++ [validation: []], ~r/empty list/},
+          {with_model ++ [validation: {x, y[0..2]}], ~r/x has 6 rows but y has 3/},
+          {with_model ++ [gradients: {x, y[0..2]}], ~r/x has 6 rows but y has 3/}
+        ] do
+      assert_raise ArgumentError, message, fn -> Tycho.Axon.attach(trainer.(), opts) end
+    end
+
+    assert_raise ArgumentError, ~r/already, and every event would go out twice/, fn ->
+      trainer.() |> Tycho.Axon.attach() |> Tycho.Axon.attach()
+    end
+  end
+
+  test "validation rows the model cannot take fail as the training starts" do
+    %{x: x, y: y, model: model, data: data, trainer: trainer} = tiny()
+
+    for {xv, yv} <- [{Nx.concatenate([x, x], axis: 1), y}, {x, Nx.reshape(y, {6})}] do
+      loop =
+        Tycho.Axon.attach(trainer.(),
+          run: "shape",
+          model: model,
+          loss: :binary_cross_entropy,
+          validation: {xv, yv}
+        )
+
+      assert_raise ArgumentError, ~r/validation: the model cannot be evaluated on it/, fn ->
+        Axon.Loop.run(loop, data, Axon.ModelState.empty(), epochs: 1)
+      end
+
+      assert epoch_steps() == []
+    end
+  end
 end

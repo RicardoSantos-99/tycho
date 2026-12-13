@@ -3,6 +3,21 @@
 ## Unreleased
 
 * The Python package is on PyPI: `pip install tycho-ml` (it is imported as `tycho`).
+* `Tycho.Axon.attach/2`: the step of an epoch event (and of a checkpoint or a change) was
+  that of the last step event, up to `every - 1` steps behind (with `every: 100` and 6 steps
+  per epoch, every epoch said step 0); it is now the step the epoch ends on. A training
+  resumed with Axon's own `Axon.Loop.from_state/2` counted the steps it had already done
+  twice (200 steps, then the resumed run said 500); it now goes on from 200, as
+  `Tycho.Checkpoint.resume/2` did.
+* `Tycho.Axon.attach/2` checks its options when it is called: `every:` 0, negative, a float
+  or `nil` broke the training with an `ArithmeticError` (or, negative, sent every step);
+  `params:` and `timing:` that are not booleans, a `loss:` Axon.Losses does not have, a
+  `metrics:` name Axon.Metrics does not have or `metrics:` without `validation:`, a
+  `validation:` or `gradients:` whose `x` and `y` differ in rows, and `hyperparams:` or
+  `model:` of the wrong kind were taken silently or failed at the end of the first epoch,
+  some with an unrelated error. Attaching twice to the same loop sent every event twice; it
+  now raises. Validation rows the model cannot take (another width, labels of another
+  shape) fail as the training starts instead of after its first epoch.
 
 ## 0.3.1 (2026-12-12)
 

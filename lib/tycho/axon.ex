@@ -41,8 +41,9 @@ if Code.ensure_loaded?(Axon) do
         `fun.(y, predicted)`. Default `:auto`: the training metrics that exist in
         `Axon.Metrics`, with default options.
       * `:gradients`: `{x, y}`: also emit, at the end of each epoch, the loss gradients
-        on this fixed sample. Use a small one (a few hundred rows): it is computed every
-        epoch.
+        on this fixed sample, in inference mode as the validation (no dropout; batch
+        normalization with its running statistics). Use a small one (a few hundred rows):
+        it is computed every epoch.
       * `:timing`: measure where the time goes (default `true`; see below).
       * `:record`: record every run of the loop to disk (see `Tycho.Runs`): a folder
         (one file per run, named after `:run` and the time), a `.tycho` file, or
@@ -59,6 +60,10 @@ if Code.ensure_loaded?(Axon) do
         median of the `window` steps before it is a `:spike` event and a finding; the
         first `keep` keep their batch and the weights before the step. See
         `Tycho.Flight`.
+
+    The options are checked when it is called, and the validation rows and the gradient
+    sample go through the model, a couple of rows each, as the training starts: a mistake
+    shows before the first epoch, not after it. A loop takes it once.
 
     The validation metrics also go into the loop state, as `Axon.Loop.validate/4` does,
     so `Axon.Loop.early_stop("validation_loss")` or `Axon.Loop.reduce_lr_on_plateau/3`
@@ -184,6 +189,7 @@ if Code.ensure_loaded?(Axon) do
         "Tycho.Axon.attach/2"
       )
 
+      check!(loop, opts)
       checkpoint = prepare_checkpoint(Keyword.get(opts, :checkpoint))
 
       every = Keyword.get(opts, :every, 10)
@@ -246,9 +252,109 @@ if Code.ensure_loaded?(Axon) do
       }
 
       loop
+      |> probe(validation, gradients)
       |> Axon.Loop.handle_event(:epoch_completed, &epoch(&1, extras, run))
       |> Axon.Loop.handle_event(:epoch_completed, &after_epoch(&1, checkpoint, counter, run))
       |> last_epoch(counter)
+    end
+
+    @where "Tycho.Axon.attach/2"
+
+    # What can be told before the training starts, rather than in its first epoch.
+    defp check!(loop, opts) do
+      if attached?(loop),
+        do:
+          raise(
+            ArgumentError,
+            "#{@where}: this loop has Tycho.Axon.attach/2 already, and every event would go " <>
+              "out twice. Attach it to the loop as Axon.Loop.trainer/3 builds it."
+          )
+
+      checks = [
+        {:every, &(is_integer(&1) and &1 > 0), "a positive integer"},
+        {:params, &is_boolean/1, "true or false"},
+        {:timing, &is_boolean/1, "true or false"},
+        {:hyperparams, &hyperparams?/1, "a map or a keyword list"},
+        {:model, &is_struct(&1, Axon), "an Axon model"},
+        {:loss, &loss?/1, "the name of an Axon.Losses function or a (y, predicted) function"},
+        {:metrics, &(&1 == :auto or is_list(&1)), ":auto or a list"},
+        {:validation, &(is_tuple(&1) or is_list(&1)), "{x, y} or a list of {x, y} batches"}
+      ]
+
+      for {key, check, want} <- checks, Keyword.has_key?(opts, key) do
+        value = opts[key]
+
+        unless check.(value),
+          do:
+            raise(
+              ArgumentError,
+              "#{@where}: #{key}: is #{want}, got: #{inspect(value, limit: 5)}"
+            )
+      end
+
+      if Keyword.has_key?(opts, :metrics) and opts[:validation] == nil,
+        do: raise(ArgumentError, "#{@where}: metrics: are computed on validation:, not given")
+
+      if is_list(opts[:metrics]), do: metric_fns(opts[:metrics], %{})
+
+      with {x, y} <- opts[:gradients], do: same_rows!(x, y, "gradients")
+
+      case opts[:validation] do
+        {x, %Nx.Tensor{} = y} ->
+          same_rows!(x, y, "validation")
+
+        [] ->
+          raise ArgumentError, "#{@where}: validation: is an empty list of batches"
+
+        _ ->
+          :ok
+      end
+    end
+
+    # x may be the map (or tuple) of a model with several inputs.
+    defp same_rows!(x, y, option) do
+      case inputs(x) do
+        [%Nx.Tensor{} = first | _] -> Tycho.Args.same_rows!(first, y, {"#{option}: x", "y"})
+        _ -> :ok
+      end
+    end
+
+    defp attached?(%Axon.Loop{handlers: handlers}) do
+      handlers
+      |> Map.values()
+      |> List.flatten()
+      |> Enum.any?(fn
+        {fun, _filter} when is_function(fun) ->
+          Function.info(fun, :module) == {:module, __MODULE__}
+
+        _ ->
+          false
+      end)
+    end
+
+    defp hyperparams?(h) when is_map(h), do: true
+    defp hyperparams?(h) when is_list(h), do: Enum.all?(h, &match?({_, _}, &1))
+    defp hyperparams?(_), do: false
+
+    defp loss?(fun) when is_function(fun, 2), do: true
+
+    defp loss?(name) when is_atom(name) do
+      Code.ensure_loaded(Axon.Losses)
+      function_exported?(Axon.Losses, name, 3)
+    end
+
+    defp loss?(_), do: false
+
+    # The validation rows and the gradient sample go through the model as the training
+    # starts, a few rows of each: a wrong shape shows now, not after the first epoch.
+    defp probe(loop, nil, nil), do: loop
+
+    defp probe(loop, validation, gradients) do
+      Axon.Loop.handle_event(loop, :started, fn state ->
+        if validation, do: validation.probe.(state)
+        if gradients, do: gradients.probe.(state)
+        {:continue, state}
+      end)
     end
 
     # Axon fires no event when the loop returns, so :done comes from wrapping the output
@@ -267,6 +373,8 @@ if Code.ensure_loaded?(Axon) do
           {i, total} = resumed(state.step_state)
           :counters.put(counter, 1, i)
           Process.put({__MODULE__, counter, :first_step}, i)
+          # Axon's own from_state/2 keeps the iterations already done in its counts.
+          Process.put({__MODULE__, counter, :counted}, steps(state))
           Process.put({__MODULE__, {counter, :step}}, {i, total})
           Process.put({__MODULE__, {counter, :epoch}}, {i, total})
 
@@ -360,7 +468,7 @@ if Code.ensure_loaded?(Axon) do
       |> Map.merge(%{
         type: :change,
         epoch: state.epoch,
-        step: :counters.get(counter, 1),
+        step: at_step(state, counter),
         run: run
       })
       |> Map.merge(change)
@@ -424,7 +532,7 @@ if Code.ensure_loaded?(Axon) do
         Map.merge(about, %{
           type: :checkpoint,
           epoch: state.epoch,
-          step: :counters.get(counter, 1),
+          step: at_step(state, counter),
           run: run,
           reason: reason,
           metric: metric,
@@ -606,6 +714,17 @@ if Code.ensure_loaded?(Axon) do
     defp every_steps(every), do: fn state, _event -> rem(steps(state), every) == 0 end
 
     # The iterations of this run of the loop, from Axon's count of its events.
+    # The steps done so far, counted from those of a resumed state: at every event, not only
+    # at step events, which go out every `:every` steps.
+    defp at_step(state, counter) do
+      n =
+        Process.get({__MODULE__, counter, :first_step}, 0) + steps(state) -
+          Process.get({__MODULE__, counter, :counted}, 0)
+
+      :counters.put(counter, 1, n)
+      n
+    end
+
     defp steps(%{event_counts: counts}) do
       case counts[:iteration_completed] do
         %{total: n} -> n
@@ -638,8 +757,7 @@ if Code.ensure_loaded?(Axon) do
 
     defp step(state, counter, _every, {run, about}, timing?) do
       began = now()
-      # The steps done so far (counted from those of a resumed state).
-      :counters.put(counter, 1, Process.get({__MODULE__, counter, :first_step}, 0) + steps(state))
+      at_step(state, counter)
 
       metrics = state.metrics |> Tycho.to_numbers() |> interval_loss(state, {counter, :step})
 
@@ -790,7 +908,7 @@ if Code.ensure_loaded?(Axon) do
         Map.merge(about, %{
           type: :epoch,
           epoch: state.epoch,
-          step: :counters.get(extras.counter, 1),
+          step: at_step(state, extras.counter),
           run: run
         })
 
@@ -810,7 +928,7 @@ if Code.ensure_loaded?(Axon) do
         timed(fn ->
           case extras.gradients do
             nil -> meta
-            fun -> Map.put(meta, :gradients, copy(fun.(state.step_state)))
+            %{compute: fun} -> Map.put(meta, :gradients, copy(fun.(state.step_state)))
           end
         end)
 
@@ -1006,7 +1124,13 @@ if Code.ensure_loaded?(Axon) do
             {measured, parts(by_parts, y, pred)}
           end
 
-          %{measure: measure, baseline: baseline(y)}
+          probe = fn %{step_state: step_state} ->
+            tried(:validation, fn rows ->
+              loss.(rows.(y), predict.(model_state(step_state), rows.(x)))
+            end)
+          end
+
+          %{measure: measure, probe: probe, baseline: baseline(y)}
       end
     end
 
@@ -1397,15 +1521,54 @@ if Code.ensure_loaded?(Axon) do
               Nx.Defn.grad(state.data, fn p -> loss.(y, predict.(%{state | data: p}, x)) end)
             end)
 
-          fn
-            %{model_state: %Axon.ModelState{} = state} ->
-              grad.(state, x, y)
+          compute = fn
+            %{model_state: %Axon.ModelState{} = state} -> grad.(state, x, y)
+            _ -> %{}
+          end
+
+          probe = fn
+            %{step_state: %{model_state: %Axon.ModelState{} = state}} ->
+              tried(:gradients, fn rows -> loss.(rows.(y), predict.(state, rows.(x))) end)
 
             _ ->
-              %{}
+              :ok
           end
+
+          %{compute: compute, probe: probe}
       end
     end
+
+    # A couple of rows first; a loss that takes the rows all together is tried on all of
+    # them before the training is refused.
+    defp tried(option, fun) do
+      fun.(&first_rows/1)
+    rescue
+      _ -> tried_all(option, fun)
+    end
+
+    defp tried_all(option, fun) do
+      fun.(& &1)
+    rescue
+      e in [ArgumentError, Axon.CompileError, RuntimeError, FunctionClauseError] ->
+        message = e |> Exception.message() |> String.split("\n") |> hd()
+
+        reraise ArgumentError,
+                "#{@where}: #{option}: the model cannot be evaluated on it: #{message}",
+                __STACKTRACE__
+    end
+
+    @probe_rows 2
+
+    defp first_rows(%Nx.Tensor{} = t),
+      do: Nx.slice_along_axis(t, 0, min(@probe_rows, Nx.axis_size(t, 0)))
+
+    defp first_rows(%{} = x) when not is_struct(x),
+      do: Map.new(x, fn {k, v} -> {k, first_rows(v)} end)
+
+    defp first_rows(x) when is_tuple(x),
+      do: x |> Tuple.to_list() |> Enum.map(&first_rows/1) |> List.to_tuple()
+
+    defp first_rows(x), do: x
 
     defp model_and_loss!(opts, option) do
       model = opts[:model] || raise ArgumentError, "#{inspect(option)} needs the :model option"
