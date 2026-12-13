@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* The Python package is on PyPI: `pip install tycho-ml` (it is imported as `tycho`).
+
 ## 0.3.1 (2026-12-12)
 
 Worth updating for what 0.3.0 says with confidence and is wrong: overfitting was said of 192 of

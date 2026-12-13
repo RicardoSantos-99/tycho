@@ -1,15 +1,27 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "tycho-ml"
 version = "0.3.1"
 description = "Send a Python training's events to Tycho (Elixir, Livebook): recordings and Pythonx."
+readme = "README.md"
 requires-python = ">=3.9"
-license = {text = "Apache-2.0"}
-classifiers = ["License :: OSI Approved :: Apache Software License"]
+license = "Apache-2.0"
+authors = [{name = "Ricardo Carvalho Santos"}]
+keywords = ["pytorch", "training", "visualization", "livebook", "elixir"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/RicardoSantos-99/tycho"
+Documentation = "https://hexdocs.pm/tycho/from_python.html"
+Source = "https://github.com/RicardoSantos-99/tycho/tree/main/priv/python"
 
 [project.optional-dependencies]
 torch = ["torch"]

@@ -142,10 +142,10 @@ On a GPU server or a cluster, the run writes a recording instead:
 run = tycho.Run("big", path="/shared/runs/big.tycho")
 ```
 
-Install the package there, from this repository:
+Install the package there, from PyPI (it is imported as `tycho`):
 
 ```bash
-pip install "git+https://github.com/RicardoSantos-99/tycho#subdirectory=priv/python"
+pip install tycho-ml
 ```
 
 In a distributed training (`torchrun`), give the same `path` in every process: the first one

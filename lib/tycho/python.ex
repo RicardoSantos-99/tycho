@@ -7,12 +7,11 @@ defmodule Tycho.Python do
   >
   > Its functions and options may still change in a 0.x version.
 
-  The Python side is the `tycho` package in this library's `priv/python` (no
-  dependencies; `pip install "git+https://github.com/RicardoSantos-99/tycho#subdirectory=priv/python"`
-  elsewhere). Its `tycho.Run` emits the events of `Tycho.Axon.attach/2`: a start,
-  a step event every few steps, an epoch with its metrics, the end; and, with
-  `run.examples`, how a classifier sees a fixed sample of examples each epoch, for
-  `Tycho.Kino.Examples.new/1`.
+  The Python side is the `tycho` package in this library's `priv/python` (no dependencies;
+  `pip install tycho-ml` elsewhere). Its `tycho.Run` emits the events of
+  `Tycho.Axon.attach/2`: a start, a step event every few steps, an epoch with its metrics,
+  the end; and, with `run.examples`, how a classifier sees a fixed sample of examples each
+  epoch, for `Tycho.Kino.Examples.new/1`.
 
   ## Inside Livebook
 
