@@ -103,6 +103,14 @@ defmodule Tycho.Loop do
       best = Tycho.Checkpoint.load("runs/base.tycho", epoch: :last)
       Tycho.Loop.run(loop, from: best)
 
+  ## What it does not send
+
+  Its events carry the metrics the function returns, and the weights with `:params`. Not
+  timings (`Tycho.Kino.Performance` stays empty), gradients (`Tycho.Kino.GradientFlow` has
+  the updates of the weights only, and `Tycho.Health` says nothing of vanishing or
+  exploding gradients) or the validation loss by parts of its rows (the overfitting check
+  of `Tycho.Health` goes without telling a real rise from the luck of the rows).
+
   ## Branches
 
   Each branch is a process of its own, with the base's `Nx` backend and compiler: the function
@@ -166,7 +174,11 @@ defmodule Tycho.Loop do
     function!(opts[:on_change], 2, "on_change: must be", "fn state, change -> state end")
 
     if train == nil, do: raise(ArgumentError, "Tycho.Loop.new/3 needs a function")
-    if opts[:run] == nil, do: raise(ArgumentError, "Tycho.Loop.new/3 needs run:, its name")
+
+    if opts[:run] in [nil, ""],
+      do: raise(ArgumentError, "Tycho.Loop.new/3 needs run:, its name")
+
+    hyperparams!(Keyword.get(opts, :hyperparams, %{}))
 
     unless is_integer(opts[:epochs]) and opts[:epochs] > 0,
       do:
@@ -196,6 +208,24 @@ defmodule Tycho.Loop do
       seed: opts[:seed],
       record: Tycho.Recorder.prepare(opts[:record], "Tycho.Loop.new/3")
     }
+  end
+
+  # What a branch changes, and Tycho.Control, name settings with atoms.
+  defp hyperparams!(hyper) do
+    pairs =
+      cond do
+        is_map(hyper) and not is_struct(hyper) -> Map.to_list(hyper)
+        is_list(hyper) -> hyper
+        true -> [hyper]
+      end
+
+    unless Enum.all?(pairs, &match?({k, _} when is_atom(k), &1)),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Loop.new/3: hyperparams: must be a map or keyword list of settings named " <>
+            "with atoms (learning_rate: 1.0e-2), got: #{inspect(hyper, limit: 5)}"
+        )
   end
 
   defp function!(nil, _arity, _what, _shape), do: :ok
@@ -304,6 +334,8 @@ defmodule Tycho.Loop do
     if run.seed, do: Nx.Random.fold_in(key, Integer.mod(run.seed + 1, 2 ** 32)), else: key
   end
 
+  def key(other), do: not_a_run!("key/1", other)
+
   @doc """
   Reports a step: `metrics` (a map, or a function that gives it, called only when it goes
   out: one step of every `:every`). Returns `:stop` when the training was asked to stop, else
@@ -312,7 +344,9 @@ defmodule Tycho.Loop do
   The function should then return what it has: the epoch is not reported, and the training
   ends with that state.
   """
-  def step(%Run{} = run, metrics \\ %{}) do
+  def step(run, metrics \\ %{})
+
+  def step(%Run{} = run, metrics) do
     :counters.add(run.counter, 1, 1)
     step = :counters.get(run.counter, 1)
 
@@ -327,6 +361,16 @@ defmodule Tycho.Loop do
       :stop
     end
   end
+
+  def step(other, _metrics), do: not_a_run!("step/2", other)
+
+  defp not_a_run!(fun, other),
+    do:
+      raise(
+        ArgumentError,
+        "Tycho.Loop.#{fun}: the first argument is the run the function of the loop was " <>
+          "given (fn state, run -> ...), got: #{inspect(other, limit: 3)}"
+      )
 
   ## Training
 
@@ -459,11 +503,30 @@ defmodule Tycho.Loop do
     Tycho.emit(measurements, c.about |> Map.merge(about) |> Map.merge(meta))
   end
 
-  defp numbers!(metrics, who) do
-    for {k, v} <- metrics, into: %{} do
-      {to_string(k), number!(v, k, who)}
-    end
+  defp numbers!(metrics, who) when is_map(metrics) or is_list(metrics) do
+    Enum.reduce(metrics, %{}, fn
+      {k, v}, acc when is_atom(k) or is_binary(k) ->
+        name = to_string(k)
+
+        if Map.has_key?(acc, name),
+          do: raise(ArgumentError, "#{who}: two metrics are named #{inspect(name)}")
+
+        Map.put(acc, name, number!(v, k, who))
+
+      other, _acc ->
+        metrics!(who, other)
+    end)
   end
+
+  defp numbers!(other, who), do: metrics!(who, other)
+
+  defp metrics!(who, other),
+    do:
+      raise(
+        ArgumentError,
+        "#{who}: metrics are a map or keyword list of names and numbers " <>
+          "(%{\"loss\" => 0.3}), got: #{inspect(other, limit: 5)}"
+      )
 
   defp number!(%Nx.Tensor{} = t, k, who) do
     if Nx.size(t) == 1,

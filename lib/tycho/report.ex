@@ -22,7 +22,8 @@ defmodule Tycho.Report do
   show, with their JavaScript inlined: it needs no network and no server. It is a
   picture of the end of the run: the widgets' controls that ask the server for
   something (a Stop button, another epoch of a slider that the widget did not keep)
-  do nothing there. The widgets need Kino in the project (`{:kino, "~> 0.14"}`, or
+  do nothing there. Of a long run, the weights and gradients are shown at 60 epochs at
+  most, evenly spread, the first and the last among them: the same ones every time. The widgets need Kino in the project (`{:kino, "~> 0.14"}`, or
   `kino_vega_lite`); without it the report has the header and the curves only.
 
   Options:
@@ -50,6 +51,9 @@ defmodule Tycho.Report do
     generations: {Tycho.Kino.Generations, "Generations"},
     graph: {Tycho.Kino.Graph, "The network"}
   ]
+
+  # Of the epochs whose weights were recorded, those the panels of weights show at most.
+  @epochs_shown 60
 
   @options ~w(run title analyses smoothing max_points)a
 
@@ -180,16 +184,24 @@ defmodule Tycho.Report do
     as = "tycho report #{System.unique_integer([:positive])}"
     base = {__MODULE__, make_ref()}
 
-    widgets =
-      for kind <- kinds do
-        {module, _} = @widgets[kind]
-        opts = [run: as, id: {base, kind}]
-        args = if kind == :graph, do: [Tycho.Run.model(run), opts], else: [opts]
-        {kind, apply(module, :new, args)}
-      end
+    # What goes through a relay (the weights of each epoch) is held there, and thinned the
+    # same way every time, until the whole run was fed.
+    {widgets, relays} =
+      apply(Tycho.Kino.Relay, :held, [
+        fn ->
+          for kind <- kinds do
+            {module, _} = @widgets[kind]
+            opts = [run: as, id: {base, kind}]
+            args = if kind == :graph, do: [Tycho.Run.model(run), opts], else: [opts]
+            {kind, apply(module, :new, args)}
+          end
+        end,
+        @epochs_shown
+      ])
 
     try do
       feed(run, as, base)
+      apply(Tycho.Kino.Relay, :release, [relays])
       Map.new(widgets, fn {kind, widget} -> {kind, connect(widget)} end)
     after
       for {kind, widget} <- widgets do

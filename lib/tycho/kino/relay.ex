@@ -18,24 +18,70 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @doc false
     # `opts` has other limits, for the tests: `:most`, `:behind` (ms) and `:bytes`.
     def start(%Kino.JS.Live{pid: pid} = widget, opts \\ []) do
+      held = Process.get({__MODULE__, :held})
+      opts = if held, do: Keyword.put(opts, :most, elem(held, 0)), else: opts
       limits = Map.merge(%{most: @most, behind: @behind, bytes: @bytes}, Map.new(opts))
 
-      spawn(fn ->
-        ref = Process.monitor(pid)
+      relay =
+        spawn(fn ->
+          ref = Process.monitor(pid)
 
-        loop(%{
-          widget: widget,
-          ref: ref,
-          limits: limits,
-          # Newest first, as %{key, message, at, bytes}; `at` counts the messages.
-          waiting: [],
-          at: 0,
-          # The last one sent of each key, and how long the widget took with the last few.
-          sent: %{},
-          times: [],
-          busy: nil
-        })
-      end)
+          loop(%{
+            widget: widget,
+            ref: ref,
+            limits: limits,
+            # Newest first, as %{key, message, at, bytes}; `at` counts the messages.
+            waiting: [],
+            at: 0,
+            # The last one sent of each key, and how long the widget took with the last few.
+            sent: %{},
+            times: [],
+            busy: nil,
+            held: held != nil
+          })
+        end)
+
+      if held, do: Process.put({__MODULE__, :held}, put_elem(held, 1, [relay | elem(held, 1)]))
+      relay
+    end
+
+    @doc """
+    Runs `fun`, and returns its result and the relays of the widgets made in it, which hold
+    what they are sent until `release/1`: thinned as when the widget is behind, to `most`
+    of a key at most, and no more. For `Tycho.Report`, which feeds a widget a whole
+    recording and then asks it what it shows: the same recording gives the same report, and
+    a long one does not make it heavy.
+    """
+    def held(fun, most) do
+      Process.put({__MODULE__, :held}, {most, []})
+
+      try do
+        result = fun.()
+        {result, elem(Process.get({__MODULE__, :held}), 1)}
+      after
+        Process.delete({__MODULE__, :held})
+      end
+    end
+
+    @doc "Sends the widgets what their relays held, and returns once they have handled it."
+    def release(relays, timeout \\ 60_000) do
+      refs =
+        for relay <- relays do
+          ref = Process.monitor(relay, alias: :reply_demonitor)
+          send(relay, {:release, ref})
+          ref
+        end
+
+      for ref <- refs do
+        receive do
+          {^ref, :released} -> :ok
+          {:DOWN, ^ref, :process, _, _} -> :ok
+        after
+          timeout -> Process.demonitor(ref, [:flush])
+        end
+      end
+
+      :ok
     end
 
     @doc "Sends `message` to the widget; with a `key`, it may be left out for later ones."
@@ -73,8 +119,23 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       receive do
         {:cast, message, key} -> s |> hold(message, key) |> thin() |> flush() |> loop()
         {:handled, ^busy, ms} -> %{s | busy: nil} |> took(ms) |> thin() |> flush() |> loop()
+        {:release, from} -> s |> released(from) |> loop()
         {:DOWN, ^ref, :process, _, _} -> :ok
       end
+    end
+
+    defp released(s, from) do
+      for m <- Enum.reverse(s.waiting), do: Kino.JS.Live.cast(s.widget, m.message)
+      handled(s.widget)
+      send(from, {from, :released})
+      %{s | waiting: [], held: false}
+    end
+
+    # Returns once the widget has handled what was sent to it before.
+    defp handled(widget) do
+      :sys.statistics(widget.pid, :get, :infinity)
+    catch
+      :exit, _ -> :ok
     end
 
     defp hold(s, message, key) do
@@ -132,6 +193,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     # The next one goes alone, after those without a key that came before it. Then a request
     # the widget answers only once it has handled them: a process takes its messages in
     # order, and the order is kept only between two processes, hence the same one for both.
+    defp flush(%{held: true} = s), do: s
+
     defp flush(%{busy: nil, waiting: [_ | _]} = s) do
       {plain, rest} = s.waiting |> Enum.reverse() |> Enum.split_while(&(&1.key == nil))
       {one, rest} = Enum.split(rest, 1)
@@ -143,12 +206,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       spawn(fn ->
         started = System.monotonic_time(:millisecond)
         for message <- messages, do: Kino.JS.Live.cast(widget, message)
-
-        try do
-          :sys.statistics(widget.pid, :get, :infinity)
-        catch
-          :exit, _ -> :ok
-        end
+        handled(widget)
 
         ms = if one != [], do: System.monotonic_time(:millisecond) - started
         send(me, {:handled, busy, ms})

@@ -61,7 +61,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       # Another run may still train after one is done.
       status = if meta.type == :done, do: "done", else: "running"
 
-      # Steps that carry no timing: Tycho.Axon.attach/2 was given timing: false.
+      # Steps that carry no timing: Tycho.Axon.attach/2 given timing: false, a Tycho.Loop,
+      # the Python package, events of one's own.
       untimed =
         case meta.type do
           :start -> false

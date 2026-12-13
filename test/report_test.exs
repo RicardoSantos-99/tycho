@@ -104,6 +104,40 @@ defmodule Tycho.ReportTest do
     assert File.exists?(path)
   end
 
+  test "the weights of a long run: the same epochs every time, spread, first and last in",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "long.tycho")
+    Tycho.record(path, run: "long")
+    base = %{run: "long"}
+    Tycho.emit(%{}, Map.merge(base, %{type: :start, epochs: 100}))
+
+    for e <- 0..99 do
+      params = %{"dense_0" => %{"kernel" => Nx.multiply(Nx.iota({3, 2}, type: :f32), e)}}
+      meta = %{type: :epoch, epoch: e, step: e + 1, params: params, gradients: params}
+      Tycho.emit(%{"loss" => 1 / (e + 1)}, Map.merge(base, meta))
+    end
+
+    Tycho.emit(%{}, Map.merge(base, %{type: :done, status: :completed, epoch: 99}))
+    Process.sleep(50)
+
+    shown = fn ->
+      html = Report.html(path)
+
+      {Enum.map(script(html, "tv-p-histograms")["history"], & &1["epoch"]),
+       Enum.map(script(html, "tv-p-gradient_flow")["columns"], & &1["epoch"])}
+    end
+
+    # The widgets used to be asked before their relay had passed them every epoch: a report
+    # showed some, not the same from one writing to the next.
+    {weights, gradients} = first = shown.()
+    assert shown.() == first and shown.() == first
+    assert length(weights) == 60 and hd(weights) == 0 and List.last(weights) == 99
+    assert weights == Enum.sort(weights) and weights == Enum.uniq(weights)
+    gaps = weights |> Enum.chunk_every(2, 1, :discard) |> Enum.map(fn [a, b] -> b - a end)
+    assert Enum.max(gaps) <= 2
+    assert gradients == weights
+  end
+
   test "from a file, by run name; options", %{tmp_dir: dir} do
     record_run(dir, "a")
     path = record_run(dir, "b")

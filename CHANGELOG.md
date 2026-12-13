@@ -18,6 +18,19 @@
   some with an unrelated error. Attaching twice to the same loop sent every event twice; it
   now raises. Validation rows the model cannot take (another width, labels of another
   shape) fail as the training starts instead of after its first epoch.
+* `Tycho.Report`: the panels of weights and gradients were asked what they show before
+  every epoch had reached them, so a report showed some epochs, not the same ones from one
+  writing to the next (of 6 epochs, 1 to 4). They now show every epoch, or 60 evenly spread
+  of a longer run, first and last included, the same every time, in the time it took.
+* `Tycho.Loop`: a list of metrics that are not pairs (`[1.0]`) was a training without
+  metrics, and two metrics of the same name (`:loss` and `"loss"`) one of them; both now
+  raise. `hyperparams:` that are not settings named with atoms (`%{"lr" => 0.1}`, which a
+  branch could never change, `3`, `[1, 2]`), an empty `run:`, `step/2` given a number for
+  its metrics, and `step/2` or `key/1` given something other than the run failed with
+  unrelated errors or not at all; they now say what is expected. Its documentation says
+  what its events do not carry (timings, gradients, the validation by parts).
+* `Tycho.Kino.Performance` said a training without timings had been given
+  `timing: false`; it now says only `Tycho.Axon.attach/2` measures them.
 
 ## 0.3.1 (2026-12-12)
 

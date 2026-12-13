@@ -123,7 +123,10 @@ defmodule Tycho.LoopTest do
       for {metrics, message} <- [
             {%{"loss" => Nx.tensor([1, 2])}, ~r/the metric "loss" is not a number: \{2\}/},
             {%{"loss" => nil}, ~r/the metric "loss" is not a number: nil/},
-            {:oops, ~r/must return \{state, metrics\}/}
+            {:oops, ~r/must return \{state, metrics\}/},
+            # A list of numbers was a training of no metrics; two "loss", one of them.
+            {[1.0, {:loss, 2.0}], ~r/metrics are a map or keyword list.*got: 1.0/},
+            {%{:loss => 1.0, "loss" => 2.0}, ~r/two metrics are named "loss"/}
           ] do
         assert_raise ArgumentError, message, fn ->
           Loop.run(loop("t", train: fn s, _ -> {s, metrics} end, epochs: 1))
@@ -177,9 +180,32 @@ defmodule Tycho.LoopTest do
             {[train, 0, [run: "x", epochs: 1, on_change: & &1]], ~r/on_change: must be/},
             {[train, 0, [run: "x", epochs: 1, modes: [a: :up]]], ~r/modes:/},
             {[train, 0, [run: "x", epochs: 1, record: 3]], ~r/record:/},
-            {[train, 0, [run: "x", epochs: 1, lr: 3]], ~r/lr/}
+            {[train, 0, [run: "x", epochs: 1, lr: 3]], ~r/lr/},
+            {[train, 0, [run: "", epochs: 1]], ~r/needs run:/},
+            # Settings named with strings could never be changed by a branch.
+            {[train, 0, [run: "x", epochs: 1, hyperparams: %{"lr" => 1}]], ~r/named with atoms/},
+            {[train, 0, [run: "x", epochs: 1, hyperparams: 3]], ~r/named with atoms/},
+            {[train, 0, [run: "x", epochs: 1, hyperparams: [1, 2]]], ~r/named with atoms/}
           ] do
         assert_raise ArgumentError, message, fn -> apply(Loop, :new, args) end
+      end
+
+      # step/2 and key/1 take the run the function was given, and step/2 a map of metrics.
+      assert_raise ArgumentError, ~r/step\/2: the first argument is the run/, fn ->
+        Loop.step(%{}, %{"loss" => 1.0})
+      end
+
+      assert_raise ArgumentError, ~r/key\/1: the first argument is the run/, fn ->
+        Loop.key(%{epoch: 0})
+      end
+
+      stepping = fn s, run ->
+        Loop.step(run, 1.0)
+        {s, %{}}
+      end
+
+      assert_raise ArgumentError, ~r/step\/2: metrics are a map or keyword list/, fn ->
+        Loop.run(loop("t", train: stepping, epochs: 1, every: 1))
       end
     end
   end
