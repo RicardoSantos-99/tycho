@@ -204,15 +204,15 @@ network got less sure of the same answers.
 ## When a finding asks the question
 
 The same training again, as `"spirals again"`, this time with nobody choosing the
-moment. The diagnosis follows it, and a finding acts when it appears: at a **plateau**
-(the training loss improved by less than 0.5% in five epochs), stop there, and ask
-whether a lower learning rate would get it moving.
+moment. The diagnosis follows it, and a finding acts when it appears: when it
+**overfits** (the validation loss rises from its best while the training loss keeps
+falling), stop there, and ask whether more dropout would hold it back.
 
 ```elixir
 fork2 = Tycho.Fork.start(run: "spirals again", build: build, data: train, attach: attach)
 
 Tycho.Diagnosis.act(
-  %{"plateau" => [:break, {:what_if, fork2, [learning_rate: 0.003], seeds: 5, epochs: 4}]},
+  %{"overfitting" => [:break, {:what_if, fork2, [dropout: 0.3], seeds: 5, epochs: 4}]},
   run: "spirals again"
 )
 
@@ -220,7 +220,7 @@ Tycho.Kino.Progress.new(run: "spirals again")
 ```
 
 ```elixir
-Tycho.Kino.WhatIf.new(fork2, changes: [[learning_rate: 0.003]], seeds: 5, epochs: 4)
+Tycho.Kino.WhatIf.new(fork2, changes: [[dropout: 0.3]], seeds: 5, epochs: 4)
 ```
 
 `:break` is a breakpoint. A finding seen at the end of an epoch acts before the next
@@ -238,12 +238,12 @@ build.(%{})
 |> Axon.Loop.run(train, Axon.ModelState.empty(), epochs: 30)
 ```
 
-The plateau shows up at epoch 19. From there, a learning rate of 0.003 lowers the
-validation loss by about 0.002 on average, better in 2 pairs of 5, while the placebo
-branches end 0.05 apart: chance. Whatever holds the training back at that point, it is
-not that the learning rate is too high. While it was paused, the **What if?** button
-could have asked other changes from the same state, the slider in Progress could have
-changed the learning rate before resuming.
+The overfitting shows up at epoch 26: the validation loss was lowest at epoch 21 and is
+5% higher, while the training loss kept falling. From there, a dropout of 0.3 raises the
+validation loss by about 0.02 on average, better in 1 pair of 5, while the placebo
+branches end 0.07 apart: chance. Four epochs with more dropout do not bring it back down.
+While it was paused, the **What if?** button could have asked other changes from the same
+state, the slider in Progress could have changed the learning rate before resuming.
 
 ## Reading it well
 

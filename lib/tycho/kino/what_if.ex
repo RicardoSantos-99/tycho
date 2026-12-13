@@ -87,7 +87,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         "Tycho.Kino.WhatIf.new/2 (a followed run)"
       )
 
-      changes = Enum.map(Keyword.get(opts, :changes, []), &WhatIf.change!/1)
+      changes = Enum.map(changes!(Keyword.get(opts, :changes, [])), &WhatIf.change!/1)
 
       Kino.JS.Live.new(__MODULE__, %{
         fork: follower,
@@ -127,7 +127,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         "Tycho.Kino.WhatIf.new/2"
       )
 
-      changes = Enum.map(Keyword.get(opts, :changes, []), &Tycho.Fork.variant!/1)
+      changes = Enum.map(changes!(Keyword.get(opts, :changes, [])), &Tycho.Fork.variant!/1)
 
       for c <- changes,
           Map.drop(c, [:name, :seed]) == %{},
@@ -290,6 +290,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           assign(ctx, computing: {ref, id})
       end
     end
+
+    defp changes!(changes) when is_list(changes), do: changes
+
+    defp changes!(other),
+      do:
+        raise(
+          ArgumentError,
+          "changes: must be a list of changes, as [[learning_rate: 3.0e-4]], got: #{inspect(other)}"
+        )
 
     defp safely_call(fun) do
       fun.()

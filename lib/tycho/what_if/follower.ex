@@ -379,13 +379,14 @@ defmodule Tycho.WhatIf.Follower do
 
   # The learning rate the training had, when its hyperparameters do not say it: whether
   # a change lowers it decides a warning of Tycho.WhatIf.
-  defp with_rate(hyper, %{learning_rate: lr}) when is_number(lr) do
+  @doc false
+  def with_rate(hyper, %{learning_rate: lr}) when is_number(lr) do
     if Map.has_key?(hyper, :learning_rate) or Map.has_key?(hyper, "learning_rate"),
       do: hyper,
       else: Map.put(hyper, :learning_rate, lr)
   end
 
-  defp with_rate(hyper, _meta), do: hyper
+  def with_rate(hyper, _meta), do: hyper
 
   defp branch_event(core, run, :epoch, m, meta) do
     update(core, run, fn b ->

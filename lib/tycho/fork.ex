@@ -228,8 +228,9 @@ defmodule Tycho.Fork do
   @doc """
   The branches: the base first, then in the order they started. Each is `%{name,
   parent, variant, epoch, forked_at, status, metrics, history, role, experiment,
-  seed}`; `role` is `:base`, `:branch`, or for the branches of `Tycho.WhatIf`,
-  `:treatment` or `:placebo`.
+  seed, diverged}`; `role` is `:base`, `:branch`, or for the branches of `Tycho.WhatIf`,
+  `:treatment` or `:placebo`. `metrics` and `history` keep the numbers; `diverged` names
+  the metrics that became NaN or infinite.
   """
   def branches(fork), do: GenServer.call(fork, :branches)
 
@@ -374,6 +375,7 @@ defmodule Tycho.Fork do
       status: status,
       metrics: %{},
       history: [],
+      diverged: [],
       model_state: nil,
       weights: nil,
       role: Map.get(meta, :role, :branch),
@@ -557,7 +559,8 @@ defmodule Tycho.Fork do
       if b.name == state.base,
         do: %{
           state
-          | hyper: Map.new(Map.get(meta, :hyperparams) || %{}),
+          | hyper:
+              Tycho.WhatIf.Follower.with_rate(Map.new(Map.get(meta, :hyperparams) || %{}), meta),
             modes: Map.merge(Tycho.Metric.of_event(meta), state.modes)
         },
         else: state
@@ -568,11 +571,18 @@ defmodule Tycho.Fork do
 
   defp event(state, b, :epoch, measurements, meta) do
     numbers = for {k, v} <- measurements, is_number(v), into: %{}, do: {to_string(k), v}
+    lost = for {k, v} <- measurements, v in [:nan, :infinity, :neg_infinity], do: to_string(k)
     epoch = Map.get(meta, :epoch)
 
     state
     |> update_branch(b.name, fn b ->
-      %{b | epoch: epoch, metrics: numbers, history: b.history ++ [{epoch, numbers}]}
+      %{
+        b
+        | epoch: epoch,
+          metrics: numbers,
+          history: b.history ++ [{epoch, numbers}],
+          diverged: Enum.uniq(b.diverged ++ lost)
+      }
     end)
     |> apply_rule()
   end
@@ -692,9 +702,11 @@ defmodule Tycho.Fork do
   defp started(state, %{experiment: id}, %{epoch: epoch} = snapshot) do
     experiments =
       Enum.map(state.experiments, fn
-        # The settings the training has by then, when the snapshot says them.
+        # The settings the training has by then: those the snapshot says (a Tycho.Loop), or
+        # those declared or seen at its start, with the learning rate its optimizer has now.
         %{id: ^id} = e ->
-          %{e | epoch: epoch, hyperparams: Map.get(snapshot, :hyperparams, e.hyperparams)}
+          hyper = Map.get_lazy(snapshot, :hyperparams, fn -> settings(state, e, snapshot) end)
+          %{e | epoch: epoch, hyperparams: hyper}
 
         e ->
           e
@@ -706,6 +718,18 @@ defmodule Tycho.Fork do
   defp started(state, %{from: from, names: names}, %{epoch: epoch}) do
     group = %{names: [from | names], epoch: epoch, done: false}
     %{state | groups: state.groups ++ [group]}
+  end
+
+  defp settings(state, e, snapshot) do
+    hyper = Map.merge(state.hyper, e.hyperparams)
+
+    rate =
+      with %{step_state: step_state} <- snapshot,
+           true <- function_exported?(Tycho.Axon, :learning_rate, 1),
+           do: apply(Tycho.Axon, :learning_rate, [step_state]),
+           else: (_ -> nil)
+
+    if is_number(rate), do: Map.put(hyper, :learning_rate, rate), else: hyper
   end
 
   defp forked_from(run, epoch, nil), do: %{run: run, epoch: epoch}

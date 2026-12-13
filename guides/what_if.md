@@ -158,7 +158,11 @@ state and train 3 epochs.
   or *made it worse* when the interval leaves 0, and otherwise cannot be told from
   chance; the size of the effect is compared with the placebo's spread. Three pairs
   that all agree are not enough by themselves: that happens by chance one time in
-  four.
+  four (so the same difference in every pair, an interval with no width, takes 6 pairs
+  at least, as in `Tycho.Seeds`).
+* **Branches that diverge.** A branch whose metric becomes NaN or infinite is left out
+  of the pairs, and said. When branches with the change diverge and none without it
+  does, the change *made it worse*, whatever the other pairs say.
 * **The examples.** With a model and examples: those the change moved the same way in
   every pair (closer to the right class in each, and right more often), by class.
   Some examples do that by chance, so the same count is taken with the treatment and

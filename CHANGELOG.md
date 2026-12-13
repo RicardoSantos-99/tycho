@@ -142,6 +142,19 @@ it, and those that were wrong too often were fixed.
 
 **Did not say it, and should have**
 
+* `Tycho.WhatIf`: **a change that made branches diverge was "no effect at all"**. A fork
+  kept only the numbers of its branches, so a branch whose loss became NaN vanished from
+  the pairs without a word: a change that took 3 of 5 branches to NaN was said to leave
+  the loss "exactly where the placebo had it", with the hint that the build function
+  did not read it. The branches of a fork now say which metrics diverged (`diverged`),
+  the result counts them (`:diverged`), and a change whose branches diverge where none
+  without it does *made it worse*.
+* `Tycho.WhatIf`: **"helped" from three pairs one example apart**. With a metric in
+  steps (an accuracy on a few examples), the same difference in every pair gives an
+  interval with no width, which was read as leaving 0: a change that did nothing was
+  said to help, from 3 pairs that agree by chance one time in four. The verdict is now
+  decided as `Tycho.Seeds` decides it, and the text says why it cannot tell.
+
 * **A diagnosis read from a recording was behind**: the widgets that report findings
   (`Tycho.Kino.Slices`, `Tycho.Kino.Calibration`, `Tycho.Kino.Regression`) measure each
   epoch in their own process, a moment later, and those of the last epochs came after the
@@ -312,6 +325,16 @@ it, and those that were wrong too often were fixed.
   A run started again counts its steps from 0.
 
 **Other fixes**
+
+* `Tycho.WhatIf`: the warning that a lower learning rate looks better over a few epochs
+  was given for a change that raised it, whenever the training did not declare its
+  `hyperparams:`. An experiment now takes the learning rate the optimizer has when its
+  branches start, and the warning is given only when the change is known to lower it.
+* `Tycho.WhatIf`: an experiment that cannot tell is titled "cannot be told from chance",
+  not "no effect beyond chance". Branches that stopped with an error are said in the
+  warnings, and `examples/6` says so instead of returning `nil` for ever. `result/3`
+  refuses unknown options, `examples/6` a negative `limit:`, and `Tycho.Kino.WhatIf` a
+  `changes:` that is not a list.
 
 * `:break` with `:checkpoint` next to it kept the same state twice, as the example of
   `Tycho.Kino.Diagnosis` did; once now.

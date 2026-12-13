@@ -149,6 +149,49 @@ defmodule Tycho.WhatIfTest do
     Tycho.stop(:what_if_test)
   end
 
+  test "the rate the training has, without hyperparams; branches that fail are said", c do
+    import ExUnit.CaptureLog
+    attach = [model: c.model, loss: :categorical_cross_entropy, validation: {c.x, c.y1}]
+    fork = Fork.start(run: "rate", build: c.build, data: c.data, attach: attach)
+    # Higher than the 0.02 the optimizer has: no word about a lower rate.
+    up = WhatIf.ask(fork, [learning_rate: 0.2], at: 0, epochs: 1, seeds: 3)
+    down = WhatIf.ask(fork, [learning_rate: 0.002], at: 0, epochs: 1, seeds: 3)
+    broken = WhatIf.ask(fork, [learning_rate: "x"], at: 0, epochs: 1, seeds: 3)
+
+    capture_log(fn ->
+      c.build.(%{})
+      |> Tycho.Axon.attach([run: "rate"] ++ attach)
+      |> Axon.Loop.run(c.data, Axon.ModelState.empty(), epochs: 2)
+
+      for e <- [up, down, broken], do: WhatIf.await(fork, e.id, 120_000)
+    end)
+
+    [hyper] = for e <- Fork.experiments(fork), e.id == up.id, do: e.hyperparams
+    assert_in_delta hyper.learning_rate, 0.02, 1.0e-6
+
+    warned? = fn e ->
+      Enum.any?(WhatIf.result(fork, e.id).warnings, &(&1 =~ "A lower learning"))
+    end
+
+    refute warned?.(up)
+    assert warned?.(down) == (WhatIf.result(fork, down.id).verdict == :helped)
+
+    r = WhatIf.result(fork, broken.id)
+    assert Enum.any?(r.warnings, &(&1 =~ "3 branches stopped with an error"))
+
+    assert_raise ArgumentError, ~r/stopped with an error/, fn ->
+      WhatIf.examples(fork, broken.id, c.model, c.x, c.y1)
+    end
+
+    assert_raise ArgumentError, ~r/unknown option/, fn -> WhatIf.result(fork, up.id, foo: 1) end
+
+    assert_raise ArgumentError, ~r/limit:/, fn ->
+      WhatIf.examples(fork, up.id, c.model, c.x, c.y1, limit: -1)
+    end
+
+    Fork.close(fork)
+  end
+
   test "the questions it refuses", c do
     fork = Fork.start(run: "r", build: c.build, data: c.data)
 
@@ -171,6 +214,11 @@ defmodule Tycho.WhatIfTest do
     end
 
     assert_raise ArgumentError, ~r/no experiment/, fn -> WhatIf.result(fork, 7) end
+
+    assert_raise ArgumentError, ~r/changes: must be a list/, fn ->
+      Tycho.Kino.WhatIf.new(fork, changes: :x)
+    end
+
     Fork.close(fork)
   end
 
@@ -205,6 +253,42 @@ defmodule Tycho.WhatIfTest do
            ]
          end)
       |> List.flatten()
+    end
+
+    test "branches with the change that diverged, none without it: it made it worse" do
+      bs =
+        branches([[0.5, 0.4], [0.5, 0.4], [0.5, 0.4]], [[0.5, 0.4], [0.5, 0.4], [0.5, 0.41]])
+        |> Enum.map(fn
+          # As a fork keeps them: the numbers, and the metrics that were not.
+          %{name: n} = b when n in ["t1", "t3"] ->
+            Map.merge(b, %{history: [{5, %{}}, {6, %{}}], diverged: ["loss"]})
+
+          b ->
+            b
+        end)
+
+      r = WhatIf.analyze(experiment(), bs)
+      assert r.verdict == :hurt and r.diverged == %{treatment: 2, placebo: 0}
+      assert r.text =~ "2 of 3 branches with the change diverged"
+      assert r.finding.level == "warning"
+      refute Enum.any?(r.warnings, &(&1 =~ "did nothing"))
+      assert Enum.any?(r.warnings, &(&1 =~ "2 branches diverged"))
+    end
+
+    test "the same difference in every pair is not enough by itself" do
+      # Accuracies in steps of one example: three pairs one step apart.
+      r =
+        WhatIf.analyze(
+          experiment(),
+          branches([[0.5, 0.52], [0.5, 0.52], [0.5, 0.52]], [[0.5, 0.5], [0.5, 0.5], [0.5, 0.5]]),
+          metric: "loss",
+          mode: :max
+        )
+
+      assert r.interval == {0.020000000000000018, 0.020000000000000018}
+      assert r.verdict == :unclear
+      assert r.text =~ "one time in 4"
+      assert r.finding.title =~ "cannot be told from chance"
     end
 
     test "helped: every pair lower, beyond the placebo's spread" do
@@ -313,11 +397,11 @@ defmodule Tycho.WhatIfTest do
     end
 
     test "too few pairs, no pair, and a change that did nothing" do
-      # A pair diverged: 2 left, too few for an interval.
+      # A pair diverged on both sides: 2 left, too few for an interval.
       two =
         WhatIf.analyze(
           experiment(),
-          branches([[0.8, 0.6], [0.82, 0.61], [0.8, :nan]], [[0.9, 0.8], [0.9, 0.8], [0.9, 0.8]])
+          branches([[0.8, 0.6], [0.82, 0.61], [0.8, :nan]], [[0.9, 0.8], [0.9, 0.8], [0.9, :nan]])
         )
 
       assert two.verdict == :unclear and two.n == 2 and two.finding.level == "info"
@@ -331,8 +415,9 @@ defmodule Tycho.WhatIfTest do
           branches([[:nan], [:nan], [:nan]], [[0.9], [0.9], [0.9]])
         )
 
-      assert none.verdict == :unclear and none.n == 0 and none.reached == nil
-      assert none.text =~ "no pair of branches has a value of the loss"
+      # Every branch with the change diverged, none without it.
+      assert none.verdict == :hurt and none.n == 0 and none.reached == nil
+      assert none.text =~ "3 of 3 branches with the change diverged"
 
       # The build ignores the change: every treatment ends on its placebo.
       same =

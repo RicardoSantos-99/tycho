@@ -267,6 +267,7 @@ defmodule Tycho.WhatIf do
   is better; default what the run's `modes:` or the metric's name say).
   """
   def result(fork, id, opts \\ []) do
+    Tycho.Args.options!(opts, [:metric, :mode], "Tycho.WhatIf.result/3")
     branches = GenServer.call(fork, :branches)
     analyze(experiment!(fork, id), branches, opts)
   end
@@ -376,8 +377,12 @@ defmodule Tycho.WhatIf do
       the metric's units, with `:interval` its 95% interval, `:wins` the pairs where
       the treatment did better, `:n` the pairs;
     * `:spread`: how far apart the placebo branches end (max − min), and `:sd`;
+    * `:diverged`: `%{treatment: n, placebo: n}`, the branches whose metric became NaN
+      or infinite (left out of the pairs);
     * `:verdict`: `:helped`, `:hurt`, `:unclear` (the interval holds 0, or fewer than 3
-      pairs) or `:pending` (not ended, or missed);
+      pairs; or, the same difference in every pair, too few pairs agree: 6 at least, as
+      `Tycho.Seeds` says) or `:pending` (not ended, or missed). Branches with the change that
+      diverged where none without it did: `:hurt`, whatever the other pairs say;
     * `:text`: all that in a few sentences, and `:warnings`;
     * `:finding`: the same as a finding of `Tycho.Diagnosis` (nil while pending).
   """
@@ -475,7 +480,15 @@ defmodule Tycho.WhatIf do
 
     numbers = compare(at, lower)
     diverged = diverged(treatment ++ placebo, metric)
-    result = Map.merge(base_result, numbers)
+
+    lost = %{
+      treatment: Enum.count(diverged, &(&1.role == :treatment)),
+      placebo: Enum.count(diverged, &(&1.role == :placebo))
+    }
+
+    # Pairs where a branch diverged are not compared: no other pair says "the same".
+    numbers = %{numbers | same: numbers.same and diverged == []}
+    result = base_result |> Map.merge(numbers) |> Map.put(:diverged, lost)
     verdict = verdict(result, status)
     warnings = warnings(result, verdict, diverged)
     text = text(result, verdict)
@@ -487,7 +500,8 @@ defmodule Tycho.WhatIf do
 
   defp auto_metric(branches) do
     if Enum.any?(branches, fn b ->
-         Enum.any?(b.history, fn {_, m} -> Map.has_key?(m, "validation_loss") end)
+         "validation_loss" in Map.get(b, :diverged, []) or
+           Enum.any?(b.history, fn {_, m} -> Map.has_key?(m, "validation_loss") end)
        end),
        do: "validation_loss",
        else: "loss"
@@ -502,6 +516,7 @@ defmodule Tycho.WhatIf do
   # interval (as Tycho.Seeds pairs them), and the placebo's spread.
   defp compare([], _lower),
     do: %{
+      better: nil,
       n: 0,
       diff: nil,
       interval: nil,
@@ -548,32 +563,38 @@ defmodule Tycho.WhatIf do
       p: c.p,
       spread: placebo.max - placebo.min,
       sd: placebo.std,
+      # As Tycho.Seeds decides it: the interval leaves 0, and when it has no width (the
+      # same difference in every pair: accuracies in steps of one example), enough pairs
+      # agree that chance would rarely do it.
+      better:
+        case c.better do
+          "treatment" -> :treatment
+          "placebo" -> :placebo
+          _ -> nil
+        end,
       # The treatment ended exactly where its placebo did, in every pair.
       same: Enum.all?(pairs, fn {_, t, p} -> t == p end)
     }
   end
 
+  # A fork keeps the numbers and names the metrics that were not; a run followed from
+  # its events keeps them as they came (:nan).
   defp diverged(branches, metric) do
     for b <- branches,
-        Enum.any?(b.history, fn {_, m} ->
-          Map.has_key?(m, metric) and not is_number(m[metric])
-        end),
+        metric in Map.get(b, :diverged, []) or
+          Enum.any?(b.history, fn {_, m} ->
+            Map.has_key?(m, metric) and not is_number(m[metric])
+          end),
         do: b
   end
 
   defp verdict(_r, status) when status != :done, do: :pending
+  # The change made trainings diverge that, without it, did not.
+  defp verdict(%{diverged: %{treatment: t, placebo: 0}}, :done) when t > 0, do: :hurt
   defp verdict(%{n: n}, :done) when n < 3, do: :unclear
-
-  defp verdict(r, :done) do
-    {lo, hi} = r.interval || {nil, nil}
-    better = fn d -> if r.lower_is_better, do: d < 0, else: d > 0 end
-
-    cond do
-      is_number(lo) and lo > 0 -> if better.(lo), do: :helped, else: :hurt
-      is_number(hi) and hi < 0 -> if better.(hi), do: :helped, else: :hurt
-      true -> :unclear
-    end
-  end
+  defp verdict(%{better: :treatment}, :done), do: :helped
+  defp verdict(%{better: :placebo}, :done), do: :hurt
+  defp verdict(_r, :done), do: :unclear
 
   ## Words
 
@@ -594,6 +615,27 @@ defmodule Tycho.WhatIf do
     else
       "The branches started after epoch #{r.epoch}; waiting for their first epoch."
     end
+  end
+
+  defp text(%{diverged: %{treatment: t, placebo: 0}} = r, :hurt) when t > 0 do
+    k = length(r.seeds)
+
+    rest =
+      cond do
+        r.n == 0 ->
+          ""
+
+        r.diff == 0 ->
+          " In the #{r.n} pair#{plural(r.n)} where both trained on, it left the " <>
+            "#{name(r.metric)} where the placebo had it."
+
+        true ->
+          " In the #{r.n} pair#{plural(r.n)} where both trained on, it #{moved(r)} the " <>
+            "#{name(r.metric)} by #{num(abs(r.diff))} on average#{spread_text(r)}."
+      end
+
+    "#{r.label}, from epoch #{r.epoch + 1}: #{t} of #{k} branches with the change diverged " <>
+      "(the #{name(r.metric)} became NaN or infinite), none of the #{k} without it." <> rest
   end
 
   defp text(%{n: 0} = r, :unclear),
@@ -626,6 +668,12 @@ defmodule Tycho.WhatIf do
         head <>
           " Without the change, the placebo branches end within #{num(r.spread)} " <>
           "of each other#{ratio(r)}."
+
+      :unclear when lo == hi ->
+        head <>
+          " Every pair moved by the same amount, and #{r.n} pairs that agree happen by " <>
+          "chance one time in #{2 ** (r.n - 1)}: the change cannot be told from chance " <>
+          "here#{spread_text(r)}. More seeds say more."
 
       :unclear ->
         head <>
@@ -677,6 +725,11 @@ defmodule Tycho.WhatIf do
           "Measured #{epochs_text(r.epochs)} after the change, not at the end of the " <>
             "training: a longer horizon (epochs:) says more about where it ends."
       ),
+      if(failed(r) != [],
+        do:
+          "#{length(failed(r))} branch#{if length(failed(r)) == 1, do: "", else: "es"} stopped " <>
+            "with an error (#{Enum.join(failed(r), ", ")}): see the log."
+      ),
       if(diverged != [],
         do:
           "#{length(diverged)} branch#{if length(diverged) == 1, do: "", else: "es"} " <>
@@ -687,13 +740,16 @@ defmodule Tycho.WhatIf do
     |> Enum.reject(&is_nil/1)
   end
 
+  defp failed(r), do: for(b <- r.branches, b.status == :failed, do: b.name)
+
   defp keys(change),
     do: change |> Map.keys() |> Enum.map_join(" and ", &inspect/1)
 
   defp lower_rate?(%{change: change, hyperparams: hyper}) do
     new = Map.get(change, :learning_rate)
     old = Map.get(hyper, :learning_rate, Map.get(hyper, "learning_rate"))
-    is_number(new) and (not is_number(old) or new < old)
+    # Lower than a rate known: of one unknown, nothing is said.
+    is_number(new) and is_number(old) and new < old
   end
 
   defp finding(_r, :pending, _text, _warnings), do: nil
@@ -703,7 +759,7 @@ defmodule Tycho.WhatIf do
       case verdict do
         :helped -> {"good", "helped"}
         :hurt -> {"warning", "made it worse"}
-        :unclear -> {"info", "no effect beyond chance"}
+        :unclear -> {"info", "cannot be told from chance"}
       end
 
     %{
@@ -776,12 +832,16 @@ defmodule Tycho.WhatIf do
   `:kind` (`:class` or `:number`, when `y` does not say it: integer-valued floats are
   read as classes, unless the model gives a single number and they go beyond 0 and 1).
 
-  Returns `nil` while a branch trains, else `%{kind, n, seeds, improved, worsened,
+  Returns `nil` while a branch trains (and raises when one stopped with an error), else `%{kind, n, seeds, improved, worsened,
   expected, p, swaps, as_many, rows: %{improved, worsened}, by_class, text}`; `rows`
   are the row indices, the most changed first.
   """
   def examples(fork, id, model, x, y, opts \\ []) do
     Tycho.Args.options!(opts, ~w(limit classes kind)a, "Tycho.WhatIf.examples/6")
+
+    unless is_integer(Keyword.get(opts, :limit, 50)) and Keyword.get(opts, :limit, 50) >= 0,
+      do: raise(ArgumentError, "limit: must be an integer >= 0, got: #{inspect(opts[:limit])}")
+
     e = experiment!(fork, id)
     names = e.treatment ++ e.placebo
 
@@ -796,19 +856,32 @@ defmodule Tycho.WhatIf do
           states
       end
 
-    if Enum.any?(names, &is_nil(states[&1])) do
-      nil
-    else
-      kind =
-        Keyword.get_lazy(opts, :kind, fn ->
-          if Tycho.Predict.number?(model, x, y), do: :number, else: kind(y)
-        end)
+    missing = Enum.filter(names, &is_nil(states[&1]))
 
-      unless kind in [:class, :number],
-        do: raise(ArgumentError, "kind: must be :class or :number, got: #{inspect(kind)}")
+    failed =
+      for b <- GenServer.call(fork, :branches), b.name in missing, b.status == :failed, do: b
 
-      scores = Enum.map(names, &score(kind, model, states[&1], x, y))
-      changes(Nx.stack(scores), length(e.treatment), labels(kind, y), opts)
+    cond do
+      failed != [] ->
+        raise ArgumentError,
+              "Tycho.WhatIf.examples/6: #{length(failed)} branch#{if length(failed) == 1, do: "", else: "es"} " <>
+                "of experiment #{inspect(e.id)} stopped with an error (#{Enum.map_join(failed, ", ", & &1.name)}): " <>
+                "there are no final weights to compare"
+
+      missing != [] ->
+        nil
+
+      true ->
+        kind =
+          Keyword.get_lazy(opts, :kind, fn ->
+            if Tycho.Predict.number?(model, x, y), do: :number, else: kind(y)
+          end)
+
+        unless kind in [:class, :number],
+          do: raise(ArgumentError, "kind: must be :class or :number, got: #{inspect(kind)}")
+
+        scores = Enum.map(names, &score(kind, model, states[&1], x, y))
+        changes(Nx.stack(scores), length(e.treatment), labels(kind, y), opts)
     end
   end
 
