@@ -15,7 +15,7 @@ model
 
 `record: "runs"` writes one file per training in that folder (`runs/adam-0.01-<time>.tycho`);
 `record: "runs/adam.tycho"` writes to that file. The keyword form also takes `params: false`
-(metrics only, much smaller files) and `git: false`. By hand, for any training:
+and `git: false`. By hand, for any training:
 
 ```elixir
 rec = Tycho.record("runs/adam.tycho", run: "adam", model: model)
@@ -49,12 +49,20 @@ Tycho.Runs.list("runs", status: :completed, tag: "baseline", hyperparams: [optim
 ```
 
 Listing reads only the headers and summaries, not the weights, so a folder of large
-recordings lists quickly. The status is `:completed`, `:halted` (early stopping or the
+recordings lists quickly (1,000 recordings of 50 epochs: 0.7 s; a 426 MB recording of
+3,000 epochs: 0.18 s). A file in the folder that is not a recording is left out, and the
+log says so. The status is `:completed`, `:halted` (early stopping or the
 Stop button), `:stopped` (the recorder stopped before the training ended), `:running`
 (being recorded in this node) or `:interrupted` (the recording ends without an end: the
 node went down, the cell was stopped, or the training raised and was started again, which
 makes a run of its own). Recordings made before these headers are read from
-their events and list the same way.
+their events and list the same way. The duration counts from the start to the last event,
+the time the run was paused included.
+
+`metrics` and `best` hold numbers only. A metric that became NaN or infinite is in
+`:diverged`, with the first epoch it was not a number (`%{"loss" => {3, :nan}}`), and the
+runs table shows it beside the status, so a run that blew up does not pass for one that
+never measured it.
 
 A note, tags and artifacts (checkpoints, reports, exported configurations, by path) can
 be added later; they are appended to the file, never rewriting it (only a last event that was

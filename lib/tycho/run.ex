@@ -14,7 +14,8 @@ defmodule Tycho.Run do
       `:running` (still being recorded, here), `:failed` (a `Tycho.Loop` that raised) or
       `:interrupted` (the recording ends without an end: the node went down, the cell was
       stopped, or the training raised and was started again);
-    * `:started_at`, `:ended_at` (`DateTime`), `:duration_ms`;
+    * `:started_at`, `:ended_at` (`DateTime`), `:duration_ms` (from the start to the
+      last event, the time it was paused included);
     * `:epochs` (completed), `:epochs_planned`, `:steps`;
     * `:hyperparams`: given to `Tycho.Axon.attach/2` or `Tycho.record/2`;
     * `:metrics`: the last epoch's metrics; `:best`: per metric, `{value, epoch}` of the
@@ -23,7 +24,12 @@ defmodule Tycho.Run do
     * `:modes`: `%{"regret" => :min}`: which way its metrics are better, as given to
       `Tycho.Axon.attach/2` (or later, to `Tycho.Runs.annotate/2`);
     * `:history`: `[%{epoch: e, metrics: %{...}}]`, one per epoch (or generation), the
-      numbers only;
+      numbers only; an epoch whose metrics were not numbers (NaN, infinite) has them in
+      `:lost` as well, `%{"loss" => :nan}`;
+    * `:diverged`: `%{"loss" => {3, :nan}}`, per metric that was not a number at some
+      epoch, the first such epoch and what it was (`:nan`, `:infinity`, `:neg_infinity`);
+      `:metrics` and `:best` hold numbers only, so a run whose loss ended as NaN has no
+      final loss there, and its `:diverged` says why;
     * `:has`: what the events hold, which decides the analyses a run can be opened
       in: `:steps`, `:epochs`, `:validation`, `:params`, `:gradients`, `:timing`,
       `:generations`, `:start`, `:findings`, `:checkpoints` (`Tycho.Checkpoint`),
@@ -66,6 +72,7 @@ defmodule Tycho.Run do
     :note,
     :forked_from,
     events: 0,
+    diverged: %{},
     hyperparams: %{},
     modes: %{},
     metrics: %{},
@@ -86,6 +93,13 @@ defmodule Tycho.Run do
     name = Map.get(meta, :run)
     run = Map.get(acc, name, %{first: t, events: 0, history: [], has: MapSet.new()})
     numbers = for {k, v} <- measurements, is_number(v), into: %{}, do: {to_string(k), v}
+
+    lost =
+      for {k, v} <- measurements,
+          v in [:nan, :infinity, :neg_infinity],
+          into: %{},
+          do: {to_string(k), v}
+
     run = if Map.get(meta, :type) == :start, do: again(run, Map.get(meta, :epoch)), else: run
 
     run =
@@ -94,7 +108,7 @@ defmodule Tycho.Run do
       |> put_new_value(:hyperparams, hyperparams(meta))
       |> put_new_value(:modes, modes(meta))
       |> step(meta)
-      |> by_type(Map.get(meta, :type), numbers, meta)
+      |> by_type(Map.get(meta, :type), {numbers, lost}, meta)
 
     Map.put(acc, name, run)
   end
@@ -165,7 +179,7 @@ defmodule Tycho.Run do
     end
   end
 
-  defp by_type(run, :start, _numbers, meta) do
+  defp by_type(run, :start, _values, meta) do
     run
     |> put_new_value(:epochs_planned, Map.get(meta, :epochs))
     |> put_new_value(:params, params_count(meta))
@@ -174,24 +188,27 @@ defmodule Tycho.Run do
 
   # Epochs make the history; a run with generations only (Tycho.Genetic without a
   # topology) has its generations instead.
-  defp by_type(run, :epoch, numbers, meta) do
+  defp by_type(run, :epoch, {numbers, lost}, meta) do
+    entry = %{epoch: Map.get(meta, :epoch), metrics: numbers}
+    entry = if lost == %{}, do: entry, else: Map.put(entry, :lost, lost)
+
     run
-    |> Map.put(:history, [%{epoch: Map.get(meta, :epoch), metrics: numbers} | run.history])
+    |> Map.put(:history, [entry | run.history])
     |> put_new_value(:params, params_count(meta))
   end
 
-  defp by_type(run, :generation, numbers, meta) do
+  defp by_type(run, :generation, {numbers, _lost}, meta) do
     entry = %{epoch: Map.get(meta, :generation), metrics: numbers}
     Map.update(run, :generations, [entry], &[entry | &1])
   end
 
-  defp by_type(run, :done, _numbers, meta) do
+  defp by_type(run, :done, _values, meta) do
     run
     |> Map.put(:status, Map.get(meta, :status) || :completed)
     |> Map.put(:done_epoch, Map.get(meta, :epoch))
   end
 
-  defp by_type(run, _type, _numbers, _meta), do: run
+  defp by_type(run, _type, _values, _meta), do: run
 
   defp params_count(meta) do
     case Map.get(meta, :params_count) || Map.get(meta, :params) do
@@ -253,6 +270,16 @@ defmodule Tycho.Run do
   end
 
   @doc false
+  # Per metric that was not a number at some epoch: the first such epoch, and what it was.
+  def diverged(history) do
+    Enum.reduce(history, %{}, fn entry, acc ->
+      entry
+      |> Map.get(:lost, %{})
+      |> Enum.reduce(acc, fn {k, v}, acc -> Map.put_new(acc, k, {entry.epoch, v}) end)
+    end)
+  end
+
+  @doc false
   # For the browser: which way each of these metrics is better.
   def directions(names, modes),
     do: Map.new(names, &{to_string(&1), Tycho.Metric.direction(&1, modes)})
@@ -304,6 +331,13 @@ defmodule Tycho.Run do
       directions: directions(Map.keys(run.metrics) ++ Map.keys(run.best), run.modes),
       best: Map.new(run.best, fn {k, {v, e}} -> {k, %{value: finite(v), epoch: e}} end),
       history: Enum.map(run.history, fn %{epoch: e, metrics: m} -> [e, numbers(m)] end),
+      diverged:
+        Map.new(run.diverged, fn {k, {e, v}} -> {k, %{epoch: e, value: lost_text(v)}} end),
+      lost:
+        run.history
+        |> List.last(%{})
+        |> Map.get(:lost, %{})
+        |> Map.new(fn {k, v} -> {k, lost_text(v)} end),
       has: Enum.map(run.has, &to_string/1),
       analyses: run |> analyses() |> Enum.map(&to_string/1),
       layers: run.topology && Enum.map(run.topology.layers, & &1.units),
@@ -329,6 +363,11 @@ defmodule Tycho.Run do
   # Numbers only: Nx gives NaN and infinities as atoms, which JSON cannot carry.
   defp finite(v) when is_number(v), do: v
   defp finite(_), do: nil
+
+  defp lost_text(:nan), do: "NaN"
+  defp lost_text(:infinity), do: "∞"
+  defp lost_text(:neg_infinity), do: "-∞"
+  defp lost_text(other), do: inspect(other)
 
   defp shape(shape), do: shape |> Tuple.to_list() |> Enum.join("×")
 

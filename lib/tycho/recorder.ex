@@ -63,8 +63,11 @@ defmodule Tycho.Recorder do
   # for this long at most.
   @late 2_000
   @late_max 30_000
-  # Frames larger than this are events with weights: skipped when only listing runs.
+  # Frames larger than this are events with weights: skipped when only listing runs, but for
+  # a summary or a header (a long run's summary passes it), told by how the frame begins.
   @small 65_536
+  @listed ~w(tycho_recording train_viz_recording tycho_summary train_viz_summary
+             tycho_annotation train_viz_annotation)
 
   @doc """
   Starts recording to `path` (creating its directory). Returns the recorder pid.
@@ -101,11 +104,99 @@ defmodule Tycho.Recorder do
       "Tycho.record/2"
     )
 
+    unless is_binary(path) and path != "",
+      do: raise(ArgumentError, "Tycho.record/2 takes the path of a file, got: #{inspect(path)}")
+
+    if File.dir?(path),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.record/2: #{path} is a folder: give a file in it, as " <>
+            "#{inspect(Path.join(path, "run.tycho"))} (record: of a training takes a folder)"
+        )
+
     open(path, opts, nil)
   end
 
+  # What would be taken silently, or fail in the recorder's process with another error.
+  defp check!(opts) do
+    who = "Tycho.record/2 (or record:)"
+
+    for key <- [:params, :git],
+        Keyword.has_key?(opts, key),
+        not is_boolean(opts[key]),
+        do: raise(ArgumentError, "#{who}: #{key}: is true or false, got: #{inspect(opts[key])}")
+
+    unless Keyword.get(opts, :until, :done) in [:done, :stop],
+      do: raise(ArgumentError, "#{who}: until: is :done or :stop, got: #{inspect(opts[:until])}")
+
+    case Keyword.get(opts, :hyperparams, %{}) do
+      h when is_map(h) -> :ok
+      h when is_list(h) -> Keyword.keyword?(h) || bad!(who, :hyperparams, h)
+      h -> bad!(who, :hyperparams, h)
+    end
+
+    unless is_nil(opts[:note]) or is_binary(opts[:note]),
+      do: raise(ArgumentError, "#{who}: note: is a string, got: #{inspect(opts[:note])}")
+
+    tags = opts |> Keyword.get(:tags, []) |> List.wrap()
+
+    unless Enum.all?(tags, &(is_binary(&1) or (is_atom(&1) and &1 not in [nil, true, false]))),
+      do:
+        raise(
+          ArgumentError,
+          "#{who}: tags: are strings or atoms, got: #{inspect(opts[:tags])}"
+        )
+
+    case opts[:model] do
+      nil ->
+        :ok
+
+      %{__struct__: Axon} ->
+        :ok
+
+      %{input: %{units: _}, layers: [_ | _]} ->
+        :ok
+
+      other ->
+        raise ArgumentError,
+              "#{who}: model: is an Axon model or a topology, got: #{inspect(other, limit: 5)}"
+    end
+
+    with data when data != nil <- opts[:data] do
+      parts = if is_tuple(data), do: Tuple.to_list(data), else: [data]
+
+      unless Enum.all?(parts, &(rank(&1) > 0)), do: data!(who, data)
+    end
+  end
+
+  # The rank of data as a tensor (0 when it is not one).
+  defp rank(data) do
+    case Tycho.Args.tensor!(data, "data") do
+      %Nx.Tensor{shape: shape} -> tuple_size(shape)
+      _ -> 0
+    end
+  rescue
+    _ -> 0
+  end
+
+  defp data!(who, other),
+    do:
+      raise(
+        ArgumentError,
+        "#{who}: data: is the training data, x or {x, y} (tensors), got: #{inspect(other, limit: 5)}"
+      )
+
+  defp bad!(who, key, value),
+    do:
+      raise(
+        ArgumentError,
+        "#{who}: #{key}: is a map or a keyword list, got: #{inspect(value, limit: 5)}"
+      )
+
   # `owner`: the process that trains, when the recording is of that training only.
   defp open(path, opts, owner) do
+    check!(opts)
     mend!(path)
     id = Keyword.get(opts, :id, {__MODULE__, Path.expand(path)})
     # The one before it would stay open, and its run "running", with nothing more to come.
@@ -189,35 +280,71 @@ defmodule Tycho.Recorder do
   """
   def replay(paths, opts \\ []) do
     Tycho.Args.options!(opts, ~w(speed max_gap only as)a, "Tycho.replay/2")
-    speed = Keyword.get(opts, :speed, :instant)
-    max_gap = Keyword.get(opts, :max_gap, 1000)
+    {speed, max_gap} = pace!(opts, "Tycho.replay/2")
     only = Keyword.fetch(opts, :only)
     as = Keyword.fetch(opts, :as)
+    for {key, {:ok, name}} <- [only: only, as: as], do: name!(name, key, "Tycho.replay/2")
+    paths = expand(paths)
 
-    paths
-    |> expand()
-    |> Enum.reduce(0, fn path, count ->
-      events =
-        Stream.filter(stream(path, timed: speed == :instant), fn {_, _, meta} ->
-          match?(:error, only) or {:ok, Map.get(meta, :run)} == only
-        end)
+    count =
+      Enum.reduce(paths, 0, fn path, count ->
+        events =
+          Stream.filter(stream(path, timed: speed == :instant), fn {_, _, meta} ->
+            match?(:error, only) or {:ok, Map.get(meta, :run)} == only
+          end)
 
-      count + play(events, speed, max_gap, as)
-    end)
+        count + play(events, speed, max_gap, as)
+      end)
+
+    with {:ok, name} when count == 0 <- only do
+      names = for path <- paths, {_, _, meta} <- stream(path), uniq: true, do: meta[:run]
+
+      raise ArgumentError,
+            "Tycho.replay/2: no run named #{inspect(name)} in #{Enum.join(paths, ", ")}; " <>
+              "the runs there: #{names |> Enum.reject(&is_nil/1) |> Enum.map_join(", ", &inspect/1)}"
+    end
+
+    count
+  end
+
+  defp name!(name, key, who) do
+    unless is_binary(name) or (is_atom(name) and name not in [nil, true, false]),
+      do: raise(ArgumentError, "#{who}: #{key}: is the name of a run, got: #{inspect(name)}")
   end
 
   @doc false
   def replay_session(path, session, name, opts) do
-    speed = Keyword.get(opts, :speed, :instant)
+    {speed, max_gap} = pace!(opts, "Tycho.Runs.replay/2")
+    with {:ok, as} <- Keyword.fetch(opts, :as), do: name!(as, :as, "Tycho.Runs.replay/2")
 
     path
     |> stream(session: session, timed: speed == :instant)
     |> Stream.filter(fn {_, _, meta} -> Map.get(meta, :run) == name end)
-    |> play(
-      speed,
-      Keyword.get(opts, :max_gap, 1000),
-      Keyword.fetch(opts, :as)
-    )
+    |> play(speed, max_gap, Keyword.fetch(opts, :as))
+  end
+
+  @doc false
+  def pace!(opts, who) do
+    speed = Keyword.get(opts, :speed, :instant)
+    max_gap = Keyword.get(opts, :max_gap, 1000)
+
+    unless speed == :instant or (is_number(speed) and speed > 0),
+      do:
+        raise(
+          ArgumentError,
+          "#{who}: speed: is :instant or how many times faster than it was (a number > 0), " <>
+            "got: #{inspect(speed)}"
+        )
+
+    unless is_number(max_gap) and max_gap >= 0,
+      do:
+        raise(
+          ArgumentError,
+          "#{who}: max_gap: is the longest pause in milliseconds (a number >= 0), got: " <>
+            inspect(max_gap)
+        )
+
+    {speed, max_gap}
   end
 
   defp play(events, speed, max_gap, as) do
@@ -243,6 +370,7 @@ defmodule Tycho.Recorder do
   `%{id: id, started_at: DateTime, run: name | nil, topology: topology | nil, ...}`.
   """
   def info(path) do
+    recording!(path)
     for {:header, info} <- scan(path), do: info
   end
 
@@ -256,6 +384,7 @@ defmodule Tycho.Recorder do
   `session: id`, only the events of that recording session (see `info/1`).
   """
   def stream(path, opts \\ []) do
+    recording!(path)
     session = Keyword.get(opts, :session)
     # Played back all at once, each event says when it was recorded (as `Tycho.Remote`
     # does), so the widgets that measure time show the training's, not the replay's.
@@ -299,27 +428,15 @@ defmodule Tycho.Recorder do
       fn {file, sessions} ->
         case IO.binread(file, 4) do
           <<size::32>> when skip and size > @small ->
-            {:ok, _} = :file.position(file, {:cur, size})
-            {[:skipped], {file, sessions}}
+            if listed?(file, size) do
+              frame(path, file, size, sessions)
+            else
+              {:ok, _} = :file.position(file, {:cur, size})
+              {[:skipped], {file, sessions}}
+            end
 
           <<size::32>> ->
-            case IO.binread(file, size) do
-              data when byte_size(data) == size ->
-                case readable(data) && decode(data) do
-                  nil ->
-                    damaged(path, file, size)
-                    {:halt, {file, sessions}}
-
-                  {:header, info} ->
-                    {[{:header, Map.put_new(info, :id, "#{sessions}")}], {file, sessions + 1}}
-
-                  frame ->
-                    {[frame], {file, sessions}}
-                end
-
-              _ ->
-                {:halt, {file, sessions}}
-            end
+            frame(path, file, size, sessions)
 
           _ ->
             {:halt, {file, sessions}}
@@ -327,6 +444,84 @@ defmodule Tycho.Recorder do
       end,
       fn {file, _} -> File.close(file) end
     )
+  end
+
+  defp frame(path, file, size, sessions) do
+    case IO.binread(file, size) do
+      data when byte_size(data) == size ->
+        case readable(data) && decode(data) do
+          nil ->
+            damaged(path, file, size)
+            {:halt, {file, sessions}}
+
+          {:header, info} ->
+            {[{:header, Map.put_new(info, :id, "#{sessions}")}], {file, sessions + 1}}
+
+          frame ->
+            {[frame], {file, sessions}}
+        end
+
+      _ ->
+        {:halt, {file, sessions}}
+    end
+  end
+
+  # Whether a frame of this size, at the file's position, is a header, a summary or an
+  # annotation, by its tag.
+  defp listed?(file, size), do: peek(file, size) in @listed
+  defp header_frame?(file, size), do: peek(file, size) in ~w(tycho_recording train_viz_recording)
+
+  # The tag of a frame, read from its first bytes (inflated when the term is compressed); the
+  # file is left where it was.
+  defp peek(file, size) do
+    {:ok, at} = :file.position(file, :cur)
+    head = IO.binread(file, min(size, 512))
+    {:ok, _} = :file.position(file, at)
+    if is_binary(head), do: tag(head)
+  end
+
+  defp tag(<<131, 80, _size::32, deflated::binary>>) do
+    z = :zlib.open()
+
+    try do
+      :ok = :zlib.inflateInit(z)
+      {_, head} = :zlib.safeInflate(z, deflated)
+      tag(<<131, IO.iodata_to_binary(head)::binary>>)
+    catch
+      _, _ -> nil
+    after
+      :zlib.close(z)
+    end
+  end
+
+  defp tag(<<131, 104, 3, t, n::16, name::binary-size(n), _::binary>>) when t in [100, 118],
+    do: name
+
+  defp tag(<<131, 104, 3, t, n::8, name::binary-size(n), _::binary>>) when t in [115, 119],
+    do: name
+
+  defp tag(_), do: nil
+
+  @doc false
+  # Whether a file is a recording (an empty one is: nothing was written to it yet).
+  def recording_file?(path) do
+    case File.open(path, [:read, :binary, :raw]) do
+      {:ok, file} ->
+        try do
+          {:ok, size} = :file.position(file, :eof)
+          size == 0 or header?(file)
+        after
+          File.close(file)
+        end
+
+      {:error, reason} ->
+        raise File.Error, reason: reason, path: path, action: "read recording"
+    end
+  end
+
+  defp recording!(path) do
+    unless recording_file?(path),
+      do: raise(ArgumentError, "#{path} is not a recording of Tycho")
   end
 
   defp readable(data) do
@@ -479,6 +674,7 @@ defmodule Tycho.Recorder do
   defp last_session_offset(file, offset, last) do
     case IO.binread(file, 4) do
       <<size::32>> when size > @small ->
+        last = if header_frame?(file, size), do: offset, else: last
         {:ok, _} = :file.position(file, {:cur, size})
         last_session_offset(file, offset + 4 + size, last)
 

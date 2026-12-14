@@ -25,7 +25,8 @@ defmodule Tycho.Runs do
 
   @doc """
   The runs recorded at `paths`: a folder (its `.tycho` files, in subfolders too), a file,
-  a wildcard or a list of them. Most recent first.
+  a wildcard or a list of them. Most recent first. A file in a folder that is not a
+  recording, or cannot be read, is left out and the log says so.
 
   Filters (all optional, combined):
     * `:status`: one status or a list (see `Tycho.Run`);
@@ -42,15 +43,62 @@ defmodule Tycho.Runs do
       "Tycho.Runs.list/2"
     )
 
+    filters!(filters)
+
     paths
     |> files()
-    |> Enum.flat_map(&read/1)
+    |> Enum.flat_map(&listed/1)
     |> Enum.filter(&matches?(&1, filters))
     |> Enum.sort_by(&sort_key/1, :desc)
   end
 
   defp sort_key(%Run{started_at: nil}), do: 0
   defp sort_key(%Run{started_at: at}), do: DateTime.to_unix(at, :microsecond)
+
+  # A file that cannot be read, or that is not a recording, is left out of a listing, and
+  # the log says so.
+  defp listed(path) do
+    if Recorder.recording_file?(path) do
+      read(path)
+    else
+      require Logger
+      Logger.warning("Tycho.Runs: #{path} is not a recording of Tycho: left out")
+      []
+    end
+  rescue
+    e in File.Error ->
+      require Logger
+      Logger.warning("Tycho.Runs: #{Exception.message(e)}: left out")
+      []
+  end
+
+  @doc false
+  def filters!(filters) do
+    who = "Tycho.Runs.list/2"
+
+    for {key, value} <- filters do
+      ok =
+        case key do
+          :status -> Enum.all?(List.wrap(value), &((is_atom(&1) and &1 != nil) or is_binary(&1)))
+          :tag -> Enum.all?(List.wrap(value), &(is_binary(&1) or (is_atom(&1) and &1 != nil)))
+          :name -> is_binary(value) or is_struct(value, Regex)
+          :hyperparams -> is_map(value) or Keyword.keyword?(value)
+          :where -> is_function(value, 1)
+        end
+
+      unless ok and value not in [nil, []] do
+        what = %{
+          status: "a status (:completed, ...) or a list of them",
+          tag: "a tag or a list of tags",
+          name: "a string or a regex",
+          hyperparams: "a keyword list or a map, as [optimizer: :adam]",
+          where: "a function of a Tycho.Run returning true or false"
+        }
+
+        raise ArgumentError, "#{who}: #{key}: is #{what[key]}, got: #{inspect(value, limit: 5)}"
+      end
+    end
+  end
 
   @doc "The runs of one recording file, in the order they were recorded."
   def read(path) do
@@ -173,6 +221,7 @@ defmodule Tycho.Runs do
       tags: Map.get(header, :tags, []),
       artifacts: [],
       events: summary.events,
+      diverged: Run.diverged(summary.history),
       hyperparams: Map.merge(Map.get(header, :hyperparams, %{}), summary.hyperparams),
       modes: modes,
       metrics: final,
@@ -204,7 +253,7 @@ defmodule Tycho.Runs do
   defp matches?(run, filters) do
     Enum.all?(filters, fn
       {:status, status} ->
-        run.status in List.wrap(status)
+        to_string(run.status) in Enum.map(List.wrap(status), &to_string/1)
 
       {:tag, tags} ->
         Enum.all?(List.wrap(tags), &(to_string(&1) in run.tags))
@@ -280,15 +329,43 @@ defmodule Tycho.Runs do
   metrics are better, for a run recorded without `modes:`; its best epochs follow).
   """
   def annotate(%Run{} = run, changes) do
-    Tycho.Args.options!(changes, ~w(note tags artifact modes)a, "Tycho.Runs.annotate/2")
+    who = "Tycho.Runs.annotate/2"
+    Tycho.Args.options!(changes, ~w(note tags artifact modes)a, who)
+
+    unless is_binary(run.path) and File.regular?(run.path),
+      do:
+        raise(
+          ArgumentError,
+          "#{who}: the file of this run, #{inspect(run.path)}, is not there: " <>
+            "a run is annotated in its recording (give one of Tycho.Runs.list/2)"
+        )
 
     changes =
       Enum.map(changes, fn
-        {:tags, tags} -> {:tags, tags |> List.wrap() |> Enum.map(&to_string/1) |> Enum.uniq()}
-        {:artifact, {kind, path}} -> {:artifact, %{kind: kind, path: to_string(path)}}
-        {:artifact, %{kind: _, path: _} = a} -> {:artifact, a}
-        {:note, note} -> {:note, note && to_string(note)}
-        {:modes, modes} -> {:modes, Tycho.Metric.modes!(modes, "Tycho.Runs.annotate/2")}
+        {:tags, tags} ->
+          tags = List.wrap(tags)
+
+          unless Enum.all?(tags, &(is_binary(&1) or (is_atom(&1) and &1 != nil))),
+            do: raise(ArgumentError, "#{who}: tags: are strings or atoms, got: #{inspect(tags)}")
+
+          {:tags, tags |> Enum.map(&to_string/1) |> Enum.uniq()}
+
+        {:artifact, {kind, path}} when is_binary(path) ->
+          {:artifact, %{kind: kind, path: path}}
+
+        {:artifact, %{kind: _, path: path} = a} when is_binary(path) ->
+          {:artifact, a}
+
+        {:artifact, other} ->
+          raise ArgumentError,
+                "#{who}: artifact: is {kind, path}, as {:checkpoint, \"best.nx\"}, got: " <>
+                  inspect(other)
+
+        {:note, note} ->
+          {:note, note && to_string(note)}
+
+        {:modes, modes} ->
+          {:modes, Tycho.Metric.modes!(modes, who)}
       end)
 
     Recorder.append(run.path, {:tycho_annotation, {run.session, run.name}, Map.new(changes)})
@@ -310,9 +387,17 @@ defmodule Tycho.Runs do
   def replay(runs, opts \\ []) do
     Tycho.Args.options!(opts, ~w(as speed max_gap)a, "Tycho.Runs.replay/2")
 
-    runs
-    |> List.wrap()
-    |> Enum.reduce(0, fn %Run{} = run, count ->
+    runs = List.wrap(runs)
+    Recorder.pace!(opts, "Tycho.Runs.replay/2")
+
+    unless Enum.all?(runs, &is_struct(&1, Run)),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Runs.replay/2 takes runs of Tycho.Runs.list/2, got: #{inspect(runs, limit: 3)}"
+        )
+
+    Enum.reduce(runs, 0, fn run, count ->
       count + Recorder.replay_session(run.path, run.session, run.name, opts)
     end)
   end
@@ -322,12 +407,31 @@ defmodule Tycho.Runs do
   # files of TrainViz, as the library was named before) or wildcards.
   def files(paths) when is_list(paths), do: Enum.flat_map(paths, &files/1) |> Enum.uniq()
 
+  def files(path) when not is_binary(path),
+    do:
+      raise(
+        ArgumentError,
+        "Tycho.Runs.list/2 takes a folder, a file, a wildcard or a list of them, got: " <>
+          inspect(path)
+      )
+
   def files(path) do
     cond do
-      File.dir?(path) -> path |> Path.join("**/*.{tycho,tvr}") |> Path.wildcard() |> Enum.sort()
-      File.regular?(path) -> [path]
-      (found = Path.wildcard(path)) != [] -> Enum.sort(found)
-      true -> raise File.Error, reason: :enoent, path: path, action: "list runs in"
+      File.dir?(path) ->
+        path
+        |> Path.join("**/*.{tycho,tvr}")
+        |> Path.wildcard()
+        |> Enum.filter(&File.regular?/1)
+        |> Enum.sort()
+
+      File.regular?(path) ->
+        [path]
+
+      (found = Path.wildcard(path)) != [] ->
+        Enum.sort(found)
+
+      true ->
+        raise File.Error, reason: :enoent, path: path, action: "list runs in"
     end
   end
 end

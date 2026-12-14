@@ -84,10 +84,10 @@ The initial weights are random on every run, so the numbers change a little; the
 is usually this:
 
 * **adam 0.001**: too slow; in 15 epochs the loss barely leaves 0.69 (a random guess);
-* **adam 0.01**: starts slowly and reaches about 95% at the end;
+* **adam 0.01**: starts slowly and ends between 89% and 98%;
 * **adam 0.1**: the fastest; above 90% before step 80;
 * **adam 1.0**: starts with the highest loss (steps that are too big), learns fast at
-  first, but oscillates more and ends below 0.1;
+  first, but oscillates more and ends with a loss near 0.3, three times that of adam 0.1;
 * **sgd 0.1**: with the same learning rate as Adam, it is still far from converging at the end.
 
 Hover over the curves to see each run's value and its hyperparameters.

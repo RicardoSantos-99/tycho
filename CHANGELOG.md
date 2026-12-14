@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+* Runs: a run whose metric became NaN or infinite listed as `completed` with no value,
+  the same as a metric never measured; `Tycho.Run` now has `:diverged` (the first epoch
+  each metric stopped being a number, and what it was), the history marks those epochs
+  with `:lost`, and the runs table shows the value in red and "NaN at epoch 3" beside the
+  status. The summary of a long run (thousands of epochs of several metrics) is larger
+  than the events a listing leaves unread, and was left unread as well, so the listing read
+  every event of the file instead (a 426 MB recording: 2.5 s, now 0.18 s); it is now read.
+  A file in a folder that is not a recording, or cannot be read, stopped the listing of
+  the whole folder (or was listed as nothing, silently); it is now left out and logged.
+  `Tycho.record/2` with an option of the wrong kind (`params: "no"`, `until: :foo`,
+  `hyperparams: 3`, `data: 3`, a folder as the path...) recorded anyway or failed inside the
+  recorder; it now raises with what to give. `Tycho.replay/2` with `speed: 0` or a negative
+  one failed with a `FunctionClauseError`, `only:` with a name not in the recording replayed
+  nothing, silently, and odd filters of `Tycho.Runs.list/2` or values of
+  `Tycho.Runs.annotate/2` (an artifact that is not `{kind, path}`, a run whose file is gone)
+  failed deep inside or did nothing; they all raise with what to give, and `only:` names
+  the runs the recording has. `status: "completed"` lists as `status: :completed`.
 * The Python package is on PyPI: `pip install tycho-ml` (it is imported as `tycho`).
 * `Tycho.Fork`: a branch whose learning rate changes from a constant to a schedule, or the
   other way, started Adam's moments over and its schedule from step 0; it now keeps the

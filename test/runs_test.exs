@@ -349,6 +349,154 @@ defmodule Tycho.RunsTest do
     assert_broadcast_event(widget, "runs", %{runs: [_, _]})
   end
 
+  test "a long run's summary, larger than the events left out of a listing, is read", %{
+    tmp_dir: dir
+  } do
+    # Thousands of epochs of several metrics make a summary of more than 64 KB, the size
+    # above which a listing skips a frame (the weights) unread.
+    path = Path.join(dir, "long.tycho")
+    rec = Tycho.record(path, run: "long", params: false, git: false)
+    ref = Process.monitor(rec)
+    :rand.seed(:exsss, {1, 2, 3})
+    names = for i <- 1..8, do: "metric_#{i}"
+    Tycho.emit(%{}, %{run: "long", type: :start, epochs: 2000})
+
+    for e <- 0..1999 do
+      metrics = Map.new(names, &{&1, :rand.uniform()}) |> Map.put("loss", 1 / (e + 1))
+      Tycho.emit(metrics, %{run: "long", type: :epoch, epoch: e})
+    end
+
+    Tycho.emit(%{}, %{run: "long", type: :done, status: :completed, epoch: 1999})
+    # It stops by itself at :done, after writing the summary.
+    assert_receive {:DOWN, ^ref, :process, _, _}, 5000
+
+    sizes = frame_sizes(File.read!(path))
+    assert Enum.max(sizes) > 65_536 and Enum.count(sizes, &(&1 > 65_536)) == 1
+
+    assert [{:summary, _, %{"long" => _}}] =
+             for({:summary, _, _} = s <- Recorder.scan(path), do: s)
+
+    assert [%Run{epochs: 2000, status: :completed, events: 2002} = run] = Runs.list(path)
+    assert run.metrics["loss"] == 1 / 2000 and run.best["loss"] == {1 / 2000, 1999}
+    assert length(run.history) == 2000
+  end
+
+  defp frame_sizes(<<size::32, _::binary-size(size), rest::binary>>),
+    do: [size | frame_sizes(rest)]
+
+  defp frame_sizes(<<>>), do: []
+
+  test "a metric that became NaN or infinite says so, where a missing one would not", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "lost.tycho")
+    Tycho.record(path, run: "lost", params: false, git: false)
+
+    for {values, e} <- Enum.with_index([{1.0, 0.5}, {:nan, 0.4}, {:nan, :infinity}]) do
+      {loss, acc} = values
+      Tycho.emit(%{"loss" => loss, "accuracy" => acc}, %{run: "lost", type: :epoch, epoch: e})
+    end
+
+    Tycho.emit(%{}, %{run: "lost", type: :done, status: :completed, epoch: 2})
+    Process.sleep(100)
+
+    [run] = Runs.list(path)
+    # The numbers only: the last epoch has none, the run's last numbers are not it.
+    assert run.metrics == %{} and run.best == %{"loss" => {1.0, 0}, "accuracy" => {0.5, 0}}
+    assert run.diverged == %{"loss" => {1, :nan}, "accuracy" => {2, :infinity}}
+
+    assert [%{epoch: 0}, %{epoch: 1, lost: %{"loss" => :nan}}, %{epoch: 2, lost: lost}] =
+             run.history
+
+    assert lost == %{"loss" => :nan, "accuracy" => :infinity}
+    refute Map.has_key?(hd(run.history), :lost)
+
+    json = Run.to_json(run)
+
+    assert json.diverged == %{
+             "loss" => %{epoch: 1, value: "NaN"},
+             "accuracy" => %{epoch: 2, value: "∞"}
+           }
+
+    assert json.lost == %{"loss" => "NaN", "accuracy" => "∞"}
+
+    # A run that never measured the metric has none of it.
+    Tycho.record(Path.join(dir, "plain.tycho"), run: "plain", params: false, git: false)
+    Tycho.emit(%{"loss" => 1.0}, %{run: "plain", type: :epoch, epoch: 0})
+    Tycho.emit(%{}, %{run: "plain", type: :done, status: :completed, epoch: 0})
+    Process.sleep(100)
+    assert [%Run{diverged: diverged} = plain] = Runs.list(dir, name: "plain")
+
+    assert (diverged == %{} and not Map.has_key?(Run.to_json(plain), :lost)) or
+             Run.to_json(plain).lost == %{}
+  end
+
+  test "odd requests are refused with what was expected", %{tmp_dir: dir} do
+    path = Path.join(dir, "good.tycho")
+    Tycho.record(path, run: "g", params: false, git: false)
+    emit_run("g", [0.5], [])
+    Process.sleep(100)
+    [run] = Runs.list(path)
+
+    for filter <- [status: nil, tag: 3, name: nil, hyperparams: :x, where: 3] do
+      assert_raise ArgumentError, ~r/Tycho.Runs.list\/2: \w+: is /, fn ->
+        Runs.list(dir, [filter])
+      end
+    end
+
+    assert [_] = Runs.list(dir, status: "completed")
+    assert_raise ArgumentError, ~r/takes a folder/, fn -> Runs.list(nil) end
+
+    for changes <- [tags: [%{}], artifact: "x", artifact: {:checkpoint, 3}] do
+      assert_raise ArgumentError, ~r/Tycho.Runs.annotate\/2/, fn ->
+        Runs.annotate(run, [changes])
+      end
+    end
+
+    assert_raise ArgumentError, ~r/is not there/, fn -> Runs.annotate(%Run{}, note: "x") end
+    assert [%Run{note: nil, tags: []}] = Runs.list(path)
+
+    for opts <- [[speed: 0], [speed: "fast"], [speed: 2, max_gap: -1], [as: nil], [only: 3]] do
+      assert_raise ArgumentError, ~r/Tycho.replay\/2: \w+: is /, fn ->
+        Tycho.replay(path, opts)
+      end
+    end
+
+    assert_raise ArgumentError, ~r/no run named "h" .* the runs there: "g"/, fn ->
+      Tycho.replay(path, only: "h")
+    end
+
+    assert_raise ArgumentError, ~r/speed: is/, fn -> Runs.replay(run, speed: -1) end
+    assert_raise ArgumentError, ~r/takes runs/, fn -> Runs.replay([run, :x]) end
+
+    for {opts, message} <- [
+          {[params: "no"], ~r/params: is true or false/},
+          {[until: :end], ~r/until: is :done or :stop/},
+          {[tags: [nil]], ~r/tags: are strings or atoms/},
+          {[hyperparams: 3], ~r/hyperparams: is a map/},
+          {[note: 3], ~r/note: is a string/},
+          {[model: 3], ~r/model: is an Axon model/},
+          {[data: 3], ~r/data: is the training data/}
+        ] do
+      other = Path.join(dir, "other.tycho")
+      assert_raise ArgumentError, message, fn -> Tycho.record(other, opts) end
+      refute File.exists?(other)
+    end
+
+    assert_raise ArgumentError, ~r/is a folder/, fn -> Tycho.record(dir) end
+    assert_raise ArgumentError, ~r/the path of a file/, fn -> Tycho.record("") end
+
+    # A file that is not a recording is left out of a folder's listing, and the log says so.
+    File.write!(Path.join(dir, "notes.tycho"), "not a recording")
+    File.mkdir_p!(Path.join(dir, "folder.tycho"))
+    log = ExUnit.CaptureLog.capture_log(fn -> assert [%Run{name: "g"}] = Runs.list(dir) end)
+    assert log =~ "notes.tycho is not a recording of Tycho: left out"
+
+    assert_raise ArgumentError, ~r/not a recording/, fn ->
+      Recorder.read(Path.join(dir, "notes.tycho"))
+    end
+  end
+
   test "Compare follows only the runs it is given" do
     Tycho.Kino.Compare.new(runs: ["mine"], metrics: ["loss"], id: :compare_only)
     # Nothing to assert on the chart from here; it must simply ignore other runs.
