@@ -6,8 +6,8 @@ defmodule Tycho.TimeLeft do
   # The mean of the last five epochs, without the first one once there is a second: the
   # first carries the compilation (6 s of a 7 s training with Axon on EXLA, against 45 ms
   # for each of the next ones), and the last ones follow a training that slows down. Measured
-  # in item 17 against five other ways (the mean of all, of all but the first, the median of
-  # the last five...): none did better on even, random, periodic, growing and slowing epochs.
+  # against five other ways (the mean of all, of all but the first, the median of the last
+  # five...): none did better on even, random, periodic, growing and slowing epochs.
 
   @window 5
 
