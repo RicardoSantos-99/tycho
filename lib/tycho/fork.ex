@@ -49,9 +49,19 @@ defmodule Tycho.Fork do
   the variant, and its `:start` event says where it comes from (`forked_from`, kept by
   a recording as `Tycho.Run`'s `:forked_from`).
 
-  A branch keeps the optimizer's state of the base (Adam's moments) when its optimizer
-  has the same state: a different learning rate keeps it, another optimizer starts its
-  own. It trains until the epoch the base was to reach, or for `epochs:` more.
+  A branch keeps the optimizer's state of the base part by part. A part of the same shape
+  goes on (Adam's moments), but for the learning rate, which is the branch's own; a part of
+  another shape starts as the branch's optimizer starts it, a schedule at the step the
+  training is at. A branch with another learning rate, or with a schedule where the base
+  had a constant rate (or the other way), trains as the base would have with that rate from
+  that step: measured to the last bit. Another optimizer, with other parts, starts its own
+  state; but in Polaris, Adam, AdamW, AdaBelief and RAdam keep states of the same shape,
+  and a branch from one to another goes on with the moments of the base.
+
+  A branch trains until the epoch the base was to reach, or for `epochs:` more.
+
+  A branch with no change (`[]`, named `"base › no change"`) goes on exactly as the base
+  does, when the data comes in the same order.
 
   Of a `Tycho.Loop`, a branch goes on from a copy of its whole state with the same function,
   which reads the change from its `run.hyperparams`.
@@ -86,7 +96,10 @@ defmodule Tycho.Fork do
     * `:epochs`: how many epochs a branch trains (default: up to the base's last);
     * `:keep`: `[best: n, by: metric, after: k]`: `k` epochs after a fork, keep the
       `n` best of its group (the branches and the one they forked from) by `metric`
-      (default the validation loss, or the loss), and stop the others.
+      (default the validation loss, or the loss), and stop the others. Those that have
+      ended by then are not ranked; one whose metric is not a number (NaN) is behind the
+      others; a metric that none of them has stops none, and the log says so. A stop
+      is taken at the next step of the training stopped.
   """
 
   use GenServer
@@ -182,18 +195,34 @@ defmodule Tycho.Fork do
 
   @doc """
   Branches with `variants` (a list of keyword lists or maps): at the end of the current
-  epoch of the base, or of the branch `from:`, or at the end of epoch `at:`. Returns
-  the names of the branches it will start.
+  epoch of the base, or of the branch `from:`, or at the end of epoch `at:` (an epoch
+  already past is the current one). Returns the names of the branches it will start: the
+  same change asked again is numbered, `"base › learning_rate=0.001 (2)"`.
+
+  The training it branches from has to be running, or about to start. A fork asked for an
+  epoch it does not reach does not happen, and the log says so when it ends.
   """
   def fork(fork, variants, opts \\ []) do
     Tycho.Args.options!(opts, [:at, :from, :epochs], "Tycho.Fork.fork/3")
+
+    unless is_list(variants) and (variants == [] or not Keyword.keyword?(variants)),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Fork.fork/3 takes a list of variants, as [[learning_rate: 1.0e-3]], got: " <>
+            inspect(variants, limit: 5)
+        )
+
     variants = Enum.map(variants, &variant!/1)
     at = at!(Keyword.get(opts, :at))
     epochs = epochs!(Keyword.get(opts, :epochs))
 
     case GenServer.call(fork, {:fork, variants, at, Keyword.get(opts, :from), epochs}) do
-      {:refused, message} -> raise ArgumentError, "Tycho.Fork.fork/3: " <> message
-      names_or_error -> names_or_error
+      {kind, message} when kind in [:refused, :error] ->
+        raise ArgumentError, "Tycho.Fork.fork/3: " <> message
+
+      names ->
+        names
     end
   end
 
@@ -252,15 +281,30 @@ defmodule Tycho.Fork do
   def what_if(fork, change, opts), do: GenServer.call(fork, {:what_if, change, opts})
 
   @doc "Stops a branch (or the base)."
-  def stop(fork, name), do: GenServer.call(fork, {:stop, [to_string(name)]})
+  def stop(fork, name) do
+    name = to_string(name)
+    known!(branches(fork), name, "Tycho.Fork.stop/2")
+    GenServer.call(fork, {:stop, [name]})
+  end
 
   @doc "Keeps one branch and stops all the others that are running."
   def keep(fork, name) do
-    others =
-      for b <- branches(fork), b.status == :running, b.name != to_string(name), do: b.name
-
+    name = to_string(name)
+    branches = branches(fork)
+    known!(branches, name, "Tycho.Fork.keep/2")
+    others = for b <- branches, b.status == :running, b.name != name, do: b.name
     GenServer.call(fork, {:stop, others})
   end
+
+  # A name not among the branches would stop nothing, or, kept, all of them.
+  defp known!(branches, name, who) do
+    unless Enum.any?(branches, &(&1.name == name)),
+      do: raise(ArgumentError, who <> ": " <> no_branch(name, Enum.map(branches, & &1.name)))
+  end
+
+  defp no_branch(name, names),
+    do:
+      "no branch named #{inspect(name)}; the branches are #{Enum.map_join(names, ", ", &inspect/1)}"
 
   @doc """
   Waits (up to `timeout` ms, default `:infinity`) until no branch is running or about to
@@ -286,7 +330,10 @@ defmodule Tycho.Fork do
   def name(parent, variant) do
     case Map.get(variant, :name) do
       nil ->
-        parent <> @separator <> change_label(variant)
+        case change_label(variant) do
+          "" -> parent <> @separator <> "no change"
+          label -> parent <> @separator <> label
+        end
 
       name ->
         to_string(name)
@@ -310,6 +357,13 @@ defmodule Tycho.Fork do
     do: raise(ArgumentError, "a variant is a keyword list or a map, got: #{inspect(v)}")
 
   defp prepare_keep(nil), do: nil
+
+  defp prepare_keep(other) when not is_list(other),
+    do:
+      raise(
+        ArgumentError,
+        "keep: is [best: n, by: metric, after: k], got: #{inspect(other, limit: 5)}"
+      )
 
   defp prepare_keep(opts) when is_list(opts) do
     Tycho.Args.options!(opts, [:best, :by, :after], "keep:")
@@ -387,27 +441,22 @@ defmodule Tycho.Fork do
   def handle_call({:fork, variants, at, from, epochs}, _from, state) do
     from = if from, do: to_string(from), else: state.base
 
-    case asked(state, from, variants) do
-      {:error, _} = error ->
-        {:reply, error, state}
+    with %{} <- asked(state, from, variants),
+         {:ok, names} <- new_names(state, from, variants) do
+      metas = Enum.map(variants, fn _ -> %{role: :branch} end)
 
-      {:refused, _} = refused ->
-        {:reply, refused, state}
+      ask = %{
+        from: from,
+        variants: variants,
+        names: names,
+        metas: metas,
+        at: at,
+        epochs: epochs
+      }
 
-      _parent ->
-        names = Enum.map(variants, &name(from, &1))
-        metas = Enum.map(variants, fn _ -> %{role: :branch} end)
-
-        ask = %{
-          from: from,
-          variants: variants,
-          names: names,
-          metas: metas,
-          at: at,
-          epochs: epochs
-        }
-
-        {:reply, names, ask(state, ask)}
+      {:reply, names, ask(state, ask)}
+    else
+      refused -> {:reply, refused, state}
     end
   end
 
@@ -591,7 +640,21 @@ defmodule Tycho.Fork do
     status = Map.get(meta, :status) || :completed
 
     # A fork asked of a run that ended before reaching its epoch will not happen.
-    asked = for {ref, ask} <- state.asked, ask.from != b.name, into: %{}, do: {ref, ask}
+    {dropped, asked} = Enum.split_with(state.asked, fn {_, ask} -> ask.from == b.name end)
+    asked = Map.new(asked)
+
+    for {_, ask} <- dropped do
+      require Logger
+
+      Logger.warning(
+        "Tycho.Fork: #{inspect(b.name)} ended (#{status}) at epoch #{inspect(b.epoch)}, " <>
+          "before the end of #{if ask.at, do: "epoch #{ask.at}", else: "its epoch"}: " <>
+          if(ask[:experiment],
+            do: "experiment #{ask.experiment} of Tycho.WhatIf did not start",
+            else: "#{Enum.map_join(ask.names, ", ", &inspect/1)} did not start"
+          )
+      )
+    end
 
     %{state | asked: asked}
     |> update_branch(
@@ -602,11 +665,52 @@ defmodule Tycho.Fork do
     |> reply_waiting()
   end
 
+  # The names of new branches. One given (name:) that is taken is refused; one made of the
+  # change gets a number when the same change was asked before, as two runs of the same
+  # name would be counted as one.
+  defp new_names(state, from, variants) do
+    taken = Map.keys(state.branches) ++ Enum.flat_map(state.asked, fn {_, a} -> a.names end)
+
+    variants
+    |> Enum.reduce_while({[], taken}, fn variant, {names, taken} ->
+      name = name(from, variant)
+
+      cond do
+        name not in taken ->
+          {:cont, {[name | names], [name | taken]}}
+
+        Map.has_key?(variant, :name) ->
+          {:halt, {:refused, "a branch named #{inspect(name)} is there already"}}
+
+        true ->
+          name =
+            Stream.iterate(2, &(&1 + 1))
+            |> Stream.map(&"#{name} (#{&1})")
+            |> Enum.find(&(&1 not in taken))
+
+          {:cont, {[name | names], [name | taken]}}
+      end
+    end)
+    |> case do
+      {:refused, _} = refused -> refused
+      {names, _taken} -> {:ok, Enum.reverse(names)}
+    end
+  end
+
   # The branch to start from, or why it cannot be asked this.
   defp asked(state, from, changes) do
     case state.branches[from] do
-      nil -> {:error, "no branch named #{inspect(from)}"}
-      parent -> Enum.find_value(changes, parent, &refused(state.loop, &1))
+      nil ->
+        {:error, no_branch(from, state.order)}
+
+      %{status: status} = parent when status in [:waiting, :starting, :running] ->
+        Enum.find_value(changes, parent, &refused(state.loop, &1))
+
+      parent ->
+        {:error,
+         "#{inspect(from)} has ended (#{parent.status}, at epoch #{inspect(parent.epoch)}): " <>
+           "a training is forked while it runs; one of its checkpoints can be trained on " <>
+           "with Tycho.Checkpoint.resume/2"}
     end
   end
 
@@ -815,34 +919,50 @@ defmodule Tycho.Fork do
     end
 
     @doc false
-    # The captured step state for the branch's loop. When the optimizer's state fits
-    # (the same optimizer) it is kept, but for the learning rates it holds (Polaris keeps
-    # a constant one in its state, as %{scale: -lr}): those of the branch's loop where
-    # it changes them from the parent's. Another optimizer starts its own state.
+    # The captured step state for the branch's loop. Its optimizer's state goes on part by
+    # part: a part of the same shape in the branch's optimizer is kept (Adam's moments), but
+    # for the learning rate it holds (Polaris keeps a constant one in its state, as
+    # %{scale: -lr}), which is the branch's where its loop changes it from the parent's. A
+    # part of another shape starts as the branch's optimizer starts it, a schedule at the
+    # step the training is at. Another optimizer, with other parts, starts its own state.
     def adapt(%Axon.Loop{init: init}, %Axon.Loop{init: parent_init}, data, captured) do
       batch = data |> Enum.take(1) |> List.first()
       fresh = Nx.Defn.jit_apply(init, [batch, captured.model_state])
+      mine = Tuple.to_list(fresh.optimizer_state)
+      kept = Tuple.to_list(captured.optimizer_state)
 
-      if template(fresh.optimizer_state) == template(captured.optimizer_state) do
+      if length(mine) == length(kept) and
+           Enum.any?(Enum.zip(mine, kept), fn {m, k} -> template(m) == template(k) end) do
         built = Nx.Defn.jit_apply(parent_init, [batch, captured.model_state])
 
         optimizer_state =
-          [fresh.optimizer_state, built.optimizer_state, captured.optimizer_state]
-          |> Enum.map(&Tuple.to_list/1)
-          |> Enum.zip_with(fn
-            [%{scale: new} = mine, %{scale: was}, kept] when map_size(mine) == 1 ->
-              if Nx.to_number(Nx.all_close(new, was)) == 1, do: kept, else: mine
-
-            [_, _, kept] ->
-              kept
+          [mine, Tuple.to_list(built.optimizer_state), kept]
+          |> Enum.zip_with(fn [mine, was, kept] ->
+            cond do
+              template(mine) != template(kept) -> at_step(mine, captured.i)
+              rate?(mine) and Nx.to_number(Nx.all_close(mine.scale, was.scale)) == 0 -> mine
+              true -> kept
+            end
           end)
           |> List.to_tuple()
 
         %{captured | optimizer_state: optimizer_state}
       else
-        %{fresh | i: captured.i, loss: captured.loss, model_state: captured.model_state}
+        optimizer_state =
+          mine |> Enum.map(&at_step(&1, captured.i)) |> List.to_tuple()
+
+        %{captured | optimizer_state: optimizer_state}
       end
     end
+
+    defp rate?(%{scale: _} = part), do: map_size(part) == 1
+    defp rate?(_part), do: false
+
+    # A schedule's count, which Polaris keeps alone in its part, at the training's step.
+    defp at_step(%{count: %Nx.Tensor{} = count} = part, step) when map_size(part) == 1,
+      do: %{part | count: Nx.as_type(step, Nx.type(count))}
+
+    defp at_step(part, _step), do: part
 
     defp template(%Nx.Tensor{} = t), do: {Nx.type(t), Nx.shape(t)}
 
@@ -888,23 +1008,51 @@ defmodule Tycho.Fork do
 
   defp prune(running, target, keep, modes) do
     metric = keep.by || auto_metric(running)
-    Tycho.Metric.warn_assumed(metric, modes, "Tycho.Fork: keep: keeps the branches with")
 
-    ranked =
-      running
-      |> Enum.map(fn b ->
-        {_, m} = Enum.find(b.history, fn {e, _} -> e >= target end)
-        {b.name, m[metric]}
-      end)
-      |> Enum.sort(fn {_, a}, {_, b} ->
-        cond do
-          not is_number(a) -> false
-          not is_number(b) -> true
-          true -> Tycho.Metric.better?(metric, a, b, modes) or a == b
-        end
+    measured =
+      Enum.map(running, fn b ->
+        {e, m} = Enum.find(b.history, fn {e, _} -> e >= target end)
+        {b, e, m}
       end)
 
-    for {name, _} <- Enum.drop(ranked, keep.best), do: Tycho.Control.request(name, :stop)
+    if Enum.any?(measured, fn {_, _, m} -> is_number(m[metric]) end) do
+      Tycho.Metric.warn_assumed(metric, modes, "Tycho.Fork: keep: keeps the branches with")
+
+      # One whose metric is not a number (NaN, infinite) is behind all the others.
+      ranked =
+        measured
+        |> Enum.map(fn {b, _, m} -> {b.name, m[metric]} end)
+        |> Enum.sort(fn {_, a}, {_, b} ->
+          cond do
+            not is_number(a) -> false
+            not is_number(b) -> true
+            true -> Tycho.Metric.better?(metric, a, b, modes) or a == b
+          end
+        end)
+
+      for {name, _} <- Enum.drop(ranked, keep.best), do: Tycho.Control.request(name, :stop)
+    else
+      not_ranked(measured, metric)
+    end
+  end
+
+  # A metric that none of them has as a number ranks nothing: none is stopped, and the log
+  # says why.
+  defp not_ranked([{_, epoch, m} | _] = measured, metric) do
+    names = Enum.map_join(measured, ", ", fn {b, _, _} -> inspect(b.name) end)
+
+    why =
+      if Enum.any?(measured, fn {b, _, _} -> metric in b.diverged end),
+        do: "is not a number (NaN or infinite) in any of them",
+        else:
+          "is not in their epochs, which have " <>
+            Enum.map_join(Enum.sort(Map.keys(m)), ", ", &inspect/1)
+
+    require Logger
+
+    Logger.warning(
+      "Tycho.Fork: keep: stops none of #{names} at epoch #{epoch}: #{inspect(metric)} #{why}"
+    )
   end
 
   defp auto_metric(branches) do

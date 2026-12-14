@@ -3,6 +3,20 @@
 ## Unreleased
 
 * The Python package is on PyPI: `pip install tycho-ml` (it is imported as `tycho`).
+* `Tycho.Fork`: a branch whose learning rate changes from a constant to a schedule, or the
+  other way, started Adam's moments over and its schedule from step 0; it now keeps the
+  moments and the schedule goes on from the step the training is at, as a training whose
+  rate changed at that step (the same to the last bit). `Tycho.Fork.keep/2` with a name it
+  does not have stopped every branch and the base; it now raises, as `stop/2` does.
+  `keep: [by: name]` with a metric the epochs do not have kept one at random and only said
+  which way it took the metric; it now stops none and says so. A fork asked of a training
+  that had ended made `await/2` wait forever, and one asked `at:` an epoch the training did
+  not reach never started, silently; the first now raises and the second is logged. The
+  same change asked twice made two runs of the same name, whose epochs mixed in one
+  history (and a `name:` of the base mixed into the base's); it is now numbered, `(2)`, and
+  a `name:` taken is refused. `fork/3` with an unknown `from:` returned `{:error, message}`
+  and now raises, a bare keyword list of variants and `keep:` that is not a keyword list
+  raise with what to give, and a branch with no change is named `"base › no change"`.
 * `checkpoint: [best: name]` with a metric the epochs do not have (a typo) kept no checkpoint
   and said nothing; it now says so once in the log, with the metrics they have.
   `checkpoint: [best: 3]` failed with a `CaseClauseError` and `[best: false]` alone kept

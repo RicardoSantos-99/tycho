@@ -115,10 +115,20 @@ goes on. Each is a process of its own: they train at the same time, sharing the 
   choices that can change. A branch of a branch adds its change to its parent's.
 * **What it keeps**: the weights, the step count, and the optimizer's state when the
   optimizer is the same (Adam's moments go on), except the learning rate, which is the
-  branch's own. Another optimizer starts its own state from the base's weights.
+  branch's own. A schedule in a branch goes on from the step the training is at. A branch
+  trains as the base would have with its change from that step: measured to the last bit,
+  for another learning rate, a schedule in place of a constant rate and the other way, and
+  for a branch with no change (`[]`), which goes on exactly as the base. Another optimizer
+  starts its own state from the base's weights.
 * **The rule**: `keep: [best: n, by: metric, after: k]`, `k` epochs after a fork, keeps
   the `n` best of the group (the branches and the run they forked from) and stops the
-  others. The base is one of them: a fork can beat the training it came from.
+  others. The base is one of them: a fork can beat the training it came from. One that
+  became NaN is behind all the others; one that has ended by then is not ranked; a metric
+  none of them has (a typo) stops none, and the log says so.
+* **Names**: `"<parent> › <change>"`; the same change asked again is numbered (`(2)`), and
+  a `name:` that is taken is refused. A training that has ended is not forked (train on
+  from one of its checkpoints), and a fork `at:` an epoch it does not reach does not
+  happen: the log says so when it ends.
 * **By hand**: the widget's **Stop** and **Keep only this**, and **Fork** buttons for the
   variants given to `Tycho.Kino.Fork.new/2`, from any running branch. From code:
   `Tycho.Fork.stop/2`, `keep/2`, `fork/3` with `from:`.

@@ -453,9 +453,142 @@ defmodule Tycho.ForkTest do
     status = Map.new(Fork.branches(fork), &{&1.name, &1.status})
     assert status == %{"k" => :halted, "a" => :completed, "b" => :halted, c => :halted}
 
-    assert {:error, _} = Fork.fork(fork, [[x: 1]], from: "nobody")
+    assert_raise ArgumentError, ~r/no branch named "nobody"/, fn ->
+      Fork.fork(fork, [[x: 1]], from: "nobody")
+    end
+
     assert_raise ArgumentError, fn -> Fork.fork(fork, [:bad]) end
     assert_raise ArgumentError, ~r/needs build:/, fn -> Fork.start(run: "k", data: data) end
+    Fork.close(fork)
+  end
+
+  test "a branch goes on as a training whose learning rate changed at that step" do
+    {x, _} = Nx.Random.normal(Nx.Random.key(3), shape: {96, 4})
+    y = Nx.sum(x, axes: [1], keep_axes: true)
+
+    data =
+      Enum.zip(Nx.to_batched(x, 32) |> Enum.to_list(), Nx.to_batched(y, 32) |> Enum.to_list())
+
+    model = Axon.input("x", shape: {nil, 4}) |> Axon.dense(8, activation: :relu) |> Axon.dense(1)
+    decay = fn c -> Nx.multiply(1.0e-2, Nx.pow(0.5, Nx.divide(c, 4))) end
+
+    trainer = fn lr ->
+      Axon.Loop.trainer(model, :mean_squared_error, Polaris.Optimizers.adam(learning_rate: lr),
+        log: 0,
+        seed: 1
+      )
+    end
+
+    numbers = fn state ->
+      for {layer, ps} <- Enum.sort(state.data),
+          {name, t} <- Enum.sort(ps),
+          do: {layer, name, Nx.to_flat_list(t)}
+    end
+
+    # The base forks at the end of epoch 1: after 6 steps, at the rate of the branch.
+    switched = fn before, later -> fn c -> Nx.select(Nx.less(c, 6), before.(c), later.(c)) end end
+    constant = fn lr -> fn _ -> lr end end
+
+    for {base_rate, branch_rate, before, later} <- [
+          {5.0e-3, 2.0e-2, constant.(5.0e-3), constant.(2.0e-2)},
+          {decay, 2.0e-3, decay, constant.(2.0e-3)},
+          {5.0e-3, decay, constant.(5.0e-3), decay}
+        ] do
+      build = fn v -> trainer.(Map.get(v, :learning_rate, base_rate)) end
+      fork = Fork.start(run: "rate", build: build, data: data)
+      Fork.fork(fork, [[name: "branch", learning_rate: branch_rate], [name: "same"]], at: 1)
+
+      base =
+        build.(%{})
+        |> Tycho.Axon.attach(run: "rate")
+        |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 4)
+        |> Tycho.Axon.model_state()
+
+      states = Fork.await(fork, 30_000)
+      Fork.close(fork)
+
+      reference =
+        trainer.(switched.(before, later))
+        |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 4)
+        |> Tycho.Axon.model_state()
+
+      # Adam's moments go on, and a schedule goes on from the step the training is at.
+      assert numbers.(states["branch"]) == numbers.(reference)
+      assert numbers.(states["same"]) == numbers.(base)
+    end
+  end
+
+  test "odd requests are refused or said, and none is done halfway" do
+    import ExUnit.CaptureLog
+    %{data: data, build: build} = Tycho.CheckpointTest.setup_data()
+    build = slow(build, 20)
+
+    run = fn fork, epochs ->
+      build.(%{})
+      |> Tycho.Axon.attach(run: "odd")
+      |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: epochs)
+
+      Fork.await(fork, 30_000)
+    end
+
+    fork = Fork.start(run: "odd", build: build, data: data)
+
+    # The same change again is another branch, numbered; a name taken is refused.
+    assert ["odd › learning_rate=0.05", "odd › learning_rate=0.05 (2)", "odd › no change"] =
+             Fork.fork(fork, [[learning_rate: 0.05], [learning_rate: 0.05], []], at: 1)
+
+    assert ["odd › learning_rate=0.05 (3)"] = Fork.fork(fork, [[learning_rate: 0.05]], at: 2)
+
+    assert_raise ArgumentError, ~r/a branch named "odd" is there already/, fn ->
+      Fork.fork(fork, [[name: "odd", learning_rate: 0.05]])
+    end
+
+    assert_raise ArgumentError, ~r/a list of variants, as \[\[learning_rate/, fn ->
+      Fork.fork(fork, learning_rate: 0.05)
+    end
+
+    # Asked for an epoch it does not reach: it does not start, and the log says so.
+    log = capture_log(fn -> Fork.fork(fork, [[name: "late"]], at: 50) && run.(fork, 4) end)
+
+    assert log =~
+             ~s["odd" ended (completed) at epoch 3, before the end of epoch 50: "late" did not start]
+
+    branches = Fork.branches(fork)
+    names = Enum.map(branches, & &1.name)
+    refute "late" in names
+    assert length(names) == 5
+    assert Enum.all?(branches, &(&1.status == :completed))
+    histories = for b <- branches, b.parent, do: Enum.map(b.history, &elem(&1, 0))
+    assert Enum.sort(histories) == [[2, 3], [2, 3], [2, 3], [3]]
+
+    # An ended training is not forked, and a name it does not have is not stopped or kept.
+    assert_raise ArgumentError, ~r/"odd" has ended \(completed, at epoch 3\)/, fn ->
+      Fork.fork(fork, [[learning_rate: 0.05]])
+    end
+
+    assert_raise ArgumentError, ~r/keep\/2: no branch named "od"; the branches are "odd"/, fn ->
+      Fork.keep(fork, "od")
+    end
+
+    assert_raise ArgumentError, ~r/stop\/2: no branch named "od"/, fn -> Fork.stop(fork, "od") end
+    Fork.close(fork)
+
+    assert_raise ArgumentError, ~r/keep: is \[best: n/, fn ->
+      Fork.start(run: "odd", build: build, data: data, keep: %{best: 1})
+    end
+
+    # keep: by a metric the epochs do not have stops none, and says so.
+    fork =
+      Fork.start(run: "odd", build: build, data: data, keep: [by: "validation_los", after: 1])
+
+    Fork.fork(fork, [[learning_rate: 0.05]], at: 0)
+    log = capture_log(fn -> run.(fork, 4) end)
+
+    assert log =~
+             ~s(keep: stops none of "odd", "odd › learning_rate=0.05" at epoch 1: "validation_los" is not in their epochs, which have "loss")
+
+    refute log =~ "keeps the branches with"
+    assert Enum.all?(Fork.branches(fork), &(&1.status == :completed))
     Fork.close(fork)
   end
 end
