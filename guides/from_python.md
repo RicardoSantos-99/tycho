@@ -40,7 +40,9 @@ run.done()
 ```
 
 * `run.step(loss=...)` after each batch: every `every` steps (default 10) a step event
-  with the mean loss of those steps; other keyword arguments are metrics too.
+  with the mean loss of those steps; other keyword arguments are metrics too, averaged
+  the same way. Each is one number: a loss of each example (`reduction="none"`) is
+  refused, rather than drawn as nothing.
 * `run.epoch(...)` after each epoch, with its metrics. `val_loss`, `eval_loss`,
   `val/acc` are named as Tycho names them (`validation_loss`,
   `validation_accuracy`); without `loss`, the mean of the epoch's steps.
@@ -148,9 +150,17 @@ Install the package there, from PyPI (it is imported as `tycho`):
 pip install tycho-ml
 ```
 
-In a distributed training (`torchrun`), give the same `path` in every process: the first one
-writes, and the loss recorded is its own. If the file cannot be written any more (a full disk),
-the recording ends with a warning and the training goes on.
+In a distributed training (`torchrun`, Lightning or the Hugging Face Trainer on several
+devices), give every process its `Run`, with the same `path`: the first one writes, and the
+loss recorded is its own. The first one also reads Pause, Stop and the learning rate, and
+shares them through the store of `torch.distributed`; every process applies each at the
+same step, the next one (at the end of an epoch, there). A Stop that ended one process
+while the others waited for it in their next all-reduce would leave the training hanging,
+and a learning rate changed some steps apart would leave their weights apart. Reading the
+store costs the other processes about 50 microseconds a step (four processes on one
+machine). With gradient accumulation, call `run.step` once per optimizer step (the
+Lightning callback knows its accumulation). If the file cannot be written any more (a full
+disk), the recording ends with a warning and the training goes on.
 
 The notebook follows the recording as it grows, as any recording
 (`guides/training_elsewhere.md`):

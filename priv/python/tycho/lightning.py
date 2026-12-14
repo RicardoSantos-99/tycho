@@ -37,7 +37,7 @@ except ImportError:  # the older package name
     from pytorch_lightning.callbacks import Callback
 
 from . import flight as _flight
-from .run import Run, _set_variant
+from .run import Run, _numbers, _set_variant
 from .state import seed_all
 
 __all__ = ["TychoCallback"]
@@ -60,9 +60,12 @@ class TychoCallback(Callback):
         steps = trainer.num_training_batches  # inf for an iterable without a length
         epochs = trainer.max_epochs  # -1 without a limit
         self._branch_from(trainer, pl_module, optimizers, schedulers)
+        # Its processes may be this many batches apart (they meet at each optimizer step).
+        self.run._lag = max(1, int(trainer.accumulate_grad_batches))
         self.run.start(
-            epochs=epochs - trainer.current_epoch if epochs and epochs > 0 else None,
-            steps_per_epoch=steps if math.isfinite(steps) else None,
+            epochs=(epochs - trainer.current_epoch
+                    if epochs and epochs > trainer.current_epoch else None),
+            steps_per_epoch=steps if math.isfinite(steps) and steps >= 1 else None,
             optimizer=optimizers[0] if optimizers else None,
             scheduler=schedulers,
             hyperparams=hparams,
@@ -219,4 +222,4 @@ def _epoch_metrics(trainer):
         if k.endswith("_epoch"):
             k = k[: -len("_epoch")]
         metrics[k] = v
-    return metrics
+    return _numbers(metrics)

@@ -147,6 +147,199 @@ class Files(unittest.TestCase):
         self.assertTrue(run_module._is_first_process())
 
 
+class Store:
+    """torch.distributed's store, as far as the processes of a training share requests."""
+
+    def __init__(self):
+        self.d, self.lock = {}, threading.Lock()
+
+    def set(self, key, value):
+        with self.lock:
+            self.d[key] = value
+
+    def get(self, key):
+        with self.lock:
+            return self.d[key]
+
+    def add(self, key, n):
+        with self.lock:
+            self.d[key] = self.d.get(key, 0) + n
+            return self.d[key]
+
+    def check(self, keys):
+        with self.lock:
+            return all(k in self.d for k in keys)
+
+
+class DistributedTest(unittest.TestCase):
+    """The processes of a distributed training, as threads that meet at every step (as
+    DDP's all-reduce makes them): requests apply at the same step in each."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "d.tycho")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_every_process_applies_a_request_at_the_same_step(self):
+        processes = 3
+        store, meet = Store(), threading.Barrier(processes)
+        logs = [[] for _ in range(processes)]
+        errors = []
+
+        def train(rank):
+            opt = Optimizer(0.1)
+            # Only the first writes; the others' files are never read.
+            path = self.path if rank == 0 else self.path + ".%d" % rank
+            run = Run("d", path=path, every=2, git=False)
+            run.start(epochs=4, steps_per_epoch=30, optimizer=opt)
+            run._sync = run_module._Sync(store, rank, "d", "tycho/d/1/")
+            try:
+                for _ in range(4):
+                    for _ in range(30):
+                        meet.wait(timeout=5)  # the all-reduce of the step
+                        time.sleep(0.005 * (1 + rank))  # not in step otherwise
+                        logs[rank].append(("step", run.steps + 1, opt.param_groups[0]["lr"]))
+                        if not run.step(loss=1.0):
+                            logs[rank].append(("stop", run.steps))
+                            return
+                    meet.wait(timeout=5)
+                    began = time.monotonic()
+                    go = run.epoch(loss=1.0)
+                    logs[rank].append(("epoch", run.steps, time.monotonic() - began > 0.2))
+                    if not go:
+                        logs[rank].append(("stop", run.steps))
+                        return
+            except threading.BrokenBarrierError:
+                errors.append("process %d waited for the others in vain" % rank)
+                meet.abort()
+            finally:
+                run.done()
+
+        threads = [threading.Thread(target=train, args=(r,)) for r in range(processes)]
+        for t in threads:
+            t.start()
+
+        def at_step(n):
+            while not any(e[0] == "step" and e[1] >= n for e in logs[0]):
+                time.sleep(0.005)
+
+        at_step(10)
+        control(self.path, "d", (A("change"), b"a", (A("learning_rate"), 0.02)))
+        at_step(25)
+        control(self.path, "d", A("pause"))
+        time.sleep(0.4)
+        control(self.path, "d", A("resume"))
+        at_step(70)
+        control(self.path, "d", A("stop"))
+        for t in threads:
+            t.join(20)
+        self.assertEqual(errors, [])
+        self.assertTrue(all(log == logs[0] for log in logs), [log[-3:] for log in logs])
+        rates = [e[2] for e in logs[0] if e[0] == "step"]
+        self.assertEqual(sorted(set(rates)), [0.02, 0.1])
+        self.assertEqual(logs[0][-1][0], "stop")
+        self.assertLess(logs[0][-1][1], 120)
+        # One event of each, from the first process only.
+        changes = [m for (_, _, m) in events(self.path)[1:] if m["type"] == "change"]
+        self.assertEqual([(c["change"], c["value"]) for c in changes], [("learning_rate", 0.02)])
+        self.assertEqual(events(self.path)[-1][2]["status"], "halted")
+
+    def test_at_the_end_of_an_epoch_the_others_wait_for_the_first(self):
+        store = Store()
+        runs = []
+        for rank in range(2):
+            run = Run("e", path=self.path if rank == 0 else self.path + ".1", git=False)
+            run.start(epochs=2, steps_per_epoch=1)
+            run._sync = run_module._Sync(store, rank, "e", "tycho/e/1/")
+            run.step(loss=1.0)
+            runs.append(run)
+        first, other = runs
+        # Asked while the first waited for Tycho's decision on the epoch: the first
+        # applies it there, the other as it ends that epoch too.
+        control(self.path, "e", A("stop"))
+        self.assertFalse(first.epoch(loss=1.0))
+        self.assertFalse(other.epoch(loss=1.0))
+        self.assertEqual((first.steps, other.steps), (1, 1))
+        for run in runs:
+            run.done()
+
+    def test_the_first_without_a_run(self):
+        # Every process but the first was given its Run: they go on, with a warning.
+        run = Run("alone", path=self.path, git=False)
+        run.start(epochs=1)
+        run._sync = run_module._Sync(Store(), 1, "alone", "tycho/alone/1/")
+        with unittest.mock.patch.object(run_module._Sync, "_alone", 0.2):
+            with self.assertWarns(RuntimeWarning):
+                self.assertTrue(run.epoch(loss=1.0))
+        self.assertIsNone(run._sync)
+        self.assertTrue(run.step(loss=1.0))
+        run.done()
+
+    @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
+    def test_torch_distributed(self):
+        # Two real processes (torch.distributed over gloo, on the CPU), the second with a
+        # Stop it cannot read but from the first.
+        script = os.path.join(self.dir.name, "train.py")
+        with open(script, "w") as f:
+            f.write(TORCHRUN % {"package": os.path.dirname(os.path.dirname(os.path.abspath(
+                __file__))), "path": self.path})
+        import subprocess
+
+        port = str(29500 + random.randrange(400))
+        p = subprocess.Popen([sys.executable, "-m", "torch.distributed.run", "--nproc_per_node",
+                              "2", "--master_port", port, script], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            while not any(m.get("type") == "step" and m.get("step", 0) >= 20
+                          for (_, _, m) in (events(self.path)[1:] if os.path.exists(self.path)
+                                            else [])):
+                self.assertIsNone(p.poll(), p.stdout.read() if p.poll() is not None else "")
+                time.sleep(0.05)
+            # Each read apart from the others would take each at its own step.
+            for i, lr in enumerate([0.05, 0.04, 0.03, 0.02]):
+                control(self.path, "dist", (A("change"), b"%d" % i, (A("learning_rate"), lr)))
+                time.sleep(0.3)
+            control(self.path, "dist", A("stop"))
+            out, _ = p.communicate(timeout=30)
+        finally:
+            if p.poll() is None:  # a process waiting for the others forever, and its group
+                os.killpg(p.pid, 9)
+        self.assertEqual(p.returncode, 0, out.decode())
+        ends = sorted(line for line in out.decode().splitlines() if line.startswith("end "))
+        self.assertEqual(len(ends), 2, out.decode())
+        # The same step, the same rate, the same weights.
+        self.assertEqual(ends[0].split()[2:], ends[1].split()[2:])
+        self.assertIn("0.02", ends[0])
+
+
+TORCHRUN = """
+import sys, time
+sys.path.insert(0, %(package)r)
+import torch, torch.distributed as dist, tycho
+dist.init_process_group("gloo")
+torch.manual_seed(0)
+model = torch.nn.parallel.DistributedDataParallel(torch.nn.Linear(4, 1))
+opt = torch.optim.SGD(model.parameters(), lr=0.1)
+time.sleep(0.12 * dist.get_rank())  # their reads of the control file half a poll apart
+run = tycho.Run("dist", path=%(path)r, every=2, git=False)
+run.start(epochs=1000, optimizer=opt)
+torch.manual_seed(dist.get_rank())
+for step in range(100000):
+    x = torch.randn(8, 4)
+    loss = model(x).pow(2).mean()
+    opt.zero_grad(); loss.backward(); opt.step()
+    time.sleep(0.002 * (1 + dist.get_rank()))
+    if not run.step(loss=loss):
+        break
+run.done()
+weights = sum(float(p.double().sum()) for p in model.parameters())
+print("end", dist.get_rank(), run.steps, opt.param_groups[0]["lr"], repr(weights), flush=True)
+dist.destroy_process_group()
+"""
+
+
 class Optimizer:
     def __init__(self, lr):
         self.param_groups = [{"lr": lr}, {"lr": lr * 10}]
@@ -664,6 +857,17 @@ class RunTest(unittest.TestCase):
             run_module._DECISION_WAIT = wait
         run.done()
 
+    @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
+    def test_where_it_trains(self):
+        import torch
+
+        # The device of the weights, not the devices this machine has.
+        opt = torch.optim.SGD(torch.nn.Linear(2, 1).parameters(), lr=0.1)
+        run = Run("cpu", path=self.path, git=False)
+        run.start(optimizer=opt)
+        run.done()
+        self.assertEqual(events(self.path)[0][2]["backend"], "torch (cpu)")
+
     def test_events_as_attach_emits_them(self):
         opt = Optimizer(0.01)
         run = Run("py", path=self.path, every=2, hyperparams={"lr": 0.01, "obj": object()},
@@ -671,7 +875,7 @@ class RunTest(unittest.TestCase):
         run.start(epochs=2, steps_per_epoch=4, optimizer=opt)
         for e in range(2):
             for s in range(4):
-                self.assertTrue(run.step(loss=1.0 / (e * 4 + s + 1), acc=0.5))
+                self.assertTrue(run.step(loss=1.0 / (e * 4 + s + 1), acc=s / 4))
             run.epoch(val_loss=0.3, val_acc=0.8)
         run.done()
 
@@ -691,7 +895,8 @@ class RunTest(unittest.TestCase):
 
         m, _, meta = evs[2][1], None, evs[2][2]
         self.assertAlmostEqual(m["loss"], (1 + 1 / 2) / 2)
-        self.assertEqual(m["accuracy"], 0.5)
+        # The mean of the steps, as the loss: not the last one's.
+        self.assertEqual(m["accuracy"], 0.125)
         self.assertEqual((meta["step"], meta["epoch"]), (2, 0))
 
         epoch, meta = evs[4][1], evs[4][2]
@@ -799,6 +1004,52 @@ class RunTest(unittest.TestCase):
                                                    "acc", "f1"]],
                          ["validation_loss", "validation_loss", "validation_accuracy", "loss",
                           "accuracy", "f1"])
+
+    def test_odd_requests_are_refused_with_what_was_expected(self):
+        refused = [
+            (lambda: Run(None, path=self.path), "a run needs a name"),
+            (lambda: Run("", path=self.path), "a run needs a name"),
+            (lambda: Run("a", path=self.path, every=0), "every: a number of steps"),
+            (lambda: Run("a", path=self.path, every="x"), "every: a number of steps"),
+            (lambda: Run("a", path=self.path, hyperparams=[1]), "hyperparams: a dict"),
+            (lambda: Run("a", path=self.path, on_checkpoint=3), "on_checkpoint: a function"),
+            (lambda: Run("a", path=self.dir.name), "got a folder"),
+            (lambda: Run("a", pid=object()), "pid= sends the events through Pythonx"),
+            (lambda: Run("a", path=self.path, git=False).start(epochs=0), "epochs: a number"),
+            (lambda: Run("a", path=self.path, git=False).start(steps_per_epoch=-5),
+             "steps_per_epoch: a number"),
+            (lambda: Run("a", path=self.path, git=False).start(optimizer=3), "optimizer: a PyTorch"),
+            # A loss of each example, not their mean: once dropped without a word.
+            (lambda: Run("a", path=self.path, git=False).step(loss=[0.5, 0.2]), "loss: one number"),
+            (lambda: Run("a", path=self.path, git=False).epoch(val_loss=[1, 2]),
+             "val_loss: one number"),
+            (lambda: Run("a", path=self.path, git=False).examples([2.7], probs=[[0.1, 0.2, 0.7]]),
+             "labels: class indices"),
+            (lambda: Run("a", path=self.path, git=False).examples([0], probs=[[[0.5, 0.5]]]),
+             "a row of numbers per example"),
+        ]
+        for f, message in refused:
+            with self.assertRaises((ValueError, TypeError, RuntimeError)) as caught:
+                f()
+            self.assertIn(message, str(caught.exception))
+
+        run = Run("w", path=self.path, git=False)
+        run.start()
+        run.epoch(loss=1.0)
+        with self.assertRaisesRegex(ValueError, "a learning rate is a number above 0"):
+            run.what_if({"lr": -1}, lambda b: {}, {"line": Line()})
+        with self.assertRaisesRegex(TypeError, "seeds: a number of pairs"):
+            run.what_if({"lr": 0.1}, lambda b: {}, {"line": Line()}, seeds=2.5)
+        run.done()
+
+    def test_what_comes_after_the_end_goes_nowhere(self):
+        run = Run("end", path=self.path, every=1, git=False)
+        run.start()
+        run.done()
+        with self.assertWarnsRegex(RuntimeWarning, "is done"):
+            run.step(loss=1.0)
+        run.epoch(loss=1.0)
+        self.assertEqual([m["type"] for (_, _, m) in events(self.path)[1:]], ["start", "done"])
 
     def test_needs_a_destination(self):
         with self.assertRaises(ValueError):

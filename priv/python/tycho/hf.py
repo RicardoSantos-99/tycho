@@ -33,7 +33,7 @@ import warnings
 
 from transformers import PrinterCallback, ProgressCallback, Trainer, TrainerCallback
 
-from .run import Run, _set_variant
+from .run import Run, _numbers, _set_variant
 
 __all__ = ["TychoCallback"]
 
@@ -81,7 +81,7 @@ class TychoCallback(TrainerCallback):
         self._epoch_ended = True
 
     def on_evaluate(self, args, state, control, metrics=None, **kwargs):
-        metrics = {k: v for k, v in (metrics or {}).items() if not k.endswith(_SKIP)}
+        metrics = _numbers({k: v for k, v in (metrics or {}).items() if not k.endswith(_SKIP)})
         if self._epoch_ended:
             self._end_epoch(metrics)
         else:

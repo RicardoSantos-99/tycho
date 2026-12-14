@@ -87,15 +87,30 @@ defmodule Tycho.Python do
   def listen(opts \\ []) do
     Tycho.Args.options!(opts, [:id, :path], "Tycho.Python.listen/1")
     id = Keyword.get(opts, :id, :tycho_python)
+    path? = Keyword.get(opts, :path, true)
+
+    unless is_boolean(path?),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Python.listen/1: path: is true or false, got: #{inspect(path?)}"
+        )
+
     stop(id)
-    if Keyword.get(opts, :path, true) and Code.ensure_loaded?(Pythonx), do: add_path()
+    if path? and Code.ensure_loaded?(Pythonx), do: add_path()
     {:ok, pid} = GenServer.start(__MODULE__, id, name: name(id))
     pid
   end
 
   @doc "Stops the listener with this id (or pid)."
   def stop(id_or_pid \\ :tycho_python)
-  def stop(pid) when is_pid(pid), do: GenServer.stop(pid)
+
+  def stop(pid) when is_pid(pid) do
+    GenServer.stop(pid)
+  catch
+    # Stopped already.
+    :exit, _ -> :ok
+  end
 
   def stop(id) do
     case GenServer.whereis(name(id)) do

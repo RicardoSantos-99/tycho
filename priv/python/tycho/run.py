@@ -5,6 +5,7 @@ Pythonx, and the requests that come back (pause, stop, a learning rate)."""
 import datetime
 import math
 import os
+import pickle
 import platform
 import subprocess
 import sys
@@ -43,10 +44,11 @@ class Run:
 
     `path` writes Tycho's recording format: a notebook follows it with
     `Tycho.Remote.tail/2`, and its Pause / Stop / learning rate come back through
-    `<path>.control`. Of the processes of a distributed training, the first one writes
-    (its loss is the one recorded); each reads the requests on its own, so a Stop or a
-    new learning rate may reach them some steps apart. `pid` (the pid of `Tycho.Python.listen/1`, inside Livebook)
-    sends the events to Elixir through Pythonx. Both can be given.
+    `<path>.control`. Of the processes of a distributed training, each given its Run, the
+    first one writes (its loss is the one recorded) and reads the requests; through
+    torch.distributed's store, every process applies each one at the same step. `pid` (the
+    pid of `Tycho.Python.listen/1`, inside Livebook) sends the events to Elixir through
+    Pythonx. Both can be given.
 
     Options: `hyperparams` (a dict), `modes` (which way a metric of yours is better, when
     its name does not say: `modes={"regret": "min"}`; it holds for `val_regret` too, and
@@ -74,10 +76,20 @@ class Run:
             raise ValueError(
                 "give path= (a recording to write) or pid= (Tycho.Python.listen/1, in Livebook)"
             )
+        if name is None or str(name) == "":
+            raise ValueError("a run needs a name, as tycho.Run(\"mlp\", ...): Tycho's widgets "
+                             "find it by its name")
         self.name = str(name)
-        self.every = max(1, int(every))
+        if not (_integer(every) and every >= 1):
+            raise ValueError("every: a number of steps, 1 or more, got: %r" % (every,))
+        self.every = int(every)
+        if hyperparams is not None and not isinstance(hyperparams, dict):
+            raise TypeError("hyperparams: a dict, such as {\"lr\": 1e-3}, got: %r" % (hyperparams,))
         self.hyperparams = _plain(hyperparams or {})
         self.modes = _modes(modes)
+        if on_checkpoint is not None and not callable(on_checkpoint):
+            raise TypeError("on_checkpoint: a function of the reason a checkpoint is asked, got: "
+                            "%r" % (on_checkpoint,))
         self.on_checkpoint = on_checkpoint
         self.status = "run"
         self.stopped = False
@@ -111,11 +123,16 @@ class Run:
         self._epoch_step = 0
         # The events Tycho decides on before the training goes on, numbered.
         self._decisions = 0
+        # In a distributed training, how its processes agree on the step a request
+        # applies at (_Sync), and how many steps apart they may be (gradient accumulation).
+        self._sync, self._lag = None, 1
         self._sinks = []
         if _parent is not None:
             # A branch: its events go where the training's go.
             self._sinks = [sink.branch(self.name) for sink in _parent._sinks]
         if path is not None:
+            if os.path.isdir(os.path.expanduser(str(path))):
+                raise ValueError("path: a file to write the recording to, got a folder: %s" % path)
             self._sinks.append(_File(path, note, tags, git))
         if pid is not None:
             self._sinks.append(_Pythonx(pid, self.name))
@@ -153,7 +170,17 @@ class Run:
             _check_state(state)  # now rather than when asked
         self._train, self._state = train, state
         self._flight = _flight.options(flight)
+        if not _is_first_process():
+            # Only the first process writes: the others would take spikes apart for nothing.
+            self._flight = None
         self._epoch_step = 0
+        for what, n in (("epochs", epochs), ("steps_per_epoch", steps_per_epoch)):
+            if n is not None and not (_integer(n) and n >= 1):
+                raise ValueError("%s: a number, 1 or more (None when it is not known), got: %r"
+                                 % (what, n))
+        if optimizer is not None and not hasattr(optimizer, "param_groups"):
+            raise TypeError("optimizer: a PyTorch optimizer (with param_groups), whose learning "
+                            "rate shows and can be changed, got: %r" % (optimizer,))
         if hyperparams:
             self.hyperparams.update(_plain(hyperparams))
         if self._started is not None and int(epoch) == 0:
@@ -171,6 +198,7 @@ class Run:
         self.status, self.stopped = "run", False
         for sink in self._sinks:
             sink.start(self)
+        self._sync = _Sync.open(self.name)
 
         meta = self._meta("start")
         meta[_A("epochs")] = self.current_epoch + int(epochs) if epochs else None
@@ -189,14 +217,14 @@ class Run:
 
     def step(self, loss=None, batch=None, **metrics):
         """One training step. Every `every` steps, a step event with the mean loss of
-        those steps. Waits while the run is paused; returns False once it is stopped.
+        those steps (and the mean of each other metric given, `accuracy=...`). Waits while the run is paused; returns False once it is stopped.
         `batch` (`(x, y)`, or `(x, y, index)` with each row's index in the data) is the
         step's batch, for the flight recorder (`start`)."""
         if self._started is None:
             self.start()
         self._at_epoch_end = False
         self.steps += 1
-        value = _number(loss)
+        value = _one(loss, "loss")
         if value is not None:
             self._interval.append(value)
             self._epoch_losses.append(value)
@@ -206,11 +234,12 @@ class Run:
                     self._spike(value, *found, batch)
         self._epoch_step += 1
         for k, v in metrics.items():
-            v = _number(v)
+            v = _one(v, k)
             if v is not None:
-                self._extra[metric_name(k)] = v
+                self._extra.setdefault(metric_name(k), []).append(v)
         if self.steps % self.every == 0 and (self._interval or self._extra):
-            m = dict(self._extra)
+            # As the loss: the mean of the steps since the last step event.
+            m = {k: _mean(vs) for k, vs in self._extra.items()}
             if self._interval:
                 m["loss"] = _mean(self._interval)
             self._interval, self._extra = [], {}
@@ -279,6 +308,9 @@ class Run:
             raise ValueError("give probs= or logits=")
         rows = [r if isinstance(r, (list, tuple)) else [r]
                 for r in _rows(probs if probs is not None else logits)]
+        if any(isinstance(v, (list, tuple)) for r in rows for v in r):
+            raise ValueError("%s: a row of numbers per example (a 2-D array), got rows of rows"
+                             % ("probs" if probs is not None else "logits"))
         rows = [[float(v) for v in r] for r in rows]
         if logits is not None:
             # One column is the logit of a sigmoid.
@@ -361,6 +393,9 @@ class Run:
         change = {("learning_rate" if k == "lr" else str(k)): v for k, v in dict(change).items()}
         if not change:
             raise ValueError("what_if needs a change, such as {\"learning_rate\": 3e-4}")
+        rate = change.get("learning_rate")
+        if "learning_rate" in change and not (_number(rate) is not None and _number(rate) > 0):
+            raise ValueError("what_if: a learning rate is a number above 0, got: %r" % (rate,))
         seeds = _seeds(seeds)
         epochs = int(epochs)
         if epochs < 1:
@@ -449,18 +484,39 @@ class Run:
     def check(self):
         """Applies the requests that came: waits while paused, applies a change. At the
         end of an epoch, runs the experiments asked (paused there, too: they train while
-        the training waits). Returns False once the run is stopped."""
+        the training waits). Returns False once the run is stopped.
+
+        In a distributed training, every process applies a request at the same step: the
+        next one (at the end of an epoch, there), as the first process read it."""
         began = time.monotonic()
-        self._poll()
-        self._answer()
-        while self.status == "pause":
-            time.sleep(0.1)
-            self._poll(force=True)
+        if self._sync is not None:
+            self._sync_check()
+        else:
+            self._poll()
             self._answer()
+            while self.status == "pause":
+                time.sleep(0.1)
+                self._poll(force=True)
+                self._answer()
         waited = time.monotonic() - began
         if waited > 0.05:
             self._held += waited  # told with the next epoch: it is not time of training
         return not self.stopped
+
+    def _sync_check(self):
+        sync = self._sync
+        if self._at_epoch_end:
+            # The processes all wait here: what the first read until Tycho decided on
+            # this epoch applies here in each.
+            sync.share(self, self.steps, epoch=self.current_epoch)
+        else:
+            sync.share(self, self.steps + self._lag)
+        self._answer()
+        while self.status == "pause" and self._sync is sync:
+            time.sleep(0.1)
+            # Paused, they are all at this step.
+            sync.share(self, self.steps, force=True)
+            self._answer()
 
     def learning_rate(self):
         """The learning rate of the optimizer given to `start` (its first group)."""
@@ -469,13 +525,24 @@ class Run:
 
     def _poll(self, force=False):
         for sink in self._sinks:
+            self._take(*sink.poll(force))
+
+    def _requests(self, force=False):
+        """The requests that came, not applied: (the last status, the changes)."""
+        last, all_changes = None, []
+        for sink in self._sinks:
             status, changes = sink.poll(force)
-            if status is not None:
-                self.status = status
-                if status == "stop":
-                    self.stopped = True
-            for change in changes:
-                self._apply(change)
+            last = status if status is not None else last
+            all_changes.extend(changes)
+        return last, all_changes
+
+    def _take(self, status, changes):
+        if status is not None:
+            self.status = status
+            if status == "stop":
+                self.stopped = True
+        for change in changes:
+            self._apply(change)
 
     def _apply(self, change):
         kind = change if isinstance(change, str) else change[0]
@@ -620,6 +687,8 @@ class Run:
         return self._decisions
 
     def _await_decision(self, n):
+        if self._sync is not None and not self._sync.first:
+            return  # the first process waits; the others wait for what it read (check)
         for sink in self._sinks:
             sink.await_decision(n)
 
@@ -643,10 +712,111 @@ class Run:
         return meta
 
     def _emit(self, measurements, meta):
+        if self._done and meta[_A("type")] != "done":
+            if not getattr(self, "_told_done", False):
+                self._told_done = True
+                warnings.warn("Tycho: run %r is done, and what it is given now goes nowhere: "
+                              "start() it again to go on" % self.name, RuntimeWarning, stacklevel=3)
+            return
         t = int((time.monotonic() - (self._started or time.monotonic())) * 1000)
         event = (t, measurements, meta)
         for sink in self._sinks:
             sink.emit(event)
+
+
+class _Sync:
+    """The processes of a distributed training apply each request at the same step. The
+    first one reads the requests (Pause, Stop, a learning rate, an experiment) and
+    publishes them in torch.distributed's store with the step they apply at; the others
+    read them there. Applied as each process happened to read the control file, a Stop
+    would end one process while the others wait for it forever in their next all-reduce,
+    and a new learning rate would leave their weights apart."""
+
+    # How many runs of each name this process started: the same in every process.
+    _started = {}
+    # How long the others wait, at the end of an epoch, for a first process that has
+    # no run of this name.
+    _alone = 60
+
+    @classmethod
+    def open(cls, name):
+        dist = getattr(sys.modules.get("torch"), "distributed", None)
+        try:
+            if dist is None or not dist.is_available() or not dist.is_initialized():
+                return None
+            if dist.get_world_size() < 2:
+                return None
+            store = dist.distributed_c10d._get_default_store()
+            rank = dist.get_rank()
+        except Exception as error:
+            warnings.warn("Tycho cannot reach the store of torch.distributed (%s): the processes "
+                          "of this training read Pause, Stop and changes on their own, and may "
+                          "apply them some steps apart." % error, RuntimeWarning, stacklevel=3)
+            return None
+        n = cls._started.get(name, 0) + 1
+        cls._started[name] = n
+        return cls(store, rank, name, "tycho/%s/%d/" % (name, n))
+
+    def __init__(self, store, rank, name, prefix):
+        self.store, self.rank, self.name, self.prefix = store, rank, name, prefix
+        self.first = rank == 0
+        # Published (the first) or read (the others), and the last epoch ended by the first.
+        self.sent = self.seen = self.epoch = 0
+        self.pending = []
+        if self.first:
+            store.set(prefix + "first", b"1")
+
+    def share(self, run, at, epoch=None, force=False):
+        """Publishes (the first process) or reads (the others) the requests, then applies
+        those due by now. `epoch`: the end of that epoch, where they all wait."""
+        if self.first:
+            status, changes = run._requests(force)
+            if status is not None or changes or epoch is not None:
+                self.sent += 1
+                self.store.set(self.prefix + "m/%d" % self.sent,
+                               pickle.dumps((at, status, changes, epoch)))
+                self.store.add(self.prefix + "seq", 1)
+                self.pending.append((at, status, changes))
+        elif epoch is not None:
+            if not self._wait_epoch(epoch):
+                run._sync = None  # the first process has no run of this name
+                return
+        else:
+            self._read()
+        due = [p for p in self.pending if p[0] <= run.steps]
+        self.pending = [p for p in self.pending if p[0] > run.steps]
+        for at, status, changes in due:
+            if not self.first and at < run.steps and status != "run" and epoch is None:
+                warnings.warn(
+                    "Tycho: process %d applied a request at step %d, after step %d where the "
+                    "others did: with gradient accumulation, call run.step() once per "
+                    "optimizer step" % (self.rank, run.steps, at), RuntimeWarning, stacklevel=4)
+            run._take(status, changes)
+
+    def _read(self):
+        n = self.store.add(self.prefix + "seq", 0)
+        while self.seen < n:
+            self.seen += 1
+            at, status, changes, epoch = pickle.loads(self.store.get(self.prefix + "m/%d" % self.seen))
+            self.pending.append((at, status, changes))
+            if epoch is not None:
+                self.epoch = max(self.epoch, epoch)
+
+    def _wait_epoch(self, epoch):
+        """Waits until the first process has ended epoch `epoch` too; False when it has no
+        run of this name (it has not said so in `_alone` seconds)."""
+        began = time.monotonic()
+        while True:
+            self._read()
+            if self.epoch >= epoch:
+                return True
+            if (time.monotonic() - began > self._alone
+                    and not self.store.check([self.prefix + "first"])):
+                warnings.warn("Tycho: the first process of this training has no run named %r: "
+                              "give every process its Run" % self.name,
+                              RuntimeWarning, stacklevel=5)
+                return False
+            time.sleep(0.005)
 
 
 # Where the events go
@@ -696,7 +866,7 @@ class _File:
             _A("note"): self.note,
             _A("tags"): self.tags,
             _A("data"): None,
-            _A("backend"): _backend(),
+            _A("backend"): _backend(run.optimizer),
             _A("compiler"): None,
             _A("versions"): _versions(),
             _A("git"): _git() if self.git else None,
@@ -859,7 +1029,11 @@ class _Pythonx:
     """Events sent to an Elixir process (`Tycho.Python.listen/1`) through Pythonx."""
 
     def __init__(self, pid, run):
-        import pythonx  # only inside Pythonx (Livebook's Python cells)
+        try:
+            import pythonx  # only inside Pythonx (Livebook's Python cells)
+        except ImportError:
+            raise RuntimeError("pid= sends the events through Pythonx, in Livebook's Python "
+                               "cells: elsewhere, give path= (a recording)") from None
 
         self.pythonx = pythonx
         self.pid = pid
@@ -946,10 +1120,33 @@ def metric_name(name):
 def _metrics(metrics):
     out = {}
     for k, v in metrics.items():
-        v = _number(v)
+        v = _one(v, k)
         if v is not None:
             out[metric_name(k)] = v
     return out
+
+
+def _numbers(metrics):
+    """The metrics that are numbers, of those a trainer logged (as many as it has)."""
+    return {k: v for k, v in metrics.items() if _number(v) is not None}
+
+
+def _one(v, name):
+    """`_number`, or an error naming the metric that is not one number (a loss of each
+    example, a list): None only for None."""
+    n = _number(v)
+    if n is None and v is not None:
+        shape = getattr(v, "shape", None)
+        what = ("a tensor of shape %s" % (tuple(shape),) if shape is not None
+                else "a %s" % type(v).__name__)
+        raise TypeError("%s: one number (a float, or a tensor of one element), got %s%s"
+                        % (name, what, ": give its mean" if shape is not None else ""))
+    return n
+
+
+def _integer(n):
+    return isinstance(n, int) and not isinstance(n, bool) or (
+        isinstance(n, float) and n.is_integer())
 
 
 def _number(v):
@@ -957,7 +1154,10 @@ def _number(v):
     if v is None or isinstance(v, bool):
         return None
     if isinstance(v, (int, float)):
-        return float(v)
+        try:
+            return float(v)
+        except OverflowError:
+            return math.inf if v > 0 else -math.inf
     try:
         if hasattr(v, "detach"):
             v = v.detach()
@@ -1017,6 +1217,8 @@ def _seeds(seeds):
         if seeds < 2:
             raise ValueError("seeds: 2 pairs at least (3 for a verdict), got: %d" % seeds)
         return list(range(1, seeds + 1))
+    if not isinstance(seeds, (list, tuple, range)):
+        raise TypeError("seeds: a number of pairs, or a list of seeds, got: %r" % (seeds,))
     seeds = [int(s) for s in seeds]
     if len(seeds) < 2 or len(set(seeds)) != len(seeds):
         raise ValueError("seeds: a number of pairs, or 2 distinct seeds at least")
@@ -1141,10 +1343,12 @@ def _rows(x):
 
 def _label(v):
     """A class index from an index or a one-hot row."""
+    if isinstance(v, (list, tuple)) and len(v) == 1:
+        v = v[0]
     if not isinstance(v, (list, tuple)):
+        if not _integer(v):
+            raise ValueError("labels: class indices (0, 1, 2...) or one-hot rows, got: %r" % (v,))
         return int(v)
-    if len(v) == 1:
-        return int(v[0])
     if min(v) < 0 or abs(sum(v) - 1) > 0.01:
         raise ValueError("labels: %d columns that are not one-hot (several labels a row, or "
                          "several numbers): give one label at a time" % len(v))
@@ -1192,18 +1396,18 @@ def _versions():
     return v
 
 
-def _backend():
+def _backend(optimizer=None):
+    """Where the training runs: the device of the optimizer's weights (not the devices
+    there are: a training on the CPU of a machine with a GPU is on the CPU)."""
     torch = sys.modules.get("torch")
     if torch is None:
         return "python"
-    try:
-        if torch.cuda.is_available():
-            return "torch (cuda)"
-        if torch.backends.mps.is_available():
-            return "torch (mps)"
-    except Exception:
-        pass
-    return "torch (cpu)"
+    for group in getattr(optimizer, "param_groups", None) or []:
+        for p in group.get("params", []):
+            device = getattr(p, "device", None)
+            if device is not None:
+                return "torch (%s)" % getattr(device, "type", device)
+    return "torch"
 
 
 def _git():

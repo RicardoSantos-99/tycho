@@ -479,5 +479,8 @@ defmodule Tycho.PythonTest do
     Python.stop(:python_listen)
     refute Process.alive?(pid)
     assert_raise ArgumentError, ~r/unknown option/, fn -> Python.listen(colour: 1) end
+    assert_raise ArgumentError, ~r/path: is true or false/, fn -> Python.listen(path: 3) end
+    # Stopped twice: the second finds it gone.
+    assert Python.stop(pid) == :ok
   end
 end

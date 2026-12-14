@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+* Python: in a distributed training (`torchrun`, Lightning or the Hugging Face Trainer on
+  several processes), each process read Pause, Stop and the learning rate on its own, a few
+  steps apart: a Stop ended one process while the others waited for it forever (with two or
+  four processes: 6 of 6 hand-written trainings hung, 2 of 2 with Lightning, 1 of 2 with the
+  Hugging Face Trainer), and a new learning rate, taken at different steps, left the
+  processes' weights apart, silently. The first process now reads the requests and shares
+  them through `torch.distributed`'s store, and every process applies each at the same step.
+  A loss that is not one number (a loss of each example) was dropped without a word and is
+  refused, as are a run without a name, `every`, `epochs` and `steps_per_epoch` that are not
+  positive integers, an optimizer without `param_groups`, a label that is not a class index,
+  a learning rate of 0 or less in `what_if`, and a folder as `path`; events given after
+  `done()` went on to Elixir through Pythonx and now go nowhere, with a warning. The metrics
+  given to `run.step` besides the loss went out as their last step's value; they are
+  averaged as the loss is. The recording's backend named the devices the machine had ("torch
+  (mps)" for a training on the CPU); it is now where the optimizer's weights are.
+  `Tycho.Python.listen/1` checks `path:`, and `stop/1` of a listener that has ended is
+  `:ok`.
 * `Tycho.Remote`: a recording deleted and written again at the same path, already longer
   than what had been read when it was read next, was read from the middle of a frame:
   nothing came any more, silently, and `status/1` still said connected; the follower now
