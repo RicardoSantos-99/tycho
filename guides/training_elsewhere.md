@@ -27,7 +27,10 @@ machines must reach each other (epmd on port 4369 and the distribution ports; an
 tunnel or a VPN works), and both need the same Tycho.
 
 If the connection drops, the follower tries again every two seconds. Events in between
-are lost, unless the training is recorded (next section).
+are lost, unless the training is recorded (next section): measured with a connection cut
+for six seconds, 19 of 52 events did not arrive live, and all 52 arrived through the
+recording, none twice. A Pause or Stop pressed while the node cannot be reached is sent
+as soon as it is back, and the log says so.
 
 ## Through a recording
 
@@ -48,7 +51,8 @@ Tycho.Remote.follow(:"train@gpu-box.local", recording: "runs/big.tycho")
 Reading starts at the beginning of the file's last recording session (`from: :start`
 reads every session, `from: :end` only what comes next). A notebook opened an hour into
 the training still draws the whole curve, and through the node a dropped connection
-resumes where it left off.
+resumes where it left off. A recording deleted and written again at the same path is
+read again from its start.
 
 ## Pause and Stop
 
@@ -57,7 +61,10 @@ of `Tycho.Kino.Progress`, the automatic stop of `Tycho.Kino.Health`, a
 `Tycho.Search` ending a trial. Through a node, the request is applied there. Through
 a recording, it is written to `<path>.control`, next to the recording; the recorder on
 the GPU box reads that file every half second and applies it. The training sees it at
-its next step, as if the button had been pressed over there.
+its next step, as if the button had been pressed over there. Through a node that is at
+once; through the file, within the half second the recorder takes to read it: a training
+that turned NaN was halted by `Tycho.Kino.Health` here at the step it turned, through the
+node, and 20 steps of 15 ms later through the file.
 
 A request goes only to the runs a follower has brought here: pausing a training of the
 notebook's own node does not pause one with the same name on the GPU box.

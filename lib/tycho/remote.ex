@@ -22,8 +22,9 @@ defmodule Tycho.Remote do
       Tycho.Remote.follow(:"train@gpu-box.local", cookie: :secret)
 
   A listener on that node sends each event here, where it is emitted again. If the
-  connection drops, it is tried again every few seconds; the events in between are lost
-  (unless the training is recorded: see below).
+  connection drops, it is tried again every two seconds; the events in between are lost
+  (unless the training is recorded: see below), and a Pause or Stop pressed meanwhile is
+  sent when the node is back (the log says so).
 
   ## From a recording that is still being written
 
@@ -39,7 +40,8 @@ defmodule Tycho.Remote do
 
   Reading starts at the beginning of the file's last recording (`from:`), so a notebook
   opened an hour into the training still gets the whole curve; through the node, a
-  dropped connection resumes where it left off.
+  dropped connection resumes where it left off. A file replaced by another one (deleted
+  and recorded again) is read again from its start.
 
   ## Pause and Stop
 
@@ -124,8 +126,44 @@ defmodule Tycho.Remote do
       "Tycho.Remote.follow/2"
     )
 
+    who = "Tycho.Remote.follow/2"
+
+    unless (is_atom(node) and node not in [nil, true, false, :""]) or
+             (is_binary(node) and node != ""),
+           do:
+             raise(
+               ArgumentError,
+               "#{who} takes a node's name, as :\"train@gpu-box.local\", got: #{inspect(node)}"
+             )
+
     node = if is_binary(node), do: String.to_atom(node), else: node
+
+    if node == node(),
+      do:
+        raise(
+          ArgumentError,
+          "#{who}: #{node} is this node: its trainings are here already (following it would " <>
+            "send every event twice)"
+        )
+
+    unless is_nil(opts[:cookie]) or is_atom(opts[:cookie]) or is_binary(opts[:cookie]),
+      do:
+        raise(
+          ArgumentError,
+          "#{who}: cookie: is an atom or a string, got: #{inspect(opts[:cookie])}"
+        )
+
+    unless is_nil(opts[:recording]) or (is_binary(opts[:recording]) and opts[:recording] != ""),
+      do:
+        raise(
+          ArgumentError,
+          "#{who}: recording: is the path of a recording on that node, got: " <>
+            inspect(opts[:recording])
+        )
+
+    check!(opts, who)
     connect!(node, opts[:cookie])
+    if path = opts[:recording], do: recording!(node, path, who)
 
     start(
       {:node, node, opts[:recording]},
@@ -139,8 +177,26 @@ defmodule Tycho.Remote do
   follower's pid. The file need not exist yet.
   """
   def tail(path, opts \\ []) do
-    Tycho.Args.options!(opts, ~w(run as params from poll id)a, "Tycho.Remote.tail/2")
+    who = "Tycho.Remote.tail/2"
+    Tycho.Args.options!(opts, ~w(run as params from poll id)a, who)
+
+    unless is_binary(path) and path != "",
+      do: raise(ArgumentError, "#{who} takes the path of a recording, got: #{inspect(path)}")
+
     path = Path.expand(path)
+    check!(opts, who)
+
+    matches = if File.exists?(path), do: [], else: Path.wildcard(path)
+
+    if matches != [],
+      do:
+        raise(
+          ArgumentError,
+          "#{who} follows one recording; #{path} matches #{length(matches)} files: follow each"
+        )
+
+    recording!(node(), path, who)
+
     start({:file, path}, Keyword.put_new(opts, :params, true), {__MODULE__, path})
   end
 
@@ -165,7 +221,11 @@ defmodule Tycho.Remote do
   it has emitted here, and the names of the runs seen (as named here). `nil` for an id
   that follows nothing.
   """
-  def status(pid) when is_pid(pid), do: GenServer.call(pid, :status)
+  def status(pid) when is_pid(pid) do
+    GenServer.call(pid, :status)
+  catch
+    :exit, _ -> nil
+  end
 
   def status(id) do
     case Map.get(sources(), id) do
@@ -213,15 +273,70 @@ defmodule Tycho.Remote do
     end
   end
 
-  defp start(source, opts, default_id) do
-    params = Keyword.fetch!(opts, :params)
+  defp check!(opts, who) do
+    for key <- [:run, :as], name = opts[key], name != nil do
+      unless is_binary(name) or (is_atom(name) and not is_boolean(name)),
+        do: raise(ArgumentError, "#{who}: #{key}: is the name of a run, got: #{inspect(name)}")
+    end
 
-    unless is_boolean(params) or is_list(params),
-      do: raise(ArgumentError, "params: must be true, false or a list of layer names")
+    params = Keyword.get(opts, :params, false)
+
+    unless is_boolean(params) or
+             (is_list(params) and params != [] and
+                Enum.all?(params, &(is_binary(&1) or is_atom(&1)))),
+           do:
+             raise(
+               ArgumentError,
+               "#{who}: params: is true, false or a list of layer names, got: #{inspect(params)}"
+             )
 
     unless Keyword.get(opts, :from, :last) in [:last, :start, :end],
-      do: raise(ArgumentError, "from: must be :last, :start or :end")
+      do:
+        raise(
+          ArgumentError,
+          "#{who}: from: is :last, :start or :end, got: #{inspect(opts[:from])}"
+        )
 
+    case Keyword.get(opts, :poll, @poll) do
+      poll when is_integer(poll) and poll > 0 ->
+        :ok
+
+      poll ->
+        raise ArgumentError,
+              "#{who}: poll: is how often to read, in milliseconds (an integer > 0), got: " <>
+                inspect(poll)
+    end
+  end
+
+  # A folder, or a file that is not a recording, would be followed forever with nothing to
+  # read. A file that is not there yet is fine: the training may not have started.
+  defp recording!(node, path, who) do
+    case :erpc.call(node, __MODULE__, :__recording__, [path], 10_000) do
+      :ok -> :ok
+      :folder -> raise ArgumentError, "#{who}: #{path} is a folder: give the recording in it"
+      :other -> raise ArgumentError, "#{who}: #{path} is not a recording of Tycho"
+    end
+  rescue
+    # A node with an older Tycho: its forwarder says nothing about the path either.
+    e in ErlangError ->
+      if match?({:exception, :undef, _}, e.original), do: :ok, else: reraise(e, __STACKTRACE__)
+  end
+
+  @doc false
+  def __recording__(path) do
+    path = Path.expand(path)
+
+    cond do
+      File.dir?(path) -> :folder
+      not File.exists?(path) -> :ok
+      Tycho.Recorder.recording_file?(path) -> :ok
+      true -> :other
+    end
+  rescue
+    File.Error -> :ok
+  end
+
+  defp start(source, opts, default_id) do
     id = Keyword.get(opts, :id, default_id)
     stop(id)
 
@@ -259,7 +374,9 @@ defmodule Tycho.Remote do
       connected: false,
       forwarder: nil,
       offset: nil,
-      started: nil
+      mark: nil,
+      started: nil,
+      pending: []
     }
 
     case source do
@@ -267,7 +384,7 @@ defmodule Tycho.Remote do
         offset = start_offset(path, state.from)
         send(self(), :poll)
         register(id, self())
-        {:ok, %{state | offset: offset, connected: true}}
+        {:ok, %{state | offset: offset, mark: mark(path, offset), connected: true}}
 
       {:node, _, _} ->
         case forward(state) do
@@ -294,10 +411,12 @@ defmodule Tycho.Remote do
 
   @impl true
   def handle_info(:poll, %{source: {:file, path}} = state) do
-    {frames, offset} = Tycho.Recorder.read_frames(path, restart(path, state.offset), @batch)
+    from = restart(path, state.offset, state.mark)
+    {frames, offset} = Tycho.Recorder.read_frames(path, from, @batch)
     {events, started} = events(frames, state.started)
     events = events |> Enum.filter(&wanted?(state.run, &1)) |> Enum.map(&keep(&1, state.params))
-    state = emit(%{state | offset: offset, started: started}, events)
+    mark = if offset == state.offset, do: state.mark, else: mark(path, offset)
+    state = emit(%{state | offset: offset, mark: mark, started: started}, events)
     decided(state, path, events)
     # A backlog is read at once; then every `poll` milliseconds.
     Process.send_after(self(), :poll, if(length(frames) == @batch, do: 0, else: state.poll))
@@ -331,7 +450,8 @@ defmodule Tycho.Remote do
     with true <- Node.connect(node),
          {:ok, state} <- forward(state) do
       Logger.info("Tycho.Remote: following #{state.label} again")
-      {:noreply, state}
+      for {remote, action} <- state.pending, do: control(state.source, remote, action)
+      {:noreply, %{state | pending: []}}
     else
       _ ->
         Process.send_after(self(), :retry, @retry)
@@ -339,10 +459,7 @@ defmodule Tycho.Remote do
     end
   end
 
-  def handle_info({:control, run, action}, state) do
-    for remote <- targets(state, run), do: control(state.source, remote, action)
-    {:noreply, state}
-  end
+  def handle_info({:control, run, action}, state), do: {:noreply, request(state, run, action)}
 
   def handle_info(_msg, state), do: {:noreply, state}
 
@@ -423,12 +540,32 @@ defmodule Tycho.Remote do
 
   defp flush_controls(state) do
     receive do
-      {:control, run, action} ->
-        for remote <- targets(state, run), do: control(state.source, remote, action)
-        flush_controls(state)
+      {:control, run, action} -> state |> request(run, action) |> flush_controls()
     after
       0 -> :ok
     end
+  end
+
+  # A request made while the node cannot be reached would be lost, and the training go
+  # on as if Stop had not been pressed: it waits, and goes as soon as the node is back.
+  defp request(%{source: {:node, _, _}, forwarder: nil} = state, run, action) do
+    case targets(state, run) do
+      [] ->
+        state
+
+      remotes ->
+        Logger.warning(
+          "Tycho.Remote: #{state.label} cannot be reached: #{inspect(action)} for " <>
+            "#{inspect(run)} is sent when it is back"
+        )
+
+        %{state | pending: state.pending ++ for(remote <- remotes, do: {remote, action})}
+    end
+  end
+
+  defp request(state, run, action) do
+    for remote <- targets(state, run), do: control(state.source, remote, action)
+    state
   end
 
   defp local_name(%{as: nil}, run), do: run
@@ -456,8 +593,15 @@ defmodule Tycho.Remote do
   defp name(run) when is_atom(run) and run != nil, do: Atom.to_string(run)
   defp name(run), do: run
 
-  defp control({:file, path}, run, action),
-    do: Tycho.Recorder.append_control(path, run, action)
+  defp control({:file, path}, run, action) do
+    Tycho.Recorder.append_control(path, run, action)
+  rescue
+    e in File.Error ->
+      Logger.warning(
+        "Tycho.Remote: #{inspect(action)} for #{inspect(run)} could not be written next " <>
+          "to the recording: #{Exception.message(e)}"
+      )
+  end
 
   defp control({:node, node, path}, run, action) do
     :erpc.cast(node, Tycho.Control, :apply_request, [run, action])
@@ -513,7 +657,7 @@ defmodule Tycho.Remote do
         path = Path.expand(path)
         offset = opts[:offset] || start_offset(path, opts[:from])
         send(caller, {:ready, self()})
-        recorded(receiver, ref, path, offset, opts, opts[:started])
+        recorded(receiver, ref, path, {offset, mark(path, offset)}, opts, opts[:started])
     end
   end
 
@@ -539,8 +683,10 @@ defmodule Tycho.Remote do
     end
   end
 
-  defp recorded(receiver, ref, path, offset, opts, started) do
-    {frames, offset} = Tycho.Recorder.read_frames(path, restart(path, offset), @batch)
+  defp recorded(receiver, ref, path, {offset, mark}, opts, started) do
+    {frames, read_to} = Tycho.Recorder.read_frames(path, restart(path, offset, mark), @batch)
+    mark = if read_to == offset, do: mark, else: mark(path, read_to)
+    offset = read_to
     {events, started} = events(frames, started)
     events = events |> Enum.filter(&wanted?(opts[:run], &1)) |> Enum.map(&keep(&1, opts[:params]))
 
@@ -553,16 +699,45 @@ defmodule Tycho.Remote do
     receive do
       {:DOWN, ^ref, _, _, _} -> :ok
     after
-      wait -> recorded(receiver, ref, path, offset, opts, started)
+      wait -> recorded(receiver, ref, path, {offset, mark}, opts, started)
     end
   end
 
-  # A file shorter than what was read was replaced (a training started again at the same
-  # path, without appending): read it from the start.
-  defp restart(path, offset) do
+  # A file that no longer has, just before where reading stopped, the bytes read there was
+  # replaced (deleted and recorded again, copied over): read it from the start. Its size
+  # alone does not tell when the new one is already longer.
+  defp restart(path, offset, mark) do
     case File.stat(path) do
-      {:ok, %{size: size}} when size < offset -> 0
+      {:ok, %{size: size}} when size < offset -> replaced(path)
+      {:ok, _} when mark != nil -> if mark(path, offset) == mark, do: offset, else: replaced(path)
       _ -> offset
+    end
+  end
+
+  defp replaced(path) do
+    Logger.info("Tycho.Remote: #{path} was replaced: reading it from the start")
+    0
+  end
+
+  # The last bytes before `offset` (the end of the last frame read).
+  defp mark(_path, 0), do: nil
+
+  defp mark(path, offset) do
+    n = min(offset, 16)
+
+    case File.open(path, [:read, :binary, :raw]) do
+      {:ok, file} ->
+        try do
+          case :file.pread(file, offset - n, n) do
+            {:ok, bytes} -> bytes
+            _ -> nil
+          end
+        after
+          File.close(file)
+        end
+
+      _ ->
+        nil
     end
   end
 

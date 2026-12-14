@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+* `Tycho.Remote`: a recording deleted and written again at the same path, already longer
+  than what had been read when it was read next, was read from the middle of a frame:
+  nothing came any more, silently, and `status/1` still said connected; the follower now
+  sees that the file was replaced and reads it from its start. A Pause or Stop pressed
+  while the node could not be reached was lost, silently (the training went on to its
+  end); it now waits, is sent when the node is back, and the log says so. A request that
+  cannot be written next to a recording is logged instead of ending the follower.
+  `follow/2` of this node sent every event twice and is refused; `tail/2` of a folder, of a
+  file that is not a recording or of a wildcard followed nothing forever, and `poll:` that
+  is not a positive integer ended the follower at its first read; odd `run:`, `as:`,
+  `cookie:` and `recording:` failed deep inside or were taken; they all raise with what
+  to give. `status/1` of a follower that has ended is `nil`.
 * Runs: a run whose metric became NaN or infinite listed as `completed` with no value,
   the same as a metric never measured; `Tycho.Run` now has `:diverged` (the first epoch
   each metric stopped being a number, and what it was), the history marks those epochs

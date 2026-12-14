@@ -116,10 +116,14 @@ defmodule Tycho.RemoteTest do
     assert_receive {:got, %{"loss" => 0.125}, %{epoch: 2}}, 2000
     Remote.stop(tail)
 
-    assert_raise ArgumentError, ~r/from: must be/, fn -> Remote.tail(path, from: :middle) end
+    assert_raise ArgumentError, ~r/from: is :last, :start or :end/, fn ->
+      Remote.tail(path, from: :middle)
+    end
+
     assert_raise ArgumentError, ~r/unknown option/, fn -> Remote.tail(path, colour: 1) end
   end
 
+  @tag :capture_log
   test "a recording replaced by a shorter one is read again from its start", %{dir: dir} do
     path = Path.join(dir, "again.tycho")
     rec = Tycho.record(path, run: "first", until: :stop, git: false)
@@ -140,6 +144,63 @@ defmodule Tycho.RemoteTest do
     assert_receive {:got, _, %{type: :start, run: "second"}}, 2000
 
     Remote.stop(tail)
+  end
+
+  @tag :capture_log
+  test "a recording replaced by a longer one, between two reads, too", %{dir: dir} do
+    path = Path.join(dir, "longer.tycho")
+    rec = Tycho.record(path, run: "first", until: :stop, git: false)
+    Tycho.emit(%{"loss" => 1.0}, epoch("first", 0))
+    Recorder.stop(rec)
+
+    # Read once at the start, then only when told to.
+    tail = Remote.tail(path, poll: 600_000)
+    assert_receive {:got, _, %{run: "first", epoch: 0}}, 2000
+
+    File.rm!(path)
+    rec = Tycho.record(path, run: "second", until: :stop, git: false)
+    for e <- 0..4, do: Tycho.emit(%{"loss" => 0.5}, epoch("second", e))
+    Recorder.stop(rec)
+
+    send(tail, :poll)
+    for e <- 0..4, do: assert_receive({:got, _, %{run: "second", epoch: ^e}}, 2000)
+    refute_receive {:got, _, %{run: "first"}}, 100
+    Remote.stop(tail)
+  end
+
+  test "odd requests are refused with what was expected", %{dir: dir} do
+    path = Path.join(dir, "notes.tycho")
+    File.write!(path, "not a recording")
+    File.write!(Path.join(dir, "other.tycho"), "")
+
+    for {args, message} <- [
+          {[nil], ~r/takes the path of a recording/},
+          {[dir], ~r/is a folder/},
+          {[path], ~r/is not a recording of Tycho/},
+          {[Path.join(dir, "*.tycho")], ~r/matches 2 files/},
+          {[Path.join(dir, "new.tycho"), [poll: 0]], ~r/poll: is how often to read/},
+          {[Path.join(dir, "new.tycho"), [poll: 1.5]], ~r/poll: is how often to read/},
+          {[Path.join(dir, "new.tycho"), [run: 3]], ~r/run: is the name of a run/},
+          {[Path.join(dir, "new.tycho"), [as: 3]], ~r/as: is the name of a run/},
+          {[Path.join(dir, "new.tycho"), [params: "no"]], ~r/params: is true, false or a list/}
+        ] do
+      assert_raise ArgumentError, message, fn -> apply(Remote, :tail, args) end
+    end
+
+    for {args, message} <- [
+          {[nil], ~r/takes a node's name/},
+          {[3], ~r/takes a node's name/},
+          {[node()], ~r/is this node/},
+          {[:"x@127.0.0.1", [cookie: 3]], ~r/cookie: is an atom or a string/},
+          {[:"x@127.0.0.1", [recording: 3]], ~r/recording: is the path of a recording/},
+          {[:"x@127.0.0.1", [poll: -1]], ~r/poll: is how often to read/}
+        ] do
+      assert_raise ArgumentError, message, fn -> apply(Remote, :follow, args) end
+    end
+
+    dead = spawn(fn -> :ok end)
+    Process.sleep(10)
+    assert Remote.status(dead) == nil
   end
 
   test "without the weights, a checkpoint comes without its state", %{dir: dir} do
@@ -324,6 +385,22 @@ defmodule Tycho.RemoteTest do
 
       Control.request("big (gpu)", :stop)
       wait_until(fn -> :erpc.call(node, Control, :status, ["big"]) == :stop end)
+      :erpc.call(node, Control, :reset, ["big"])
+
+      # A request made while the node cannot be reached waits for it, and the log says so.
+      %{forwarder: forwarder} = :sys.get_state(follower)
+      Process.exit(forwarder, :kill)
+      wait_until(fn -> not Remote.status(follower).connected end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          Control.request("big (gpu)", :pause)
+          Process.sleep(100)
+        end)
+
+      assert log =~ "cannot be reached: :pause for \"big (gpu)\" is sent when it is back"
+      assert :erpc.call(node, Control, :status, ["big"]) == :run
+      wait_until(fn -> :erpc.call(node, Control, :status, ["big"]) == :pause end, 100)
 
       Remote.stop(follower)
       :erpc.call(node, Recorder, :stop, [rec])
