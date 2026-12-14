@@ -132,19 +132,21 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           resolution: Keyword.get(opts, :resolution, 24)
         })
 
+      # The weights go through a relay, and become lists in the widget: a widget behind a
+      # fast training skips epochs instead of slowing it down.
+      relay = Tycho.Kino.Relay.start(widget)
+
       Tycho.listen(
         id,
         fn
           _measurements, %{type: :start} ->
-            Kino.JS.Live.cast(widget, :start)
+            Tycho.Kino.Relay.cast(relay, :start)
 
           _measurements, %{type: :epoch, params: params} = meta ->
-            layers = if neurons?, do: layers(params, order), else: nil
+            message =
+              {:snapshot, Map.get(meta, :epoch), neurons? && order, params, meta[:gradients]}
 
-            Kino.JS.Live.cast(
-              widget,
-              {:snapshot, Map.get(meta, :epoch), layers, params, meta[:gradients]}
-            )
+            Tycho.Kino.Relay.cast(relay, message, :epoch)
 
           _, _ ->
             :ok
@@ -314,16 +316,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     # Weights travel as JSON: five significant digits are plenty to draw them and halve
     # the size of a snapshot.
-    defp round4(x) when is_float(x) do
-      if x == 0.0,
-        do: 0.0,
-        else: Float.round(x, max(0, 4 - floor(:math.log10(abs(x)))) |> min(15))
-    end
+    defp round4(x) when is_float(x),
+      do: x |> :erlang.float_to_binary([{:scientific, 4}]) |> :erlang.binary_to_float()
 
     defp round4(x), do: x
 
     @impl true
-    def init(opts, ctx), do: {:ok, assign(ctx, opts: opts, history: [], stats: [], previous: nil)}
+    def init(opts, ctx),
+      do:
+        {:ok, assign(ctx, opts: opts, history: [], stats: [], previous: nil, previous_epoch: nil)}
 
     @impl true
     def handle_connect(ctx) do
@@ -338,10 +339,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @impl true
     def handle_cast(:start, ctx) do
       broadcast_event(ctx, "reset", %{})
-      {:noreply, assign(ctx, history: [], stats: [], previous: nil)}
+      {:noreply, assign(ctx, history: [], stats: [], previous: nil, previous_epoch: nil)}
     end
 
-    def handle_cast({:snapshot, epoch, layers, params, gradients}, ctx) do
+    def handle_cast({:snapshot, epoch, order, params, gradients}, ctx) do
+      layers = if order == false, do: nil, else: layers(params, order)
+
       ctx =
         if layers do
           snap = %{epoch: epoch, layers: layers}
@@ -354,14 +357,26 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       ctx =
         if ctx.assigns.opts.map do
-          stats = %{epoch: epoch, layers: stats(params, ctx.assigns.previous, gradients)}
+          gap = Tycho.Kino.Relay.gap(epoch, ctx.assigns.previous_epoch)
+          layers = stats(params, ctx.assigns.previous, gradients) |> per_epoch(gap)
+          stats = %{epoch: epoch, layers: layers}
           broadcast_event(ctx, "stats", stats)
-          assign(ctx, stats: [stats | ctx.assigns.stats], previous: params)
+          assign(ctx, stats: [stats | ctx.assigns.stats], previous: params, previous_epoch: epoch)
         else
           ctx
         end
 
       {:noreply, ctx}
+    end
+
+    # When epochs were skipped, the change since the one before, per epoch.
+    defp per_epoch(layers, 1), do: layers
+
+    defp per_epoch(layers, gap) do
+      Map.new(layers, fn
+        {name, %{update: u} = s} when is_number(u) -> {name, %{s | update: u / gap}}
+        other -> other
+      end)
     end
 
     defp stats(params, previous, gradients) do

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+* `Tycho.Report`: the report of a training whose loss became NaN said `completed` at the
+  top, with no table of metrics and no curve, and no word of NaN before the diagnosis
+  further down; it now says "NaN at epoch 3" beside the status, gives the last value
+  and when it was lost in the table, and above the curve. A run resumed from a checkpoint
+  or a branch said "5 of 8 epochs" when it trained to the end: it says "epochs 3 to 7"
+  (the runs table no longer adds "/8" to those either). The network panel
+  (`Tycho.Kino.Graph`) kept at least 20 epochs of every weight: the report of a network
+  of 270,000 weights was 52 MB, and one of 3,000 epochs took two minutes. The report now
+  draws the network at as many epochs as fit in about half a million weights (the last
+  one always): 4 MB and 7 MB, the second written in 18 seconds. In a notebook, the panel
+  turned every weight into lists in the training's own process at each epoch; it now
+  does it in its own process, behind a relay that skips epochs when it is behind, as the
+  other panels of weights do, rounding them five times faster. `smoothing:` and `max_points:` that
+  are not numbers were taken (as 0.99, or as no limit), `max_points: 0` and a run that is
+  not one failed deep inside, and a folder for the recording or for the report raised
+  `File.Error`; they all raise with what to give.
 * Python: in a distributed training (`torchrun`, Lightning or the Hugging Face Trainer on
   several processes), each process read Pause, Stop and the learning rate on its own, a few
   steps apart: a Stop ended one process while the others waited for it forever (with two or

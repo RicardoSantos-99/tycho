@@ -149,6 +149,12 @@ defmodule Tycho.Kino.GraphTest do
       assert_broadcast_event(widget, "stats", %{epoch: 1, layers: %{"conv_0" => second}})
       assert_in_delta second.update, 0.1, 0.01
 
+      # Epochs skipped (a widget behind the training): the change per epoch.
+      further = put_in(params, ["conv_0", "kernel"], Nx.broadcast(0.715, {3, 3, 1, 4}))
+      Tycho.emit(%{}, %{type: :epoch, epoch: 4, params: further})
+      assert_broadcast_event(widget, "stats", %{epoch: 4, layers: %{"conv_0" => third}})
+      assert_in_delta third.update, 0.3 / 3, 0.01
+
       Tycho.emit(%{}, %{type: :start})
       assert_broadcast_event(widget, "reset", _)
       Tycho.stop(:test_conv)

@@ -170,6 +170,85 @@ defmodule Tycho.ReportTest do
     assert Enum.map(sections, & &1["id"]) == ~w(diagnosis health performance)
   end
 
+  test "odd inputs raise with what to give", %{tmp_dir: dir} do
+    path = record_run(dir)
+    [run] = Runs.list(dir)
+
+    for {opts, message} <- [
+          {[smoothing: "abc"], ~r/smoothing: is a number from 0/},
+          {[smoothing: 1], ~r/smoothing: is a number from 0/},
+          {[smoothing: -0.1], ~r/smoothing: is a number from 0/},
+          {[max_points: 0], ~r/max_points: is a positive integer, got: 0/},
+          {[max_points: "10"], ~r/max_points: is a positive integer/},
+          {[max_points: 2.5], ~r/max_points: is a positive integer/},
+          {[title: %{}], ~r/title: is a string/},
+          {[analyses: %{}], ~r/unknown analysis %\{\}/}
+        ] do
+      assert_raise ArgumentError, message, fn -> Report.html(run, opts) end
+    end
+
+    # nil is the default.
+    page = Report.html(run, smoothing: nil, max_points: nil, title: 42)
+    assert script(page, "tv-report")["smoothing"] == 0.6
+    assert script(page, "tv-report")["title"] == "42"
+
+    for other <- [nil, 42, %{name: "adam"}, String.to_charlist(path)] do
+      assert_raise ArgumentError, ~r/a run \(of Tycho.Runs.list\/1\) or a recording's path/, fn ->
+        Report.html(other)
+      end
+    end
+
+    assert_raise ArgumentError, ~r/is a folder: give one of its recordings/, fn ->
+      Report.html(dir)
+    end
+
+    assert_raise ArgumentError, ~r/is a folder: give the file to write/, fn ->
+      Report.write(run, dir)
+    end
+
+    assert_raise ArgumentError, ~r/the path of the file to write, got: 42/, fn ->
+      Report.write(run, 42)
+    end
+
+    # A run without a file has no events for the widgets.
+    page = Report.html(%{run | path: nil})
+    assert script(page, "tv-report")["sections"] == []
+  end
+
+  test "the network with every weight, at as many epochs as fit", %{tmp_dir: dir} do
+    epochs = fn name, units ->
+      topology = Tycho.Topology.new(8, [{units, :relu}, {units, :relu}, {1, :linear}])
+      path = Path.join(dir, "#{name}.tycho")
+      Tycho.record(path, run: name, model: topology)
+
+      params =
+        for {{i, o}, l} <- Enum.with_index([{8, units}, {units, units}, {units, 1}]), into: %{} do
+          {"dense_#{l}",
+           %{"kernel" => Nx.broadcast(0.5, {i, o}), "bias" => Nx.broadcast(0.0, {o})}}
+        end
+
+      Tycho.emit(%{}, %{run: name, type: :start, epochs: 4})
+
+      for e <- 0..3,
+          do: Tycho.emit(%{"loss" => 1.0}, %{run: name, type: :epoch, epoch: e, params: params})
+
+      Tycho.emit(%{}, %{run: name, type: :done, status: :completed, epoch: 3})
+      Process.sleep(100)
+
+      page = Report.html(path, analyses: [:graph])
+      graph = script(page, "tv-p-graph")
+      # The map of the layers keeps every epoch; the weights, those that fit.
+      assert length(graph["stats"]) == 4
+      Enum.map(graph["history"], & &1["epoch"])
+    end
+
+    # 8 x 40 x 40 x 1: 2,081 weights, every epoch. 8 x 440 x 440 x 1: 198,441, two of them,
+    # the first and the last. 8 x 800 x 800 x 1: 648,801, the last only.
+    assert epochs.("small", 40) == [0, 1, 2, 3]
+    assert epochs.("wide", 440) == [0, 3]
+    assert epochs.("wider", 800) == [3]
+  end
+
   test "JSON for the page" do
     json = fn term -> term |> Tycho.JSON.encode() |> IO.iodata_to_binary() end
 

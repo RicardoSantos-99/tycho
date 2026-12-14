@@ -307,8 +307,10 @@ class DistributedTest(unittest.TestCase):
             if p.poll() is None:  # a process waiting for the others forever, and its group
                 os.killpg(p.pid, 9)
         self.assertEqual(p.returncode, 0, out.decode())
-        ends = sorted(line for line in out.decode().splitlines() if line.startswith("end "))
-        self.assertEqual(len(ends), 2, out.decode())
+        ends = []
+        for rank in (0, 1):
+            with open("%s.end%d" % (self.path, rank)) as f:
+                ends.append(f.read())
         # The same step, the same rate, the same weights.
         self.assertEqual(ends[0].split()[2:], ends[1].split()[2:])
         self.assertIn("0.02", ends[0])
@@ -335,7 +337,10 @@ for step in range(100000):
         break
 run.done()
 weights = sum(float(p.double().sum()) for p in model.parameters())
-print("end", dist.get_rank(), run.steps, opt.param_groups[0]["lr"], repr(weights), flush=True)
+# Each in its own file: two prints on one output may come mixed.
+with open("%%s.end%%d" %% (%(path)r, dist.get_rank()), "w") as f:
+    f.write(" ".join(map(str, ["end", dist.get_rank(), run.steps, opt.param_groups[0]["lr"],
+                                 repr(weights)])))
 dist.destroy_process_group()
 """
 

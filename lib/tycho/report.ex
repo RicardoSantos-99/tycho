@@ -23,8 +23,13 @@ defmodule Tycho.Report do
   picture of the end of the run: the widgets' controls that ask the server for
   something (a Stop button, another epoch of a slider that the widget did not keep)
   do nothing there. Of a long run, the weights and gradients are shown at 60 epochs at
-  most, evenly spread, the first and the last among them: the same ones every time. The widgets need Kino in the project (`{:kino, "~> 0.14"}`, or
-  `kino_vega_lite`); without it the report has the header and the curves only.
+  most, evenly spread, the first and the last among them: the same ones every time. The
+  network drawn with every weight keeps fewer when it is large, as many as fit in about
+  half a million weights (the last epoch always): a network of 270,000 weights is drawn
+  at its last epoch only. A metric that became NaN or infinite is said so, with the epoch,
+  at the top, in the table and above its curve. The widgets need Kino in the project
+  (`{:kino, "~> 0.14"}`, or `kino_vega_lite`); without it the report has the header and
+  the curves only.
 
   Options:
     * `:run`: the name of the run, when a file holds several (default: the last one);
@@ -32,7 +37,8 @@ defmodule Tycho.Report do
     * `:analyses`: which widgets to include, from `:diagnosis`, `:health`, `:histograms`,
       `:gradient_flow`, `:performance`, `:generations`, `:graph` (default: every one
       the run has the events for);
-    * `:smoothing`: of the curves by step, as in `Tycho.Kino.Compare` (default 0.6);
+    * `:smoothing`: of the curves by step, as in `Tycho.Kino.Compare`, from 0 (none) to
+      below 1 (default 0.6);
     * `:max_points`: points kept per curve by step (default 2000).
   """
 
@@ -55,6 +61,10 @@ defmodule Tycho.Report do
   # Of the epochs whose weights were recorded, those the panels of weights show at most.
   @epochs_shown 60
 
+  # The network drawn with every weight, at as many epochs as fit in this many numbers
+  # (about 10 bytes each in the file): the last one always, the first when two fit.
+  @graph_numbers 500_000
+
   @options ~w(run title analyses smoothing max_points)a
 
   @doc """
@@ -62,6 +72,17 @@ defmodule Tycho.Report do
   returns `path`. See the module documentation for the options.
   """
   def write(run, path, opts \\ []) do
+    unless is_binary(path),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Report.write/3: the path of the file to write, got: #{inspect(path)}"
+        )
+
+    if File.dir?(path),
+      do:
+        raise(ArgumentError, "Tycho.Report.write/3: #{path} is a folder: give the file to write")
+
     html = html(run, opts)
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, html)
@@ -73,11 +94,11 @@ defmodule Tycho.Report do
     Tycho.Args.options!(opts, @options, "Tycho.Report")
     run = resolve(run, opts[:run])
     kinds = widgets(run, opts[:analyses])
-    title = opts[:title] || to_string(run.name || "run")
+    title = title!(opts[:title]) || to_string(run.name || "run")
 
     shown = for kind <- kinds, do: {kind, @widgets[kind]}
 
-    steps = steps(run, Keyword.get(opts, :max_points, 2000))
+    steps = steps(run, positive!(opts[:max_points], :max_points) || 2000)
     directions = Run.directions(Map.keys(steps), run.modes)
 
     header = %{
@@ -85,7 +106,7 @@ defmodule Tycho.Report do
       generated_at: DateTime.utc_now(),
       run: run |> Run.to_json() |> Map.update!(:directions, &Map.merge(directions, &1)),
       steps: steps,
-      smoothing: opts |> Keyword.get(:smoothing, 0.6) |> max(0.0) |> min(0.99),
+      smoothing: smoothing!(opts[:smoothing]),
       sections: for({kind, {_, t}} <- shown, do: %{id: to_string(kind), title: t})
     }
 
@@ -116,6 +137,11 @@ defmodule Tycho.Report do
   end
 
   def resolve(path, name) when is_binary(path) do
+    if File.dir?(path) do
+      raise ArgumentError,
+            "#{path} is a folder: give one of its recordings, or a run of Tycho.Runs.list/1"
+    end
+
     runs = Runs.read(path)
 
     found =
@@ -133,6 +159,37 @@ defmodule Tycho.Report do
       raise ArgumentError, "no run #{if name, do: "named #{inspect(name)} "}in #{path} (#{has})"
   end
 
+  def resolve(other, _name) do
+    raise ArgumentError,
+          "Tycho.Report: a run (of Tycho.Runs.list/1) or a recording's path, got: #{inspect(other)}"
+  end
+
+  defp title!(nil), do: nil
+  defp title!(t) when is_binary(t) or is_number(t) or is_atom(t), do: to_string(t)
+
+  defp title!(t),
+    do: raise(ArgumentError, "Tycho.Report: title: is a string, got: #{inspect(t)}")
+
+  defp positive!(nil, _), do: nil
+  defp positive!(n, _) when is_integer(n) and n > 0, do: n
+
+  defp positive!(n, name),
+    do: raise(ArgumentError, "Tycho.Report: #{name}: is a positive integer, got: #{inspect(n)}")
+
+  # Of the curves by step: 0 is none, and 1 would be a flat line at the first value.
+  defp smoothing!(nil), do: 0.6
+  defp smoothing!(a) when is_number(a) and a >= 0 and a < 1, do: a * 1.0
+
+  defp smoothing!(a),
+    do:
+      raise(
+        ArgumentError,
+        "Tycho.Report: smoothing: is a number from 0 (none) to below 1, got: #{inspect(a)}"
+      )
+
+  # A run with no file has no events to feed the widgets.
+  defp widgets(%Run{path: nil}, _wanted), do: []
+
   defp widgets(run, wanted) do
     available = Run.analyses(run) -- [:curves]
     kinds = if wanted, do: Enum.map(List.wrap(wanted), &kind!/1), else: available
@@ -143,7 +200,8 @@ defmodule Tycho.Report do
   end
 
   defp kind!(kind) do
-    Enum.find(Keyword.keys(@widgets), &(to_string(&1) == to_string(kind))) ||
+    ((is_atom(kind) or is_binary(kind)) &&
+       Enum.find(Keyword.keys(@widgets), &(to_string(&1) == to_string(kind)))) ||
       raise ArgumentError,
             "unknown analysis #{inspect(kind)}; expected one of #{inspect(Keyword.keys(@widgets))}"
   end
@@ -206,13 +264,33 @@ defmodule Tycho.Report do
     try do
       feed(run, as, base)
       apply(Tycho.Kino.Relay, :release, [relays])
-      Map.new(widgets, fn {kind, widget} -> {kind, connect(widget)} end)
+      Map.new(widgets, fn {kind, widget} -> {kind, fit(kind, connect(widget))} end)
     after
       for {kind, widget} <- widgets do
         Tycho.stop({base, kind})
         apply(Kino, :terminate_child, [widget.pid])
       end
     end
+  end
+
+  defp fit(:graph, %{history: [first | _] = history} = payload) do
+    per =
+      Enum.sum(for l <- first.layers, do: length(List.flatten(l.kernel)) + length(l.bias || []))
+
+    keep = max(1, div(@graph_numbers, max(per, 1)))
+    %{payload | history: spread(history, keep)}
+  end
+
+  defp fit(_kind, payload), do: payload
+
+  # `keep` of `list`, evenly spread, the last one always and the first when two are kept.
+  defp spread(list, keep) when length(list) <= keep, do: list
+  defp spread(list, 1), do: [List.last(list)]
+
+  defp spread(list, keep) do
+    n = length(list) - 1
+    at = MapSet.new(0..(keep - 1), &round(&1 * n / (keep - 1)))
+    for {x, i} <- Enum.with_index(list), i in at, do: x
   end
 
   # The run's events, to the report's widgets only: straight to their listeners, not

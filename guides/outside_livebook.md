@@ -57,9 +57,16 @@ network. Those are the notebook's own widgets, fed the run's events and kept as 
 look at the end, with their JavaScript inside the file: it opens offline, can be
 attached to an issue or a pull request, and needs nothing installed to read.
 
+A metric that became NaN or infinite is said so at the top, in the table of metrics and
+above its curve, with the epoch it happened at. A run resumed from a checkpoint, or a
+branch, says which epochs it trained ("epochs 3 to 7").
+
 The report is a picture of the end of the run: the widgets can be explored (hover,
 sliders over the epochs they kept, tabs) but not asked for something new, since there
-is no server behind them. The widgets need Kino in the project, even in a script
+is no server behind them. Of a long run, the weights are shown at 60 epochs at most, and
+the network drawn with every weight at as many as fit in about half a million weights, so
+that the file stays a few megabytes: a run of 3,000 epochs recorded in 309 MB gives a
+report of 7 MB, written in 18 seconds. The widgets need Kino in the project, even in a script
 (`{:kino, "~> 0.14"}`); without it the report has the header and the curves.
 
 Options: `run:` (which run of a file), `title:`, `analyses:` (a subset), `smoothing:` and

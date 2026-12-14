@@ -687,6 +687,53 @@ defmodule Tycho.BrowserTest do
     assert result["widgets"]["report"]["painted"] >= 2
   end
 
+  test "a report says what became NaN, and the epochs a resumed run trained", %{tmp_dir: dir} do
+    page = fn name, start, epochs ->
+      path = Path.join(dir, "#{name}.tycho")
+      Tycho.record(path, run: name)
+      Tycho.emit(%{}, %{run: name, type: :start, epoch: start, epochs: 6})
+
+      for {e, loss} <- epochs do
+        Tycho.emit(%{"loss" => loss, "validation_loss" => 0.5}, %{
+          run: name,
+          type: :epoch,
+          epoch: e
+        })
+      end
+
+      Tycho.emit(%{}, %{run: name, type: :done, status: :completed, epoch: 5})
+      Process.sleep(100)
+      html = Tycho.Report.html(path, analyses: [])
+      file = Path.join(dir, "#{name}.html")
+
+      File.write!(
+        file,
+        String.replace(html, "<body>", ~s(<body data-test="true">), global: false)
+      )
+
+      result = chrome(file)
+      assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+      result["widgets"]["report"]["content"]
+    end
+
+    late = page.("late", 0, [{0, 1.0}, {1, 0.5}, {2, :nan}, {3, :nan}, {4, :nan}, {5, :nan}])
+    assert late =~ "late completed NaN at epoch 2"
+    assert late =~ "6 epochs"
+    # The table: the last value, the best before, and when it was lost; the curve too.
+    assert late =~ ~r/loss NaN 0\.5 epoch 1 NaN from epoch 2/
+    assert late =~ "loss NaN from epoch 2"
+
+    # Resumed after epoch 2: three epochs, to the end planned.
+    resumed = page.("resumed", 3, [{3, 0.4}, {4, 0.3}, {5, 0.2}])
+    assert resumed =~ "epochs 3 to 5"
+    refute resumed =~ "of 6"
+    refute resumed =~ "NaN"
+
+    # Stopped after its first: one of the epochs planned.
+    stopped = page.("stopped", 3, [{3, 0.4}])
+    assert stopped =~ "epoch 3 of 6"
+  end
+
   # The page, in Chrome, as many times as needed: the widgets that ask their server for
   # something when they open (the maps of an example, a projection's history) are
   # answered here, by the widget's own server, and the page is loaded again with the
