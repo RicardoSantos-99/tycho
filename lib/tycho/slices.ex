@@ -12,6 +12,7 @@ defmodule Tycho.Slices do
       Tycho.Slices.result(tracker).findings
 
       # after training, on predictions you have
+      state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
       Tycho.Slices.find(Axon.predict(model, state, x_test), y_test, x_test)
 
   An average hides who pays for it: a model 95% right can be 70% right on the class

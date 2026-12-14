@@ -3,6 +3,11 @@
 ## Unreleased
 
 * The Python package is on PyPI: `pip install tycho-ml` (it is imported as `tycho`).
+* `Tycho.Axon.model_state/1`: the weights from what `Axon.Loop.run/4` returned for a
+  trainer. Axon 0.9 returns the loop's state, which `Axon.predict/4` does not take, where
+  Axon 0.8 returned the weights; the examples that predicted after training (the
+  calibration, slices, regression and threshold guides and docs) broke on Axon 0.9 and now
+  take the weights with it.
 * `Tycho.Axon.attach/2`: the step of an epoch event (and of a checkpoint or a change) was
   that of the last step event, up to `every - 1` steps behind (with `every: 100` and 6 steps
   per epoch, every epoch said step 0); it is now the step the epoch ends on. A training

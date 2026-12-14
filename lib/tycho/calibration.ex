@@ -11,6 +11,7 @@ defmodule Tycho.Calibration do
       result.findings      # what stands out, in words
 
       # after training, on predictions you have
+      state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
       Tycho.Calibration.observe(Axon.predict(model, state, x_test), y_test).findings
 
   `Tycho.Kino.Calibration` draws the same, live.
@@ -453,6 +454,7 @@ defmodule Tycho.Calibration do
   probabilities, with the temperature that would fix it (`:temperature`, see
   `temperature/3`) and what they say in words (`:findings`, as in `analyze/1`).
 
+      state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
       Tycho.Calibration.observe(Axon.predict(model, state, x_test), y_test).findings
   """
   def observe(probs, labels, opts \\ []) do

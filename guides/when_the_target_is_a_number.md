@@ -139,6 +139,7 @@ Tycho.Regression.stop(tracker)
 For a model already trained, on predictions you have:
 
 ```elixir
+state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
 Tycho.Regression.find(Axon.predict(model, state, x_test), y_test, x_test, features: names).findings
 ```
 

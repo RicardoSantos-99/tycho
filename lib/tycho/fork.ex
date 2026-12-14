@@ -809,13 +809,7 @@ defmodule Tycho.Fork do
         |> Tycho.Axon.attach(attach)
         |> Tycho.Checkpoint.resume(snapshot)
         |> Axon.Loop.run(data, %{}, epochs: job.epochs)
-
-      # Axon 0.9 returns the loop's state when it was halted.
-      model_state =
-        case model_state do
-          %Axon.Loop.State{step_state: %{model_state: ms}} -> ms
-          other -> other
-        end
+        |> Tycho.Axon.model_state()
 
       {model_state, model_state}
     end

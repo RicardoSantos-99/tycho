@@ -167,10 +167,17 @@ GPU memory. Convolutional networks are slow on the default backend: use EXLA
 ## Axon 0.9
 
 Axon 0.9 changed `Axon.Loop.run/4`: it returns the loop state instead of the model
-state, and fires no event when the loop returns. Tycho still sends its `:done` event
-after the last epoch and when `Tycho.Control` stops the run. If something else halts
-the loop, such as `Axon.Loop.early_stop/3`, run it with `Tycho.Axon.run/4` instead
-of `Axon.Loop.run/4` to get the event.
+state, which `Axon.predict/4` does not take, and fires no event when the loop returns.
+`Tycho.Axon.model_state/1` gives the weights from what it returned, on Axon 0.8 and 0.9:
+
+```elixir
+trained = Axon.Loop.run(loop, data, Axon.ModelState.empty(), epochs: 30)
+Axon.predict(model, Tycho.Axon.model_state(trained), x_test)
+```
+
+Tycho still sends its `:done` event after the last epoch and when `Tycho.Control` stops
+the run. If something else halts the loop, such as `Axon.Loop.early_stop/3`, run it with
+`Tycho.Axon.run/4` instead of `Axon.Loop.run/4` to get the event.
 
 ## Next
 

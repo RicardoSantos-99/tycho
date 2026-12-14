@@ -571,7 +571,8 @@ shape their widgets need.
 
 Tested with Nx 0.13 and Axon 0.8 (the versions in `mix.lock`) and with Nx 1.1 and
 Axon 0.9 (the newest releases); the CI workflow (`.github/workflows/ci.yml`) runs both. On Axon 0.9,
-`Axon.Loop.run/4` returns the loop state, and a loop halted by another handler (such as
+`Axon.Loop.run/4` returns the loop state (`Tycho.Axon.model_state/1` takes the weights out of
+it, on either version), and a loop halted by another handler (such as
 `Axon.Loop.early_stop/3`) needs `Tycho.Axon.run/4` to send the `:done` event. The
 notebooks pin Axon 0.8.
 

@@ -226,6 +226,7 @@ much; `fn p, t -> t - p end` where it says too little.
 ## After training
 
 ```elixir
+state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
 probs = Axon.predict(model, state, x_test)
 Tycho.Slices.find(probs, y_test, x_test, features: names).findings
 ```

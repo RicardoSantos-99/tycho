@@ -3,6 +3,7 @@ defmodule Tycho.Threshold do
   From which probability on to answer yes: how many of a class each threshold finds, and how
   many false alarms come with them.
 
+      state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
       probs = Axon.predict(model, state, x_val)
 
       best = Tycho.Threshold.choose(probs, y_val, cost: {100, 5})

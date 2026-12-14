@@ -40,6 +40,36 @@ defmodule Tycho.AxonTest do
     assert Nx.shape(g["dense_0"]["kernel"]) == {2, 3}
   end
 
+  test "model_state/1 gives the weights of a trained loop, on Axon 0.8 and 0.9" do
+    x = Nx.tensor([[0.1, 0.2], [0.5, -0.3], [-0.4, 0.8], [0.9, 0.1]])
+    y = Nx.tensor([[1.0], [0.0], [1.0], [0.0]])
+    model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1, activation: :sigmoid)
+    loop = Axon.Loop.trainer(model, :binary_cross_entropy, :sgd, log: 0, seed: 0)
+
+    trained = Axon.Loop.run(loop, [{x, y}], Axon.ModelState.empty(), epochs: 2)
+    state = Tycho.Axon.model_state(trained)
+    assert %Axon.ModelState{} = state
+    assert Nx.shape(Axon.predict(model, state, x)) == {4, 1}
+
+    # Halted by another handler, and given what it already returned.
+    halted =
+      loop
+      |> Axon.Loop.handle_event(:epoch_completed, &{:halt_loop, &1})
+      |> Axon.Loop.run([{x, y}], Axon.ModelState.empty(), epochs: 5)
+
+    assert %Axon.ModelState{} = Tycho.Axon.model_state(halted)
+    assert Tycho.Axon.model_state(state) == state
+
+    # A loop of its own, with no weights in its state.
+    assert_raise ArgumentError, ~r/no weights in its state/, fn ->
+      Tycho.Axon.model_state(%Axon.Loop.State{step_state: %{i: 3}})
+    end
+
+    assert_raise ArgumentError, ~r/what Axon.Loop.run\/4 returns/, fn ->
+      Tycho.Axon.model_state(%{"dense_0" => %{}})
+    end
+  end
+
   test "validation adds validation_loss and the training metrics to epoch events" do
     x = Nx.tensor([[0.1, 0.2], [0.5, -0.3], [-0.4, 0.8], [0.9, 0.1]])
     y = Nx.tensor([[1.0], [0.0], [1.0], [0.0]])

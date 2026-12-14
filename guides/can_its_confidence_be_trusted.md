@@ -47,6 +47,7 @@ Tycho.Calibration.result(tracker).findings
 Or after it, for a model you already have:
 
 ```elixir
+state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
 probs = Axon.predict(model, state, x_test)
 Tycho.Calibration.observe(probs, y_test).findings
 ```
@@ -99,6 +100,7 @@ The widget fits it at every epoch and shows what it would give (the dashed lines
 the temperature chip). To use it:
 
 ```elixir
+state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
 probs_val = Axon.predict(model, state, x_val)
 fit = Tycho.Calibration.temperature(probs_val, Nx.to_flat_list(y_val))
 fit.t                                   # e.g. 1.8

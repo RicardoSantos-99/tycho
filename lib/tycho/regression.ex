@@ -12,6 +12,7 @@ defmodule Tycho.Regression do
       result.findings       # what stands out, in words
 
       # after training, on predictions you have
+      state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
       Tycho.Regression.find(Axon.predict(model, state, x_test), y_test, x_test).findings
 
   `Tycho.Kino.Regression` draws the same, live: predicted × actual, the residuals
@@ -488,6 +489,7 @@ defmodule Tycho.Regression do
   target. With `:inverse`, both are in the units the model is trained on. Without `x` (`nil`)
   the errors are not looked at by feature.
 
+      state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
       Tycho.Regression.find(Axon.predict(model, state, x_test), y_test, x_test,
         features: names
       ).findings

@@ -89,7 +89,9 @@ if Code.ensure_loaded?(Axon) do
     Axon 0.9 fires no event when the loop returns. There the `:done` event goes out after
     the last epoch or when `Tycho.Control` stops the run; if something else halts the
     loop (`Axon.Loop.early_stop/3`, your own handler), run it with `run/4` instead of
-    `Axon.Loop.run/4` to get the event. On Axon 0.8 both work the same.
+    `Axon.Loop.run/4` to get the event. On Axon 0.8 both work the same. Axon 0.9 also
+    returns the loop's state where Axon 0.8 returned the weights: `model_state/1` takes
+    them from either.
 
     The `"loss"` in the events is the mean loss of the interval: of the last `:every`
     steps in step events and of the epoch in epoch events. (Axon's own log shows the mean
@@ -165,6 +167,41 @@ if Code.ensure_loaded?(Axon) do
 
     defp ended(_, :status), do: :completed
     defp ended(_, :epoch), do: nil
+
+    @doc """
+    The weights a training ended with, for `Axon.predict/4`, from what `Axon.Loop.run/4`
+    (or `run/4`) returned for a loop of `Axon.Loop.trainer/4`: on Axon 0.9 that is the
+    loop's state, which `Axon.predict/4` does not take, and on Axon 0.8 the weights
+    themselves, which it returns as they are.
+
+        trained = Axon.Loop.run(loop, data, Axon.ModelState.empty(), epochs: 30)
+        state = Tycho.Axon.model_state(trained)
+        Axon.predict(model, state, x_test)
+    """
+    def model_state(%Axon.Loop.State{step_state: %{model_state: model_state}}),
+      do: model_state
+
+    def model_state(%Axon.ModelState{} = model_state), do: model_state
+
+    def model_state(%Axon.Loop.State{} = state),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Axon.model_state/1: this loop has no weights in its state (a loop of " <>
+            "your own?); its metrics are in .metrics, got a step state with: " <>
+            inspect(
+              if is_map(state.step_state), do: Map.keys(state.step_state), else: state.step_state
+            )
+        )
+
+    def model_state(other),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Axon.model_state/1 takes what Axon.Loop.run/4 returns for a trainer " <>
+            "(the loop's state on Axon 0.9, the weights on Axon 0.8), got: " <>
+            inspect(other, limit: 5)
+        )
 
     def attach(%Axon.Loop{} = loop, opts \\ []) do
       Tycho.Args.options!(
@@ -1114,7 +1151,7 @@ if Code.ensure_loaded?(Axon) do
           by_parts = Nx.Defn.jit(&loss_by_parts(loss, &1, &2))
 
           measure = fn %{step_state: step_state, metrics: train_metrics} ->
-            pred = predict_batched(predict, model_state(step_state), x)
+            pred = predict_batched(predict, step_weights(step_state), x)
 
             measured =
               metric_fns(metrics, train_metrics)
@@ -1126,7 +1163,7 @@ if Code.ensure_loaded?(Axon) do
 
           probe = fn %{step_state: step_state} ->
             tried(:validation, fn rows ->
-              loss.(rows.(y), predict.(model_state(step_state), rows.(x)))
+              loss.(rows.(y), predict.(step_weights(step_state), rows.(x)))
             end)
           end
 
@@ -1482,7 +1519,7 @@ if Code.ensure_loaded?(Axon) do
     def weights_before(nil), do: {:ok, nil}
 
     def weights_before(step_state) do
-      {:ok, Tycho.Checkpoint.copy(model_state(step_state))}
+      {:ok, Tycho.Checkpoint.copy(step_weights(step_state))}
     rescue
       e in RuntimeError ->
         {:error,
@@ -1587,7 +1624,7 @@ if Code.ensure_loaded?(Axon) do
       {seconds(now() - t), result}
     end
 
-    defp model_state(%{model_state: state}), do: state
+    defp step_weights(%{model_state: state}), do: state
 
     # Axon >= 0.7 keeps an %Axon.ModelState{}; older versions, a plain map.
     defp params(%{model_state: %{data: data}}), do: copy(data)
