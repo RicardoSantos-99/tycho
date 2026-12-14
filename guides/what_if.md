@@ -48,10 +48,14 @@ loop |> Tycho.Checkpoint.resume(best) |> Axon.Loop.run(data, %{}, epochs: 10)
 ```
 
 `resume/2` sets a loop built like the original to train on from the epoch after the
-checkpoint. The loss goes on from where it was; the learning rate is the checkpoint's.
+checkpoint, and `epochs: 10` trains 10 more. The training goes on as the one that was not
+stopped: the same losses and weights, to the last bit, when the data comes in the same order
+(measured with Adam, SGD with momentum, a schedule, dropout and batch normalization). The
+learning rate is the checkpoint's.
 
 Early in a training almost every epoch is the best so far: each keeps a checkpoint,
-about three times the size of the weights for Adam. Record with `params: false` to keep
+about three times the size of the weights for Adam. An epoch whose metric is NaN is never the
+best, and a `best:` metric the epochs do not have keeps nothing, which the log says. Record with `params: false` to keep
 the weights of the other epochs out of the file. A checkpoint is kept only where its
 event is recorded: without a recording, `Tycho.Checkpoint` has nothing to load. A
 follower (`Tycho.Remote`) receives the checkpoints only with `params: true`.

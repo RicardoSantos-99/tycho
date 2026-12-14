@@ -114,6 +114,126 @@ defmodule Tycho.CheckpointTest do
     end
   end
 
+  test "a training resumed from a checkpoint goes on as the one that was not stopped",
+       %{tmp_dir: dir} do
+    {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {96, 4})
+    y = Nx.sum(x, axes: [1], keep_axes: true)
+
+    data =
+      Enum.zip(Nx.to_batched(x, 32) |> Enum.to_list(), Nx.to_batched(y, 32) |> Enum.to_list())
+
+    model =
+      Axon.input("x", shape: {nil, 4})
+      |> Axon.dense(8, activation: :relu)
+      |> Axon.dropout(rate: 0.3)
+      |> Axon.dense(1)
+
+    loop = fn run, opts ->
+      model
+      |> Axon.Loop.trainer(:mean_squared_error, Polaris.Optimizers.adam(learning_rate: 1.0e-2),
+        log: 0,
+        seed: 2
+      )
+      |> Tycho.Axon.attach([run: run, every: 100] ++ opts)
+    end
+
+    path = Path.join(dir, "same.tycho")
+
+    whole =
+      loop.("whole", checkpoint: [every: 1], record: path)
+      |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 5)
+      |> Tycho.Axon.model_state()
+
+    Process.sleep(100)
+    kept = Checkpoint.load(path, epoch: 1)
+
+    # epochs: 3 is three more: 2, 3 and 4, as the whole training ended.
+    resumed =
+      loop.("resumed", [])
+      |> Checkpoint.resume(kept)
+      |> Axon.Loop.run(data, %{}, epochs: 3)
+      |> Tycho.Axon.model_state()
+
+    numbers = fn state ->
+      for {layer, ps} <- Enum.sort(state.data),
+          {name, t} <- Enum.sort(ps),
+          do: {layer, name, Nx.to_flat_list(t)}
+    end
+
+    assert numbers.(resumed) == numbers.(whole)
+  end
+
+  test "the best checkpoint skips what is not a number, and says when its metric is missing",
+       %{tmp_dir: dir} do
+    %{data: data, build: build} = setup_data()
+    path = Path.join(dir, "nan.tycho")
+
+    Tycho.listen(:blow_up, fn _, meta ->
+      if meta.type == :epoch and meta.run == "n" and meta.epoch == 1,
+        do: Tycho.Control.change("n", {:learning_rate, 1.0e30})
+    end)
+
+    build.(%{})
+    |> Tycho.Axon.attach(run: "n", checkpoint: true, record: path)
+    |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 4)
+
+    Tycho.stop(:blow_up)
+    Process.sleep(100)
+    losses = for {m, meta} <- events(path, "n", :epoch), do: {meta.epoch, m["loss"]}
+    assert [{0, a}, {1, b}, {2, _}, {3, nan}] = losses
+    assert is_number(a) and is_number(b) and not is_number(nan)
+    assert Enum.map(Checkpoint.list(path), & &1.epoch) == [0, 1]
+    assert Checkpoint.load(path).epoch == 1
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        build.(%{})
+        |> Tycho.Axon.attach(run: "t", checkpoint: [best: "validation_los"], record: path)
+        |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 2)
+
+        Process.sleep(100)
+      end)
+
+    assert log =~ ~s(the epochs have no "validation_los". They have: "loss")
+    assert length(String.split(log, "keeps no checkpoint")) == 2
+
+    assert_raise ArgumentError, ~r/only when its metric is in the epochs/, fn ->
+      Checkpoint.load(path, run: "t")
+    end
+  end
+
+  test "odd checkpoints and options are refused with what to give", %{tmp_dir: dir} do
+    %{build: build} = setup_data()
+
+    for {given, message} <- [
+          {[best: 3], ~r/best: is true or the name of a metric, got: 3/},
+          {[best: false], ~r/keeps nothing: give best: or every:/}
+        ] do
+      assert_raise ArgumentError, message, fn ->
+        Tycho.Axon.attach(build.(%{}), checkpoint: given)
+      end
+    end
+
+    assert_raise ArgumentError, ~r/takes a checkpoint, from load/, fn ->
+      Checkpoint.model_state(nil)
+    end
+
+    assert_raise ArgumentError, ~r/an Axon loop and a checkpoint from load/, fn ->
+      Checkpoint.resume(build.(%{}), nil)
+    end
+
+    assert_raise ArgumentError, ~r/has no state \(list\/2 leaves it out\)/, fn ->
+      Checkpoint.resume(build.(%{}), %{epoch: 1, reason: :best, metric: nil})
+    end
+
+    text = Path.join(dir, "text.tycho")
+    File.write!(text, "hello")
+
+    assert_raise ArgumentError, ~r/it has none: not a recording/, fn ->
+      Checkpoint.load(text)
+    end
+  end
+
   test "a learning rate that cannot change says why" do
     %{data: data, model: model} = setup_data()
     parent = self()

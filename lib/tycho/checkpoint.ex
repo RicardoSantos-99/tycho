@@ -14,13 +14,27 @@ defmodule Tycho.Checkpoint do
       best = Tycho.Checkpoint.load("runs/adam.tycho", epoch: :best)
       Axon.predict(model, Tycho.Checkpoint.model_state(best), x)
 
-      # train on from there: the loop as built before, then the remaining epochs
+      # train on from there: the loop as built before, and 20 more epochs
       loop |> Tycho.Checkpoint.resume(best) |> Axon.Loop.run(data, %{}, epochs: 20)
+
+  Trained on from a checkpoint, a training goes on as the one that was not stopped: the same
+  losses and the same weights, to the last bit, with Adam, SGD with momentum, a learning rate
+  schedule, dropout and batch normalization (on Axon 0.8 and 0.9, from the event and from the
+  recording). That holds when the data comes in the same order: a stream that shuffles by a
+  count of its own starts that count again. `epochs: n` is `n` more epochs, counted from the
+  checkpoint's: a training of 8 resumed at epoch 3 ends where it did with `epochs: 4`.
 
   A checkpoint holds the whole step state of the loop (for an Adam optimizer, about
   three times the size of the weights), so `best:` keeps one each time the metric
-  improves: early in a training that is almost every epoch. Record with `params: false`
-  to keep the weights of the other epochs out of the file.
+  improves: early in a training that is almost every epoch (16 of 30 epochs in a regression
+  measured). Record with `params: false` to keep the weights of the other epochs out of the
+  file.
+
+  An epoch whose metric is NaN is never the best: the best stays the last epoch that was a
+  number. A training that is NaN from its first epoch keeps no best checkpoint, and a metric
+  the epochs do not have keeps none either, which the training says once in the log. When the
+  disk fills up, the recording keeps the checkpoints written before; a file cut or damaged
+  gives those before the damage.
 
   ## Options of `Tycho.Axon.attach/2`
 
@@ -102,8 +116,12 @@ defmodule Tycho.Checkpoint do
     else
       have =
         case all do
-          [] -> " (it has none: attach with checkpoint: to keep some)"
-          _ -> " (it has epochs #{all |> Enum.map(& &1.epoch) |> Enum.uniq() |> Enum.join(", ")})"
+          [] ->
+            " (it has none: they are kept with checkpoint: of Tycho.Axon.attach/2, the best " <>
+              "only when its metric is in the epochs and is a number, not NaN)"
+
+          _ ->
+            " (it has epochs #{all |> Enum.map(& &1.epoch) |> Enum.uniq() |> Enum.join(", ")})"
         end
 
       raise ArgumentError, "no checkpoint #{describe(wanted)} in #{path}#{have}"
@@ -144,6 +162,14 @@ defmodule Tycho.Checkpoint do
   def model_state(%{state: %{step_state: %{model_state: ms}}}), do: ms
   def model_state(%{step_state: %{model_state: ms}}), do: ms
 
+  def model_state(other),
+    do:
+      raise(
+        ArgumentError,
+        "Tycho.Checkpoint.model_state/1 takes a checkpoint, from load/2 or the checkpoint of a " <>
+          ":checkpoint event, got: #{inspect(other, limit: 5)}"
+      )
+
   if Code.ensure_loaded?(Axon.Loop.State) do
     @doc """
     The loop (built as the one that was checkpointed: same model, loss and optimizer)
@@ -167,6 +193,22 @@ defmodule Tycho.Checkpoint do
 
     def resume(%Axon.Loop{} = loop, %{step_state: _} = snapshot),
       do: Axon.Loop.from_state(loop, state(snapshot))
+
+    def resume(%Axon.Loop{}, %{epoch: _, reason: _}),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Checkpoint.resume/2: this checkpoint has no state (list/2 leaves it out): " <>
+            "take it with load/2"
+        )
+
+    def resume(loop, other),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Checkpoint.resume/2 takes an Axon loop and a checkpoint from load/2, got: " <>
+            "#{inspect(loop, limit: 3)} and #{inspect(other, limit: 5)}"
+        )
 
     @doc false
     # The loop state to start from: the epoch after the snapshot's.

@@ -599,10 +599,21 @@ if Code.ensure_loaded?(Axon) do
       # Without best:, the best epoch is kept unless only every: is given.
       best =
         case Keyword.get(opts, :best, not Keyword.has_key?(opts, :every)) do
-          true -> :auto
-          false -> nil
-          nil -> nil
-          name when is_binary(name) or is_atom(name) -> to_string(name)
+          true ->
+            :auto
+
+          false ->
+            nil
+
+          nil ->
+            nil
+
+          name when is_binary(name) or is_atom(name) ->
+            to_string(name)
+
+          other ->
+            raise ArgumentError,
+                  "checkpoint: best: is true or the name of a metric, got: #{inspect(other)}"
         end
 
       every = opts[:every]
@@ -612,6 +623,13 @@ if Code.ensure_loaded?(Axon) do
           raise(
             ArgumentError,
             "checkpoint: every: must be a number of epochs, got: #{inspect(every)}"
+          )
+
+      if best == nil and every == nil,
+        do:
+          raise(
+            ArgumentError,
+            "checkpoint: #{inspect(opts)} keeps nothing: give best: or every:, or leave checkpoint: out"
           )
 
       %{best: best, every: every}
@@ -685,6 +703,7 @@ if Code.ensure_loaded?(Axon) do
 
       value = Map.get(measured, name)
       metric = if is_number(value), do: {name, value}
+      if best, do: missing_metric(measured, name, counter, run)
 
       improved =
         if best && is_number(value) do
@@ -704,6 +723,20 @@ if Code.ensure_loaded?(Axon) do
 
         true ->
           :ok
+      end
+    end
+
+    # A best: metric the epochs do not have keeps nothing: said once, with those they have.
+    defp missing_metric(measured, name, counter, {run, _}) do
+      if not Map.has_key?(measured, name) and
+           Process.put({__MODULE__, counter, :missing_metric}, true) == nil do
+        require Logger
+
+        Logger.warning(
+          "Tycho.Axon.attach/2 (run #{inspect(run)}): checkpoint: [best: #{inspect(name)}] keeps " <>
+            "no checkpoint, as the epochs have no #{inspect(name)}. They have: " <>
+            (measured |> Map.keys() |> Enum.sort() |> Enum.map_join(", ", &inspect/1))
+        )
       end
     end
 

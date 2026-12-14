@@ -3,6 +3,15 @@
 ## Unreleased
 
 * The Python package is on PyPI: `pip install tycho-ml` (it is imported as `tycho`).
+* `checkpoint: [best: name]` with a metric the epochs do not have (a typo) kept no checkpoint
+  and said nothing; it now says so once in the log, with the metrics they have.
+  `checkpoint: [best: 3]` failed with a `CaseClauseError` and `[best: false]` alone kept
+  nothing; both raise with what to give. `Tycho.Checkpoint.resume/2` and `model_state/1`
+  given something other than a checkpoint (`nil`, an entry of `list/2`) raise with what to
+  give instead of a `FunctionClauseError`. A file that is not a recording says so.
+* `Tycho.Checkpoint`: the docs say what was measured (a resumed training is the same to the
+  last bit when the data comes in the same order; `epochs: n` is `n` more epochs; NaN is
+  never the best; a full disk or a cut file keeps the checkpoints before).
 * `Tycho.Axon.model_state/1`: the weights from what `Axon.Loop.run/4` returned for a
   trainer. Axon 0.9 returns the loop's state, which `Axon.predict/4` does not take, where
   Axon 0.8 returned the weights; the examples that predicted after training (the

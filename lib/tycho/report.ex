@@ -123,10 +123,14 @@ defmodule Tycho.Report do
         do: runs |> Enum.filter(&(to_string(&1.name) == to_string(name))) |> List.last(),
         else: List.last(runs)
 
+    has =
+      case runs do
+        [] -> "it has none: not a recording, or nothing was written to it yet"
+        _ -> "it has: #{runs |> Enum.map(&inspect(&1.name)) |> Enum.join(", ")}"
+      end
+
     found ||
-      raise ArgumentError,
-            "no run #{if name, do: "named #{inspect(name)} "}in #{path} " <>
-              "(it has: #{runs |> Enum.map(&inspect(&1.name)) |> Enum.join(", ")})"
+      raise ArgumentError, "no run #{if name, do: "named #{inspect(name)} "}in #{path} (#{has})"
   end
 
   defp widgets(run, wanted) do
