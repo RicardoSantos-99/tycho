@@ -18,7 +18,8 @@ defmodule Tycho.Terminal do
       ■ mnist completed in 4.1 s · best val_loss 0.1322 (epoch 1)
 
   One line per epoch with its metrics, a sparkline of the loss over the epochs, the
-  epoch's duration and the time left; the problems `Tycho.Health` finds, and the
+  epoch's duration and the time left (estimated as `Tycho.Kino.Progress` does: after the
+  first epoch, which carries the compilation, it is too long); the problems `Tycho.Health` finds, and the
   findings that calibration, regression and slices report (`Tycho.Diagnosis`), when they appear;
   the changes made while it trains (`Tycho.Control.change/2`: `↳ learning rate 0.001 →
   0.0005`); and a last line when the run ends. On an interactive terminal a progress bar
@@ -130,6 +131,8 @@ defmodule Tycho.Terminal do
       last_step: nil,
       done_epochs: 0,
       held: 0,
+      ends: [],
+      generation: nil,
       losses: [],
       history: [],
       modes: %{},
@@ -183,9 +186,15 @@ defmodule Tycho.Terminal do
     end
   end
 
+  # A genetic algorithm's generation, then the weights of its best as an epoch of the same
+  # number: the generation's line is enough.
+  defp handle(:epoch, %{generation: n} = run, _m, %{epoch: n}, _now, _config, _name)
+       when n != nil,
+       do: {run, []}
+
   defp handle(:epoch, run, m, meta, now, config, _name) do
     epoch = meta[:epoch]
-    held = round(1000 * (meta[:held] || 0))
+    held = if is_number(meta[:held]) and meta[:held] > 0, do: round(1000 * meta[:held]), else: 0
     took = now - run.epoch_started - held
     numbers = numbers(m, config)
     loss = Map.get(numbers, "loss")
@@ -199,12 +208,13 @@ defmodule Tycho.Terminal do
       | epoch_started: now,
         done_epochs: run.done_epochs + 1,
         held: run.held + held,
+        ends: Enum.take([now - run.held - held | run.ends], Tycho.TimeLeft.kept()),
         losses: losses,
         steps_per_epoch: steps_per_epoch,
         history: run.history ++ [{epoch, numbers}]
     }
 
-    left = eta(run, now)
+    left = eta(run)
 
     line = [
       color(config, :green, "✓ "),
@@ -225,7 +235,7 @@ defmodule Tycho.Terminal do
     numbers = numbers(m, config)
     text = numbers |> Enum.sort() |> Enum.map_join("  ", fn {k, v} -> "#{short(k)} #{num(v)}" end)
 
-    {run,
+    {%{run | generation: meta[:generation]},
      [clear(run), color(config, :green, "✓ "), "generation #{meta[:generation]}  ", text, "\n"]}
   end
 
@@ -315,12 +325,11 @@ defmodule Tycho.Terminal do
   defp clear(%{bar: true}), do: "\r\e[2K"
   defp clear(_), do: []
 
-  defp eta(%{epochs: total, done_epochs: done} = run, now) when is_integer(total) and done > 0 do
-    left = total - done
-    if left > 0, do: round((now - run.started - run.held) / done * left)
-  end
+  # The same estimate as Tycho.Kino.Progress.
+  defp eta(%{epochs: total, done_epochs: done} = run) when is_integer(total) and done < total,
+    do: Tycho.TimeLeft.estimate(run.ends, run.started, total - done)
 
-  defp eta(_, _), do: nil
+  defp eta(_), do: nil
 
   defp observe_health(%{health: nil} = run, _m, _meta), do: run
 

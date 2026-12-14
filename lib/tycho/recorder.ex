@@ -198,7 +198,7 @@ defmodule Tycho.Recorder do
     |> expand()
     |> Enum.reduce(0, fn path, count ->
       events =
-        Stream.filter(stream(path), fn {_, _, meta} ->
+        Stream.filter(stream(path, timed: speed == :instant), fn {_, _, meta} ->
           match?(:error, only) or {:ok, Map.get(meta, :run)} == only
         end)
 
@@ -208,11 +208,13 @@ defmodule Tycho.Recorder do
 
   @doc false
   def replay_session(path, session, name, opts) do
+    speed = Keyword.get(opts, :speed, :instant)
+
     path
-    |> stream(session: session)
+    |> stream(session: session, timed: speed == :instant)
     |> Stream.filter(fn {_, _, meta} -> Map.get(meta, :run) == name end)
     |> play(
-      Keyword.get(opts, :speed, :instant),
+      speed,
       Keyword.get(opts, :max_gap, 1000),
       Keyword.fetch(opts, :as)
     )
@@ -255,16 +257,35 @@ defmodule Tycho.Recorder do
   """
   def stream(path, opts \\ []) do
     session = Keyword.get(opts, :session)
+    # Played back all at once, each event says when it was recorded (as `Tycho.Remote`
+    # does), so the widgets that measure time show the training's, not the replay's.
+    timed = Keyword.get(opts, :timed, false)
 
     path
     |> frames()
-    |> Stream.transform(nil, fn
-      {:header, info}, _ -> {[], info.id}
-      {:summary, _, _}, current -> {[], current}
-      {:annotation, _, _}, current -> {[], current}
-      event, current -> {if(session in [nil, current], do: [event], else: []), current}
+    |> Stream.transform({nil, nil}, fn
+      {:header, info}, _ ->
+        {[], {info.id, timed && started_ms(info)}}
+
+      {:summary, _, _}, current ->
+        {[], current}
+
+      {:annotation, _, _}, current ->
+        {[], current}
+
+      {t, m, meta}, {id, started} = current when is_integer(started) and is_integer(t) ->
+        {if(session in [nil, id],
+           do: [{t, m, Map.put_new(meta, :emitted_at, started + t)}],
+           else: []
+         ), current}
+
+      event, {id, _} = current ->
+        {if(session in [nil, id], do: [event], else: []), current}
     end)
   end
+
+  defp started_ms(%{started_at: %DateTime{} = at}), do: DateTime.to_unix(at, :millisecond)
+  defp started_ms(_), do: nil
 
   @doc false
   # Every frame, decoded; events larger than @small (weights) are left out as

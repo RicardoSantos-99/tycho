@@ -20,7 +20,8 @@ defmodule Tycho.Control do
   (Or it is a `Tycho.Loop`, which does both and can be forked too.)
 
   Runs are identified by the same name given to `run:` (or `nil`); `:big` and `"big"`
-  are the same run.
+  are the same run. Two trainings at the same time with the same name (or both without
+  one) are one run here: a Stop stops both.
 
   A training followed from another machine (`Tycho.Remote`) gets the requests too.
 
@@ -57,6 +58,13 @@ defmodule Tycho.Control do
     apply_request(run, action)
     Tycho.Remote.relay(run, action)
   end
+
+  def request(_run, action),
+    do:
+      raise(
+        ArgumentError,
+        "Tycho.Control.request/2: the action is :pause, :resume or :stop, got: #{inspect(action)}"
+      )
 
   @doc false
   # The request on this node only (what a relayed request does when it arrives).
@@ -184,6 +192,7 @@ defmodule Tycho.Control do
   end
 
   defp key(run) when is_atom(run) and run != nil, do: {__MODULE__, Atom.to_string(run)}
+  defp key(run) when is_number(run), do: {__MODULE__, to_string(run)}
   defp key(run), do: {__MODULE__, run}
 
   defp changes_key(run), do: {__MODULE__, :changes, elem(key(run), 1)}

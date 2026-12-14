@@ -18,13 +18,22 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     button that keeps the state now (`Tycho.Checkpoint`), and the list of the changes
     made, with the epoch and step of each.
 
-    The estimate uses the mean time of the last epochs (or generations) and the total
+    The time left assumes that the epochs (or generations) ahead take as long as the last
+    five did, leaving out the time paused and, once there is a second epoch, the first one,
+    which carries the compilation (with Axon on EXLA, 6 s of a 7 s training: until the
+    second epoch ends, the time left is a hundred times too long). The total is the one
     announced by the `:start` event (`epochs` of `Axon.Loop.run/4`) or given in `:total`.
+    Against the time that was left: epochs of even length, within 3%; of random lengths
+    (50 to 350 ms), 0.7 to 1.5 times; a slow epoch every four (six times longer), a third to
+    1.4 times; epochs that grow longer as it goes, too short (a fifth to 0.9 times).
+
+    It follows one training at a time: the run named in `:run`, or else the latest one that
+    started. Another training at the same time is left out, even once the one it shows
+    ends (a new one that starts is shown). The buttons control the run it shows.
 
     Options:
       * `:total`: number of epochs or generations, when the events do not say it;
-      * `:run`: only follow (and control) the run with this name; without it, the
-        buttons control the run of the latest event;
+      * `:run`: only follow (and control) the run with this name;
       * `:id`: listener id (default `:tycho_progress`).
     """
 
@@ -36,6 +45,23 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     def new(opts \\ []) do
       Tycho.Args.options!(opts, ~w(total run id)a, "Tycho.Kino.Progress.new/1")
+
+      unless opts[:total] == nil or (is_integer(opts[:total]) and opts[:total] > 0),
+        do:
+          raise(
+            ArgumentError,
+            "Tycho.Kino.Progress.new/1: total: is how many epochs or generations, a positive " <>
+              "integer, got: #{inspect(opts[:total])}"
+          )
+
+      unless is_binary(opts[:run]) or is_atom(opts[:run]) or is_number(opts[:run]),
+        do:
+          raise(
+            ArgumentError,
+            "Tycho.Kino.Progress.new/1: run: is the name of a run, a string or an atom, got: " <>
+              inspect(opts[:run])
+          )
+
       id = Keyword.get(opts, :id, :tycho_progress)
       widget = Kino.JS.Live.new(__MODULE__, %{total: opts[:total], run: opts[:run]})
 
@@ -78,28 +104,60 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @doc false
     # Pure state transition, so it can be tested without a browser.
+    def apply_event(state, t, measurements, %{type: :start} = meta) do
+      %{
+        fresh(state.fixed_total)
+        | run: meta[:run] || state.run,
+          status: "running",
+          started: t,
+          total: state.fixed_total || positive(meta[:epochs]),
+          hyperparams: Map.get(meta, :hyperparams, %{}),
+          learning_rate: rate_value(meta[:learning_rate])
+      }
+      |> metrics(measurements)
+    end
+
     def apply_event(state, t, measurements, meta) do
-      state = %{state | run: meta[:run] || state.run}
+      run = meta[:run]
 
+      cond do
+        same_run?(state.run, run) or state.status == "waiting" ->
+          event(%{state | run: run || state.run}, t, measurements, meta)
+
+        # The run it followed has ended, and this one was not training beside it (a genetic
+        # algorithm, which has no start event, after an Axon training): from where it is.
+        state.status in ~w(done stopped failed) and not MapSet.member?(state.beside, name(run)) ->
+          event(%{fresh(state.fixed_total) | run: run}, t, measurements, meta)
+
+        # Another training at the same time: one at a time, or both would be mixed. Not even
+        # once the one it followed ends: after a Stop, a panel that went on to show another
+        # training still running would look as if the Stop had not worked.
+        true ->
+          %{state | beside: MapSet.put(state.beside, name(run))}
+      end
+    end
+
+    defp name(run) when is_atom(run) and run != nil, do: Atom.to_string(run)
+    defp name(run), do: run
+
+    defp same_run?(a, b) when is_atom(a) and a != nil, do: same_run?(Atom.to_string(a), b)
+    defp same_run?(a, b) when is_atom(b) and b != nil, do: same_run?(a, Atom.to_string(b))
+    defp same_run?(a, b), do: a == b
+
+    defp event(state, t, measurements, meta) do
       case meta do
-        %{type: :start} ->
-          %{
-            fresh(state.fixed_total)
-            | run: state.run,
-              status: "running",
-              started: t,
-              total: state.fixed_total || meta[:epochs],
-              hyperparams: Map.get(meta, :hyperparams, %{}),
-              learning_rate: meta[:learning_rate]
-          }
-
         %{type: :change} = m ->
           state =
             case m do
-              %{change: :learning_rate, value: v} when is_number(v) -> %{state | learning_rate: v}
+              %{change: :learning_rate, value: v} when is_number(v) and v > 0 ->
+                %{state | learning_rate: v}
+
               # A breakpoint paused the run: the button resumes it.
-              %{change: :break} -> %{state | control: "pause"}
-              _ -> state
+              %{change: :break} ->
+                %{state | control: "pause"}
+
+              _ ->
+                state
             end
 
           %{state | changes: Enum.take([change_text(m) | state.changes], 8)}
@@ -111,25 +169,39 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         %{type: :step} = m ->
           state
           |> ensure_started(t)
-          |> Map.merge(%{step: m[:step] || state.step, epoch: m[:epoch] || state.epoch})
+          |> Map.merge(%{
+            step: count(m[:step]) || state.step,
+            epoch: count(m[:epoch]) || state.epoch
+          })
           |> rate(t, m[:step])
           |> metrics(measurements)
 
         %{type: type} = m when type in [:epoch, :generation] ->
-          n = m[:epoch] || m[:generation] || state.epoch
-          state = ensure_started(state, t)
-          held = state.held + round(1000 * (m[:held] || 0))
+          n =
+            count(m[:epoch]) || count(m[:generation]) ||
+              if(state.epoch, do: state.epoch + 1, else: 0)
 
-          %{
-            state
-            | epoch: n,
-              completed: n + 1,
-              # As if the training had never been paused, for the time left.
-              epoch_times: Enum.take([t - held | state.epoch_times], 6),
-              held: held,
-              step: m[:step] || state.step
-          }
-          |> metrics(measurements)
+          state = ensure_started(state, t)
+          step = count(m[:step]) || state.step
+
+          # The same number again (a genetic algorithm's generation and then the weights of
+          # its best, as an epoch): one epoch, not two.
+          if n == state.epoch and state.completed == n + 1 do
+            metrics(%{state | step: step}, measurements)
+          else
+            held = state.held + round(1000 * seconds(m[:held]))
+
+            %{
+              state
+              | epoch: n,
+                completed: n + 1,
+                # As if the training had never been paused, for the time left.
+                epoch_times: Enum.take([t - held | state.epoch_times], Tycho.TimeLeft.kept()),
+                held: held,
+                step: step
+            }
+            |> metrics(measurements)
+          end
 
         %{type: :done} = m ->
           %{
@@ -141,10 +213,27 @@ if Code.ensure_loaded?(Kino.JS.Live) do
                   _ -> "done"
                 end,
               finished: t,
-              step: m[:step] || state.step
+              step: count(m[:step]) || state.step,
+              control: "run"
           }
+
+        _ ->
+          state
       end
     end
+
+    # What an event says, when it says it as it should: a hand-written one may not.
+    defp count(n) when is_integer(n) and n >= 0, do: n
+    defp count(_), do: nil
+
+    defp positive(n) when is_integer(n) and n > 0, do: n
+    defp positive(_), do: nil
+
+    defp seconds(s) when is_number(s) and s > 0, do: s
+    defp seconds(_), do: 0
+
+    defp rate_value(v) when is_number(v) and v > 0, do: v
+    defp rate_value(_), do: nil
 
     @doc false
     def fresh(total) do
@@ -167,7 +256,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         control: "run",
         learning_rate: nil,
         changes: [],
-        checkpoints: []
+        checkpoints: [],
+        # The runs heard of while it followed another one.
+        beside: MapSet.new()
       }
     end
 
@@ -200,8 +291,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           %{change: :fork, variants: vs} ->
             "forked into #{length(vs)}"
 
-          %{change: c} ->
+          %{change: c} when is_atom(c) or is_binary(c) ->
             to_string(c)
+
+          %{change: c} ->
+            inspect(c)
+
+          _ ->
+            "change"
         end
 
       %{at: at, text: text, error: Map.has_key?(m, :error)}
@@ -247,22 +344,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def view(state, now) do
       elapsed = if state.started, do: (state.finished || now) - state.started, else: 0
 
-      per_epoch =
-        case state.epoch_times do
-          [last | _] = times when length(times) >= 2 ->
-            (last - List.last(times)) / (length(times) - 1)
-
-          [last] when state.started != nil and last > state.started ->
-            last - state.started
-
-          _ ->
-            nil
-        end
-
+      # Past the total it was given, the total was wrong: nothing is known of what is left.
       eta =
-        if state.total && per_epoch && state.status == "running",
-          do: max(0, round((state.total - state.completed) * per_epoch)),
-          else: nil
+        if state.total && state.status == "running",
+          do:
+            Tycho.TimeLeft.estimate(
+              state.epoch_times,
+              state.started,
+              state.total - state.completed
+            )
 
       %{
         run: state.run && to_string(state.run),
@@ -298,7 +388,6 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @impl true
     def handle_cast({:event, t, measurements, meta}, ctx) do
       state = apply_event(ctx.assigns.state, t, measurements, meta)
-      state = if meta[:type] in [:start, :done], do: %{state | control: "run"}, else: state
       broadcast_event(ctx, "state", view(state, now()))
       {:noreply, assign(ctx, state: state)}
     end
@@ -326,5 +415,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       broadcast_event(ctx, "state", view(state, now()))
       {:noreply, assign(ctx, state: state)}
     end
+
+    # Anything else from the page (an older version of it, a value out of range) is not an
+    # error worth losing the panel for.
+    def handle_event(_event, _payload, ctx), do: {:noreply, ctx}
   end
 end

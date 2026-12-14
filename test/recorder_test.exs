@@ -197,4 +197,42 @@ defmodule Tycho.RecorderTest do
       0 -> :ok
     end
   end
+
+  @tag :tmp_dir
+  test "played back at once, each event says when it was recorded", %{tmp_dir: dir} do
+    path = Path.join(dir, "timed.tycho")
+    recorder = Tycho.record(path, run: "timed")
+    Tycho.emit(%{}, %{type: :start, run: "timed", epochs: 2})
+    Process.sleep(200)
+    Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: "timed", epoch: 0})
+    Tycho.emit(%{}, %{type: :done, run: "timed", status: :completed})
+    Tycho.Recorder.stop(recorder)
+    times = for e <- Tycho.Recorder.read(path), do: e.t
+
+    widget = Tycho.Kino.Progress.new(id: :test_timed)
+    assert Tycho.replay(path) == 3
+    state = :sys.get_state(widget.pid).ctx.assigns.state
+    Tycho.stop(:test_timed)
+    # Within the millisecond: the widget reads two clocks.
+    assert_in_delta Tycho.Kino.Progress.view(state, 0).elapsed, List.last(times) - hd(times), 2
+    assert Tycho.Kino.Progress.view(state, 0).elapsed >= 200
+
+    stamps = for _ <- 1..3, do: assert_receive({:replayed, _, %{emitted_at: at}}) && at
+
+    flush = fn ->
+      receive do
+        {:replayed, _, _} -> :ok
+      after
+        0 -> :ok
+      end
+    end
+
+    flush.()
+
+    assert Enum.map(stamps, &(&1 - hd(stamps))) == Enum.map(times, &(&1 - hd(times)))
+
+    # At a pace, the time is the replay's.
+    Tycho.replay(path, speed: 100)
+    refute_receive {:replayed, _, %{emitted_at: _}}, 100
+  end
 end

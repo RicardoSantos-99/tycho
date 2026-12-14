@@ -7,17 +7,22 @@ defmodule Tycho.Kino.ProgressTest do
     s = Progress.apply_event(s, 0, %{}, %{type: :start, epochs: 10, run: "a"})
     assert %{status: "running", total: 10, run: "a"} = s
 
-    s = Progress.apply_event(s, 1000, %{"loss" => 0.9}, %{type: :step, step: 10, epoch: 0})
-    s = Progress.apply_event(s, 2000, %{"loss" => 0.8}, %{type: :step, step: 30, epoch: 0})
+    s =
+      Progress.apply_event(s, 1000, %{"loss" => 0.9}, %{type: :step, step: 10, epoch: 0, run: "a"})
+
+    s =
+      Progress.apply_event(s, 2000, %{"loss" => 0.8}, %{type: :step, step: 30, epoch: 0, run: "a"})
+
     assert_in_delta s.rate, 20.0, 1.0e-9
 
     s =
       Progress.apply_event(s, 2000, %{"loss" => 0.7, "validation_loss" => 0.9}, %{
         type: :epoch,
-        epoch: 0
+        epoch: 0,
+        run: "a"
       })
 
-    s = Progress.apply_event(s, 4000, %{"loss" => 0.6}, %{type: :epoch, epoch: 1})
+    s = Progress.apply_event(s, 4000, %{"loss" => 0.6}, %{type: :epoch, epoch: 1, run: "a"})
 
     v = Progress.view(s, 4500)
     assert v.completed == 2
@@ -26,7 +31,7 @@ defmodule Tycho.Kino.ProgressTest do
     assert v.eta == 16_000
     assert v.metrics == [["loss", 0.6], ["validation_loss", 0.9]]
 
-    s = Progress.apply_event(s, 5000, %{}, %{type: :done, status: :halted, step: 50})
+    s = Progress.apply_event(s, 5000, %{}, %{type: :done, status: :halted, step: 50, run: "a"})
     v = Progress.view(s, 9000)
     assert %{status: "stopped", elapsed: 5000, eta: nil, step: 50} = v
   end
@@ -35,7 +40,7 @@ defmodule Tycho.Kino.ProgressTest do
     s = Progress.fresh(10) |> Progress.apply_event(0, %{}, %{type: :start, run: "a"})
 
     epoch = fn s, t, n, m ->
-      Progress.apply_event(s, t, %{}, Map.merge(%{type: :epoch, epoch: n}, m))
+      Progress.apply_event(s, t, %{}, Map.merge(%{type: :epoch, epoch: n, run: "a"}, m))
     end
 
     # Paused for a minute in the first epoch, and again in the third; 2 s of training each.
@@ -122,5 +127,143 @@ defmodule Tycho.Kino.ProgressTest do
     Tycho.emit(%{"loss" => 1.0}, %{type: :step, step: 1})
     assert Process.alive?(w.pid)
     Tycho.stop(:test_progress)
+  end
+
+  defp feed(state, events),
+    do: Enum.reduce(events, state, fn {t, m, meta}, s -> Progress.apply_event(s, t, m, meta) end)
+
+  test "two trainings at once: one is shown, and not the other once it ends" do
+    s =
+      Progress.fresh(nil)
+      |> feed([
+        {0, %{}, %{type: :start, run: "a", epochs: 12}},
+        {500, %{}, %{type: :start, run: "b", epochs: 8}},
+        {600, %{"loss" => 0.5}, %{type: :epoch, run: "a", epoch: 2}},
+        {800, %{"loss" => 0.9}, %{type: :epoch, run: "b", epoch: 0}},
+        {900, %{"loss" => 0.4}, %{type: :epoch, run: "a", epoch: 3}}
+      ])
+
+    # The latest that started; a's epochs do not count for it.
+    assert %{run: "b", completed: 1, total: 8, metrics: %{"loss" => 0.9}} = s
+
+    # After its Stop, a, still training, does not take its place.
+    s =
+      feed(s, [
+        {1000, %{}, %{type: :done, run: "b", status: :halted}},
+        {1100, %{}, %{type: :epoch, run: "a", epoch: 4}}
+      ])
+
+    assert %{run: "b", status: "stopped", completed: 1} = s
+
+    # One it had not heard of does (a genetic algorithm has no start event), and so does a start.
+    assert %{run: "ga", status: "running", completed: 1} =
+             feed(s, [{1200, %{"best" => 1.0}, %{type: :generation, run: "ga", generation: 0}}])
+
+    assert %{run: :a, total: 12, completed: 0} =
+             feed(s, [{1200, %{}, %{type: :start, run: :a, epochs: 12}}])
+  end
+
+  test "a generation and the epoch of the same number are one, for the time left" do
+    s =
+      Enum.reduce(0..5, Progress.fresh(20), fn g, s ->
+        t = 100 * (g + 1)
+
+        s
+        |> Progress.apply_event(t, %{"best" => 1.0}, %{
+          type: :generation,
+          run: "ga",
+          generation: g
+        })
+        |> Progress.apply_event(t, %{"best" => 1.0}, %{type: :step, run: "ga", step: g, epoch: g})
+        |> Progress.apply_event(t + 1, %{"best" => 1.0}, %{type: :epoch, run: "ga", epoch: g})
+      end)
+
+    assert s.completed == 6
+    assert Progress.view(s, 600).eta == 14 * 100
+  end
+
+  test "the time left leaves the first epoch out, once there is a second" do
+    # The first carries the compilation: 6 s, then 50 ms each.
+    s =
+      Progress.fresh(nil)
+      |> feed([
+        {0, %{}, %{type: :start, run: "a", epochs: 30}},
+        {6000, %{}, %{type: :epoch, run: "a", epoch: 0}}
+      ])
+
+    assert Progress.view(s, 6000).eta == 29 * 6000
+
+    s = feed(s, for(e <- 1..3, do: {6000 + 50 * e, %{}, %{type: :epoch, run: "a", epoch: e}}))
+    assert Progress.view(s, 6150).eta == 26 * 50
+  end
+
+  test "past a total that was wrong, no time left; a wrong total is refused" do
+    s = Progress.fresh(5) |> feed([{0, %{}, %{type: :start, run: "a", epochs: 10}}])
+    s = feed(s, for(e <- 0..7, do: {100 * (e + 1), %{}, %{type: :epoch, run: "a", epoch: e}}))
+    assert %{completed: 8, total: 5, eta: nil, status: "running"} = Progress.view(s, 800)
+
+    for total <- [0, -3, 2.5, "10"] do
+      assert_raise ArgumentError, ~r/total: is how many epochs/, fn ->
+        Progress.new(total: total)
+      end
+    end
+
+    assert_raise ArgumentError, ~r/run: is the name of a run/, fn ->
+      Progress.new(run: {:a, 1})
+    end
+  end
+
+  test "events written by hand, as they come, do not stop the panel" do
+    odd = [
+      %{type: :epoch},
+      %{type: :epoch, epoch: "3"},
+      %{type: :epoch, epoch: 2.0},
+      %{type: :epoch, epoch: 4, held: "2"},
+      %{type: :generation, generation: "1"},
+      %{type: :step, step: "7", epoch: 0},
+      %{type: :change, change: {:something, 1}},
+      %{type: :change, change: :learning_rate, value: "0.1", previous: 0.2},
+      %{type: :checkpoint},
+      %{type: :done, status: :weird}
+    ]
+
+    s =
+      Progress.fresh(nil)
+      |> Progress.apply_event(0, %{}, %{
+        type: :start,
+        run: "o",
+        epochs: "10",
+        learning_rate: "0.1"
+      })
+
+    assert %{total: nil, learning_rate: nil} = s
+
+    s =
+      Enum.reduce(odd, s, fn meta, s ->
+        Progress.apply_event(s, 10, %{"loss" => 1.0}, Map.put(meta, :run, "o"))
+      end)
+
+    assert %{status: "done", step: 0} = Progress.view(s, 20)
+
+    assert [%{text: "learning rate 0.2 → 0.1"}, %{text: "{:something, 1}"}] =
+             Progress.view(s, 20).changes
+
+    w = Progress.new(id: :test_progress_odd)
+    Tycho.emit(%{}, %{type: :start, run: "o", epochs: 10})
+    for meta <- odd, do: Tycho.emit(%{"loss" => 1.0}, Map.put(meta, :run, "o"))
+    send(w.pid, {:event, "control", %{"action" => "bogus"}, %{origin: "test"}})
+    :sys.get_state(w.pid)
+    assert Process.alive?(w.pid)
+    Tycho.stop(:test_progress_odd)
+  end
+
+  test "a request is :pause, :resume or :stop; 5 and \"5\" are one run" do
+    assert_raise ArgumentError, ~r/the action is :pause, :resume or :stop/, fn ->
+      Tycho.Control.request("x", :bogus)
+    end
+
+    Tycho.Control.request(5, :pause)
+    assert Tycho.Control.status("5") == :pause
+    Tycho.Control.reset("5")
   end
 end

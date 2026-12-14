@@ -31,6 +31,25 @@
   what its events do not carry (timings, gradients, the validation by parts).
 * `Tycho.Kino.Performance` said a training without timings had been given
   `timing: false`; it now says only `Tycho.Axon.attach/2` measures them.
+* `Tycho.Kino.Progress` follows one training at a time: the run named in `run:`, or else
+  the latest that started. With two at once it mixed them (the epoch of one with the total
+  of the other, 6 of 8 for a run of 12) and, after a Stop, showed the other as stopped while
+  it went on training, with its buttons off.
+* `Tycho.Kino.Progress`: a genetic algorithm's generation and the weights of its best, an
+  epoch of the same number, counted as two epochs, and the time left was 0.4 of the time
+  that was left; it is now within 1.0 to 1.2. An epoch event without a number or with one
+  in text, a pause or a generation in text, or a change that is not a name stopped the
+  panel; a total in text broke it later. `total:` is checked. Past a total that was wrong,
+  the time left is not shown, where it said 0.
+* `Tycho.Terminal`: the time left is the one of `Tycho.Kino.Progress`. It averaged the
+  first epoch, with the compilation, into all of them: with Axon on EXLA, 6 to 66 times the
+  time that was left, on every line. A generation with the weights of its best is one line,
+  where it was two.
+* `Tycho.replay/2`, played back at once (the default): each event says when it was
+  recorded, so `Tycho.Kino.Progress` shows the training's time (it said 2 ms of a 1.4 s
+  training).
+* `Tycho.Control.request/2` with an action other than `:pause`, `:resume` or `:stop` raises
+  a clear error; a run named `5` is the run `"5"`, as for the listeners.
 
 ## 0.3.1 (2026-12-12)
 

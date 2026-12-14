@@ -473,10 +473,17 @@ defmodule Tycho.Kino.ForkTest do
         value: 0.005,
         previous: 0.01,
         epoch: 1,
-        step: 12
+        step: 12,
+        run: "p"
       })
 
-    s = Progress.apply_event(s, 20, %{}, %{type: :checkpoint, epoch: 1, reason: :requested})
+    s =
+      Progress.apply_event(s, 20, %{}, %{
+        type: :checkpoint,
+        epoch: 1,
+        reason: :requested,
+        run: "p"
+      })
 
     s =
       Progress.apply_event(s, 30, %{}, %{
@@ -484,7 +491,8 @@ defmodule Tycho.Kino.ForkTest do
         change: :learning_rate,
         error: "no",
         epoch: 1,
-        step: 13
+        step: 13,
+        run: "p"
       })
 
     v = Progress.view(s, 30)

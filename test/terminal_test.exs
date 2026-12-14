@@ -112,4 +112,40 @@ defmodule Tycho.TerminalTest do
   test "options are checked" do
     assert_raise ArgumentError, ~r/unknown option/, fn -> Terminal.start(colour: false) end
   end
+
+  test "the time left leaves out the first epoch, which carries the compilation", %{
+    device: device
+  } do
+    {:ok, _} = Terminal.start(id: :terminal_test, device: device, color: false, progress: false)
+    Tycho.emit(%{}, %{type: :start, run: "eta", epochs: 10})
+    Process.sleep(400)
+
+    for e <- 0..3 do
+      if e > 0, do: Process.sleep(20)
+      Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: "eta", epoch: e})
+    end
+
+    [last] = output(device) |> String.split("\n", trim: true) |> Enum.take(-1)
+    [_, eta] = Regex.run(~r/ETA (\d+) ms/, last)
+    # 6 epochs of about 20 ms; with the first in the mean it was about 650 ms.
+    assert String.to_integer(eta) < 300
+  end
+
+  test "a generation is one line, also with the weights of its best", %{device: device} do
+    {:ok, _} = Terminal.start(id: :terminal_test, device: device, color: false, progress: false)
+    topology = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1)
+    size = Tycho.Genetic.size(topology)
+
+    for g <- 0..2,
+        do:
+          Tycho.Genetic.generation(g, [1.0, 2.0],
+            population: Nx.iota({2, size}, type: :f32),
+            topology: topology,
+            run: "ga"
+          )
+
+    lines = output(device) |> String.split("\n", trim: true)
+    assert length(lines) == 3
+    assert Enum.all?(lines, &String.starts_with?(&1, "✓ generation"))
+  end
 end

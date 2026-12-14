@@ -28,6 +28,15 @@ Epoch out of total, steps per second, elapsed time, the time left, the latest me
 and **Pause** / **Stop** buttons. Stop ends the loop as halted and returns the current
 state, so nothing trained so far is lost.
 
+The time left counts on the epochs ahead taking as long as the last five did, without
+the first one, which carries the compilation, and without the time paused: within 3% when
+the epochs are even, too short when they grow longer as the training goes on. The
+terminal (`Tycho.Terminal`) prints the same estimate.
+
+It shows one training at a time: with two at once, the one named in `run:`, or else the
+latest that started, and its buttons stop or pause that one only. Two trainings with the
+same name, or both without one, are one run for the buttons: Stop stops both.
+
 ## Comparing runs
 
 ```elixir
