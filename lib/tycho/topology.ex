@@ -15,6 +15,9 @@ defmodule Tycho.Topology do
   Names follow Axon's rule (`dense_0`, `dense_1`...), so they match the names of the
   parameters emitted during training.
 
+  An activation given options in Axon (`Axon.leaky_relu(x, alpha: 0.3)`) keeps them:
+  `%{name: "dense_0", units: 6, activation: "leaky_relu", options: %{alpha: 0.3}}`.
+
   Widgets accept either an Axon model or this map; use `new/2` when the network does not
   come from Axon (a hand-written perceptron, a genetic algorithm).
   """
@@ -60,31 +63,36 @@ defmodule Tycho.Topology do
     h = if Nx.rank(h) > 2, do: Nx.reshape(h, {Nx.axis_size(h, 0), :auto}), else: h
 
     topology.layers
-    |> Enum.map_reduce(h, fn %{name: name, activation: activation}, h ->
+    |> Enum.map_reduce(h, fn %{name: name, activation: activation} = layer, h ->
       %{"kernel" => k} = p = Map.fetch!(params, name)
       z = Tycho.Linalg.dot(h, k)
       z = if b = p["bias"], do: Nx.add(z, b), else: z
-      a = activate(z, activation)
+      a = activate(z, activation, layer[:options])
       {a, a}
     end)
     |> elem(0)
   end
 
   @doc false
-  def activate(z, "linear"), do: z
-  def activate(z, "tanh"), do: Nx.tanh(z)
-  def activate(z, "sigmoid"), do: Nx.sigmoid(z)
-  def activate(z, "relu"), do: Nx.max(z, 0)
-  def activate(z, "leaky_relu"), do: Nx.select(Nx.greater(z, 0), z, Nx.multiply(z, 0.01))
+  # `options` are those of the layer's activation (`%{alpha: 0.3}`), or nil.
+  def activate(z, name, options \\ nil)
+  def activate(z, "linear", _), do: z
+  def activate(z, "tanh", _), do: Nx.tanh(z)
+  def activate(z, "sigmoid", _), do: Nx.sigmoid(z)
+  def activate(z, "relu", _), do: Nx.max(z, 0)
 
-  def activate(z, "softmax") do
+  def activate(z, "leaky_relu", options),
+    do: Nx.select(Nx.greater(z, 0), z, Nx.multiply(z, (options || %{})[:alpha] || 0.01))
+
+  def activate(z, "softmax", _) do
     e = Nx.exp(Nx.subtract(z, Nx.reduce_max(z, axes: [-1], keep_axes: true)))
     Nx.divide(e, Nx.sum(e, axes: [-1], keep_axes: true))
   end
 
-  def activate(z, name) do
+  def activate(z, name, options) do
     if Code.ensure_loaded?(Axon.Activations) do
-      apply(Axon.Activations, String.to_existing_atom(name), [z])
+      args = if options, do: [z, Keyword.new(options)], else: [z]
+      apply(Axon.Activations, String.to_existing_atom(name), args)
     else
       raise ArgumentError, "activation #{name} requires Axon to be installed"
     end
@@ -259,15 +267,34 @@ defmodule Tycho.Topology do
 
     defp add(%{op_name: op}, _name, layers) when op in @ignored, do: layers
 
-    defp add(%{op_name: op}, _name, [%{activation: "linear"} = last | rest])
+    defp add(%{op_name: op} = node, name, [%{activation: "linear"} = last | rest])
          when op in @activations,
-         do: [%{last | activation: Atom.to_string(op)} | rest]
+         do: [last |> Map.put(:activation, Atom.to_string(op)) |> options(node, name) | rest]
 
     defp add(%{op_name: op}, name, _layers) when op in @activations,
       do: raise(ArgumentError, "activation #{name} must come right after a dense layer")
 
     defp add(%{op_name: op}, name, _layers),
       do: raise(ArgumentError, "layer #{name} (#{inspect(op)}) is not supported yet")
+
+    # The outputs of a layer are the last axis of two: over the other one, a softmax mixes
+    # the samples.
+    defp options(layer, %{op_name: op, opts: opts}, name) when op in [:softmax, :log_softmax] do
+      if List.wrap(Keyword.get(opts, :axis, -1)) in [[-1], [1]],
+        do: layer,
+        else:
+          raise(
+            ArgumentError,
+            "activation #{name} over axis #{inspect(opts[:axis])} is not supported"
+          )
+    end
+
+    defp options(layer, %{opts: opts}, _name) do
+      case for({k, v} when is_number(v) <- opts, k in [:alpha, :beta, :gamma], do: {k, v}) do
+        [] -> layer
+        given -> Map.put(layer, :options, Map.new(given))
+      end
+    end
 
     defp input_units(%{opts: opts} = node) do
       case opts[:shape] do
@@ -297,6 +324,40 @@ defmodule Tycho.Topology do
 
     def named_nodes(model), do: not_a_model!(model)
 
+    @doc false
+    # The outputs of many nodes of `model` at once: `outputs` is `[{key, id}]`, and the result
+    # `{axon, collect}`, where `collect` turns what `axon` gives into `%{key => output}`.
+    #
+    # Axon numbers the unnamed layers (`dense_0`, `dense_1`...) in the order it finds them,
+    # which from several outputs is another one: the names are settled before, so that each
+    # layer keeps its own weights. A container takes less than 128 outputs: past that, it is
+    # one of containers.
+    def gather(%Axon{output: output, nodes: nodes}, outputs) do
+      {names, _} = name_nodes(output, nodes, {%{}, %{}})
+
+      nodes =
+        Map.new(nodes, fn {id, node} ->
+          case names do
+            %{^id => name} -> {id, %{node | name: fn _op, _counts -> name end}}
+            _ -> {id, node}
+          end
+        end)
+
+      case Enum.chunk_every(outputs, 100) do
+        [_, _ | _] = parts ->
+          containers = for {part, i} <- Enum.with_index(parts), do: {i, container(part, nodes)}
+
+          {Axon.container(Map.new(containers)),
+           fn out -> out |> Map.values() |> Enum.reduce(%{}, &Map.merge/2) end}
+
+        _ ->
+          {container(outputs, nodes), & &1}
+      end
+    end
+
+    defp container(outputs, nodes),
+      do: Axon.container(Map.new(outputs, fn {k, id} -> {k, %Axon{output: id, nodes: nodes}} end))
+
     defp visit(id, nodes, {_order, seen} = acc) do
       if MapSet.member?(seen, id) do
         acc
@@ -306,15 +367,25 @@ defmodule Tycho.Topology do
       end
     end
 
-    # Same naming rule as Axon: visit the parents first and count by op_name.
+    # Same naming rule as Axon: visit the parents first and count by op_name. A block used
+    # again keeps its name, as it does its weights.
     defp name_nodes(id, nodes, {names, _counts} = acc) do
       if Map.has_key?(names, id) do
         acc
       else
         node = nodes[id]
         {names, counts} = Enum.reduce(node.parent, acc, &name_nodes(&1, nodes, &2))
-        name = node.name.(node.op_name, counts)
-        {Map.put(names, id, name), Map.update(counts, node.op_name, 1, &(&1 + 1))}
+        block = node.op == :block && {:block, node.opts[:block_id]}
+
+        case counts do
+          %{^block => name} ->
+            {Map.put(names, id, name), counts}
+
+          _ ->
+            name = node.name.(node.op_name, counts)
+            counts = Map.update(counts, node.op_name, 1, &(&1 + 1))
+            {Map.put(names, id, name), if(block, do: Map.put(counts, block, name), else: counts)}
+        end
       end
     end
 

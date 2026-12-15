@@ -364,4 +364,31 @@ defmodule Tycho.Kino.EmbeddingsNeighborsTest do
 
     Tycho.stop(:emb_neighbors)
   end
+
+  test "each layer's activations are its own, whatever order the branches were made in" do
+    x = Axon.input("x", shape: {nil, 2})
+    second = Axon.dense(x, 4, activation: :tanh)
+    first = Axon.dense(x, 4, activation: :relu)
+    model = Axon.concatenate(first, second) |> Axon.dense(1)
+    {init, _} = Axon.build(model, seed: 1)
+    state = init.(Nx.template({1, 2}, :f32), Axon.ModelState.empty())
+    rows = Nx.tensor([[0.5, -2.0], [3.0, 1.0], [-1.0, 0.25]])
+    got = Tycho.Embeddings.outputs(model, ["dense_0", "dense_1", "dense_2"]).(state, rows)
+
+    for {name, out} <- got do
+      %{"kernel" => k, "bias" => b} = state.data[name]
+
+      if name != "dense_2",
+        do: assert(Nx.to_number(Nx.all_close(out, Nx.add(Nx.dot(rows, k), b))) == 1)
+    end
+
+    assert Nx.to_number(Nx.all_close(got["dense_2"], Axon.predict(model, state, rows))) == 1
+  end
+
+  test "the layers of a deep model" do
+    input = Axon.input("x", shape: {nil, 2})
+    model = Enum.reduce(1..140, input, fn _, x -> Axon.dense(x, 2) end)
+    layers = Tycho.Embeddings.layers(model, Nx.iota({3, 2}, type: :f32))
+    assert length(layers) == 141
+  end
 end

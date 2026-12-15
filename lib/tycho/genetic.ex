@@ -93,11 +93,11 @@ defmodule Tycho.Genetic do
 
     topology
     |> shapes()
-    |> Enum.reduce({h, 0}, fn {_, i, u, activation}, {h, start} ->
+    |> Enum.reduce({h, 0}, fn {_, i, u, {activation, options}}, {h, start} ->
       w = population |> Nx.slice_along_axis(start, i * u, axis: 1) |> Nx.reshape({p, i, u})
       b = population |> Nx.slice_along_axis(start + i * u, u, axis: 1) |> Nx.reshape({p, 1, u})
       z = h |> Nx.dot([2], [0], w, [1], [0]) |> Nx.add(b)
-      {activate(z, activation), start + i * u + u}
+      {Topology.activate(z, activation, options), start + i * u + u}
     end)
     |> elem(0)
   end
@@ -183,11 +183,11 @@ defmodule Tycho.Genetic do
 
   defp shapes(%{input: %{units: n}, layers: layers}) do
     layers
-    |> Enum.map_reduce(n, fn l, inputs -> {{l.name, inputs, l.units, l.activation}, l.units} end)
+    |> Enum.map_reduce(n, fn l, inputs ->
+      {{l.name, inputs, l.units, {l.activation, l[:options]}}, l.units}
+    end)
     |> elem(0)
   end
-
-  defp activate(z, name), do: Topology.activate(z, name)
 
   defp copy(%Nx.Tensor{} = t), do: Nx.backend_copy(t, Nx.BinaryBackend)
   defp copy(%{} = m), do: Map.new(m, fn {k, v} -> {k, copy(v)} end)

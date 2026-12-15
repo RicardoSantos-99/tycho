@@ -75,12 +75,14 @@ Tycho.Kino.Graph.new(model, inputs: x, labels: y)
 
 ![The neurons view of a 2-6-4-1 network on XOR, each unit painted with its activation over the input plane](images/graph.png)
 
-Two views of the same network, redrawn every epoch.
+Two views of the same network, redrawn every epoch. The widget follows one training at a
+time, and says when another is left out: give them a `run:` to pick.
 
 **Neurons**, for dense networks: each unit a node, the strongest connections as edges
 (blue positive, red negative, wider when larger). Pick a sample, or jump to the next
 one the network gets wrong, and see the signal go through it with the weights of the
-epoch shown. Layers wider than two dozen units become grids of cells; an image input
+epoch shown. Labels that are numbers rather than classes are a target, written beside the
+output. Layers wider than two dozen units become grids of cells; an image input
 (`{nil, 28, 28, 1}` flattened by the model, or `image: {28, 28}`) is drawn as the
 image, and you can draw on it to see what the network makes of your own digit. Hover
 a unit of the first hidden layer for the pattern its weights look for.
@@ -91,8 +93,14 @@ a unit of the first hidden layer for the pattern its weights look for.
 or attention: one block per layer with its output shape and parameters. Dotted names
 (`encoder.blocks.0.attention.query`) become nested boxes you open and close. Each layer
 is colored by how much its weights moved in the last epoch, relative to their size: a
-layer far below the others barely learns, one far above may be unstable. Click one for
-its numbers over the epochs and the histogram of its weights.
+layer far below the others barely learns, one far above may be unstable. Gray is a layer
+that did not move at all, as a frozen one, and red one whose weights became NaN or
+infinite. Click one for its numbers over the epochs and the histogram of its weights.
+
+The sizes come from the shape of the inputs: give it to `Axon.input` (`shape: {nil, 784}`),
+or the map has only the layers until the first epoch. The neurons need every weight at
+every epoch: a network of 100,000 keeps about 40 epochs on the slider, one of a million
+three, and past a million and a half only the map is drawn.
 
 ```elixir
 Tycho.Kino.Graph.new(conv_model, view: :map)

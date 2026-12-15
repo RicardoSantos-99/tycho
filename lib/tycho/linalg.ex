@@ -45,6 +45,28 @@ defmodule Tycho.Linalg do
     end
   end
 
+  @doc "The least, the greatest, the mean and the deviation of all the values, or nil with a NaN."
+  def moments(%Nx.Tensor{} = t) do
+    case floats(t) do
+      [first | _] = values ->
+        n = length(values)
+
+        # About the first value, not about zero: small spreads far from zero keep their digits.
+        {lo, hi, sum, squares} =
+          Enum.reduce(values, {first, first, 0.0, 0.0}, fn x, {lo, hi, sum, squares} ->
+            d = x - first
+            {min(lo, x), max(hi, x), sum + d, squares + d * d}
+          end)
+
+        mean = sum / n
+        std = :math.sqrt(max(squares / n - mean * mean, 0.0))
+        %{min: lo, max: hi, mean: first + mean, std: std}
+
+      _ ->
+        unless binary?(t), do: t |> Nx.backend_copy(Nx.BinaryBackend) |> moments()
+    end
+  end
+
   @doc """
   The values of a tensor on the binary backend as a flat list of floats, or nil when
   it holds NaN or infinities (or lives on another backend).

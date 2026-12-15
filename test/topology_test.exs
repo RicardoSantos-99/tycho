@@ -52,6 +52,33 @@ defmodule Tycho.TopologyTest do
     assert_raise ArgumentError, ~r/is not supported yet/, fn -> Topology.from_axon(model) end
   end
 
+  test "an activation keeps its options" do
+    input = Axon.input("x", shape: {nil, 2})
+
+    for {name, opts} <- [leaky_relu: [alpha: 0.3], celu: [alpha: 2.0], elu: [alpha: 0.5]] do
+      model = input |> Axon.dense(3) |> Axon.activation(name, opts) |> Axon.dense(1)
+      topology = Topology.from_axon(model)
+      assert [%{options: options}, last] = topology.layers
+      assert options == Map.new(opts)
+      refute Map.has_key?(last, :options)
+
+      {init, _} = Axon.build(model, seed: 3)
+      state = init.(Nx.template({1, 2}, :f32), Axon.ModelState.empty())
+      x = Nx.tensor([[-1.0, 2.0], [0.5, -3.0]])
+      out = topology |> Topology.forward(state.data, x) |> List.last()
+      assert_all_close(out, Axon.predict(model, state, x))
+    end
+  end
+
+  test "a softmax over the samples is not a chain" do
+    model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(3) |> Axon.softmax(axis: 0)
+    assert_raise ArgumentError, ~r/axis 0 is not supported/, fn -> Topology.from_axon(model) end
+    assert Topology.try_from(model) == :error
+  end
+
+  defp assert_all_close(a, b),
+    do: assert(Nx.to_number(Nx.all_close(a, b, atol: 1.0e-6)) == 1)
+
   test "rejects networks that are not a chain" do
     x = Axon.input("x", shape: {nil, 2})
     model = Axon.add(Axon.dense(x, 3), Axon.dense(x, 3))

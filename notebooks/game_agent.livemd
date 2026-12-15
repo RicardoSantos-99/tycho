@@ -52,7 +52,7 @@ model =
   |> Axon.dense(3, activation: :softmax)
 ```
 
-Pick a situation with the sliders (or "random sample") and see which command the network
+Pick a situation with the sliders (or **Random**) and see which command the network
 chooses and which neurons it used for that.
 
 ```elixir

@@ -779,6 +779,115 @@ defmodule Tycho.BrowserTest do
     assert stopped =~ "epoch 3 of 6"
   end
 
+  # The neurons are computed in the page, by network.js.
+  test "the activations of the page are Axon's", %{tmp_dir: dir} do
+    z = [-3.0, -1.2, -0.4, 0.0, 0.3, 1.0, 2.5, 7.0]
+
+    wanted =
+      for {name, opts} <- [
+            linear: [],
+            relu: [],
+            relu6: [],
+            leaky_relu: [],
+            leaky_relu: [alpha: 0.3],
+            elu: [],
+            elu: [alpha: 0.5],
+            celu: [alpha: 2.0],
+            selu: [],
+            gelu: [],
+            silu: [],
+            mish: [],
+            sigmoid: [],
+            hard_sigmoid: [],
+            hard_sigmoid: [alpha: 0.1, beta: 0.4],
+            hard_silu: [],
+            hard_tanh: [],
+            log_sigmoid: [],
+            softplus: [],
+            softsign: [],
+            tanh: [],
+            exp: [],
+            softmax: [],
+            log_softmax: []
+          ] do
+        out =
+          Nx.to_list(
+            apply(Axon.Activations, name, [Nx.tensor(z) | if(opts == [], do: [], else: [opts])])
+          )
+
+        options = Enum.map_join(opts, ", ", fn {k, v} -> "#{k}: #{v}" end)
+        ~s({name: "#{name}", options: {#{options}}, out: #{inspect(out)}})
+      end
+
+    path = Path.join(dir, "activations.html")
+
+    File.write!(path, """
+    <body><script type="module">
+    #{File.read!("lib/tycho/kino/network.js")}
+    const z = #{inspect(z)}, wrong = [];
+    for (const { name, options, out } of [#{Enum.join(wanted, ", ")}]) {
+      const got = activate(name, z, options);
+      if (!got.every((v, i) => Math.abs(v - out[i]) < 1e-5 * Math.max(1, Math.abs(out[i])))) wrong.push(`${name} ${JSON.stringify(options)}: ${got}`);
+    }
+    const pre = document.createElement("pre");
+    pre.id = "tv-result";
+    pre.textContent = JSON.stringify({ wrong });
+    document.body.append(pre);
+    </script></body>
+    """)
+
+    assert chrome(path)["wrong"] == []
+  end
+
+  test "the graph says the answers of the network, and what is not a number", %{tmp_dir: dir} do
+    layer = fn k, b -> %{"kernel" => Nx.tensor(k), "bias" => Nx.tensor(b)} end
+    input = Axon.input("x", shape: {nil, 1})
+    one = Axon.dense(input, 1, activation: :sigmoid)
+    two = Axon.dense(input, 2, activation: :softmax)
+    number = Axon.dense(input, 1)
+    x = Nx.tensor([[2.0], [-1.0]])
+
+    widgets =
+      for {kind, model, params, opts} <- [
+            {:right, one, layer.([[1.0]], [0.0]), [labels: [1, 0], classes: ~w(no yes)]},
+            {:wrong, one, layer.([[-1.0]], [0.0]), [labels: [1, 0], classes: ~w(no yes)]},
+            {:softmax, two, layer.([[1.0, 0.0]], [0.0, 0.0]), [labels: [1, 1], classes: ~w(a b)]},
+            {:number, number, layer.([[1.5]], [0.25]), [labels: [3.5, 1.5]]},
+            {:nan, one, layer.([[:nan]], [0.0]), [labels: [1, 0]]},
+            {:map, two, layer.([[1.0, :nan]], [0.0, 0.0]), [view: :map]}
+          ] do
+        opts = if opts[:view], do: opts, else: [inputs: x] ++ opts
+        w = K.Graph.new(model, opts ++ [id: {:says, kind}, run: "says #{kind}"])
+        {kind, w, params}
+      end
+
+    first = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w)} end)
+
+    for {kind, _, params} <- widgets do
+      meta = %{run: "says #{kind}", type: :epoch, epoch: 0, params: %{"dense_0" => params}}
+      Tycho.emit(%{}, meta)
+    end
+
+    events = collect(Map.new(widgets, fn {kind, w, _} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w)} end)
+    for {kind, _, _} <- widgets, do: Tycho.stop({:says, kind})
+    result = browse(dir, for({kind, w, _} <- widgets, do: {kind, w}), first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = &result["widgets"]["#{&1}-#{variant}"]["content"]
+      assert said.(:right) =~ "sample 1 of 2 · answer yes · right"
+      assert said.(:right) =~ "epoch 1 "
+      assert said.(:wrong) =~ "sample 1 of 2 · answer yes · wrong"
+      assert said.(:softmax) =~ "sample 1 of 2 · answer b · wrong"
+      assert said.(:number) =~ "sample 1 of 2 · target 3.5"
+      refute said.(:number) =~ "Next mistake"
+      assert said.(:nan) =~ "Some weights are NaN or infinite at this epoch"
+      refute said.(:nan) =~ "right"
+      assert said.(:map) =~ "not a number"
+    end
+  end
+
   # The page, in Chrome, as many times as needed: the widgets that ask their server for
   # something when they open (the maps of an example, a projection's history) are
   # answered here, by the widget's own server, and the page is loaded again with the

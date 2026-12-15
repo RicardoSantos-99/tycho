@@ -121,7 +121,8 @@ Tycho.Kino.Graph.new(topology, image: {28, 28}, inputs: images, labels: digits)
 ```
 
 Both views of the graph work from a topology: the neurons, and the map with one block
-per layer.
+per layer. An activation with options is written in its layer, as `Tycho.Topology.from_axon/1`
+writes it: `%{name: "dense_0", units: 6, activation: "leaky_relu", options: %{alpha: 0.3}}`.
 
 ## Genetic algorithms and neuroevolution
 

@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+* `Tycho.Kino.Graph`: the neurons ran some networks with another function than Axon's: the
+  options of an activation were lost (`Axon.leaky_relu(x, alpha: 0.3)` drew with 0.01),
+  and `hard_sigmoid` and `hard_silu` were wrong, so that the output shown, and the answer
+  called right or wrong, could be another network's. They now match `Axon.predict`, here and
+  in `Tycho.Kino.Decision` and `Tycho.Genetic`. A softmax
+  over the samples (`axis: 0`) is no longer taken for one over the classes.
+  In the map, two branches made in another order than they are joined had each other's
+  parameters; a layer used twice was counted twice in the total; `Axon.block` showed no
+  parameters; a model of more than about 127 layers raised; and an input without a shape gave
+  0 parameters everywhere, without a word: it says what to give. A closed group left its
+  layers at zero out of its color, and showed the mean of the others: it is now the number of
+  all its weights together. A layer that did not move is gray, one that became NaN red (both
+  looked as if there was no data), and the running averages of a batch normalization, which
+  follow the data, are no longer counted as weights. The smallest, largest, mean and
+  deviation of the weights of a large layer came from a sample of them, up to 7% off, and are
+  of all of them. The update is relative to the weights of the epoch shown, as in the
+  gradient flow.
+  Labels that are numbers were read as classes: they are targets, shown beside the output.
+  With one output, `classes: ["no", "yes"]` names both. Past 1000 `inputs:`, the first 1000
+  were taken (of sorted data, one class): they are spread over all. A network with one input
+  raised. Two trainings at once were mixed: it follows one, and says which it leaves out; a
+  training resumed from a checkpoint keeps the epochs it had until there. Weights that are
+  not those of the model, or none at all, left it waiting with no reason: it says why. A
+  network of 1.5 million weights sent 273 MB to the page, and sends 41: it keeps fewer epochs
+  of a large one. Epochs count from 1, and the options are checked when the widget is made.
+* `Tycho.Embeddings`: in a model whose branches are made in another order than they are
+  joined, a layer's activations could be computed with the weights of another, or raise.
 * `Tycho.Kino.Compare`: past `window:` points in a chart (5000 by default, for all the
   runs together), the first run lost its start, silently (of three runs of 1920 steps, the
   first kept steps 1181 to 1920). The runs with more than their share now keep every other

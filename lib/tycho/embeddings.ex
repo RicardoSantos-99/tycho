@@ -5,6 +5,7 @@ defmodule Tycho.Embeddings do
               Axon,
               Polaris.Optimizers,
               {Tycho.Topology, :named_nodes, 1},
+              {Tycho.Topology, :gather, 2},
               {Tycho.Topology, :from_axon, 1}
             ]}
 
@@ -77,7 +78,8 @@ defmodule Tycho.Embeddings do
       end)
 
     template = Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
-    shapes = model |> container(candidates) |> Axon.get_output_shape(template)
+    {gathered, collect} = gather(model, candidates)
+    shapes = gathered |> Axon.get_output_shape(template) |> collect.()
 
     # A layer of one's own may give several tensors at once.
     for n <- candidates,
@@ -98,8 +100,7 @@ defmodule Tycho.Embeddings do
   defp dims(%Nx.Tensor{} = t), do: dims(Nx.shape(t))
   defp dims(shape), do: shape |> Tuple.delete_at(0) |> Tuple.to_list()
 
-  defp container(model, nodes),
-    do: Axon.container(Map.new(nodes, &{&1.name, %{model | output: &1.id}}))
+  defp gather(model, nodes), do: Topology.gather(model, Enum.map(nodes, &{&1.name, &1.id}))
 
   @doc """
   `fn params, x -> %{layer => activations} end` for the given layer names (as in
@@ -123,9 +124,11 @@ defmodule Tycho.Embeddings do
     nodes = model |> Topology.named_nodes() |> Enum.filter(&(&1.name in names))
 
     inner =
-      if nodes == [],
-        do: nil,
-        else: elem(Axon.build(container(model, nodes), mode: :inference), 1)
+      if nodes != [] do
+        {gathered, collect} = gather(model, nodes)
+        {_init, predict} = Axon.build(gathered, mode: :inference)
+        fn params, x -> params |> predict.(x) |> collect.() end
+      end
 
     input? = "input" in names
 

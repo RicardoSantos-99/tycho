@@ -39,7 +39,7 @@ model =
 ## Visualizers
 
 * **weights**: edge color and width come from the weights; node color from the bias.
-* **activations**: pick an input (sliders or "random sample") and see which neurons it
+* **activations**: pick an input (the sliders, or **Random**) and see which neurons it
   lights up. The ring marks the activated neurons; an edge shows the signal going through it.
 
 The epoch slider goes back in time; hover over nodes and edges to see the values.
@@ -72,7 +72,7 @@ Tycho.Kino.Curves.new()
 
 The same widget has a second view, **Map**: one block per layer, with its output shape
 and its parameters, colored during training by how much each layer moved in the last
-epoch. It is the view for models that are not a chain of dense layers (convolutions,
+epoch, relative to its weights. It is the view for models that are not a chain of dense layers (convolutions,
 residual connections, attention); for this one, switch with the Neurons / Map control
 at the top right, or start there. A second graph needs its own `id:`: a new widget of
 the same kind takes over the training from the one before, which would stop following it.
@@ -109,7 +109,7 @@ state =
 
 ## Check
 
-The output the widget shows for sample #0 (at the last epoch) should match Axon:
+The output the widget shows for sample 1 (at the last epoch) should match Axon's for the first row:
 
 ```elixir
 Axon.predict(model, state, x[0..0])

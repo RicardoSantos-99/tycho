@@ -70,4 +70,15 @@ defmodule Tycho.LinalgTest do
       assert_in_delta abs(Nx.to_number(corr)), 1.0, 1.0e-4
     end
   end
+
+  test "the moments of all the values" do
+    assert %{min: 1.0, max: 4.0, mean: 2.5, std: std} =
+             Linalg.moments(Nx.tensor([[1, 2], [3, 4.0]]))
+
+    assert_in_delta std, :math.sqrt(1.25), 1.0e-12
+    # A small spread far from zero.
+    far = Linalg.moments(Nx.tensor([1.0e8, 1.0e8 + 1, 1.0e8 + 2], type: :f64))
+    assert_in_delta far.std, :math.sqrt(2 / 3), 1.0e-9
+    assert Linalg.moments(Nx.tensor([1.0, :nan])) == nil
+  end
 end

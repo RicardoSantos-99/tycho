@@ -91,7 +91,8 @@ defmodule Tycho.ArchitectureTest do
     assert_in_delta s.norm, 5.0, 1.0e-6
     assert_in_delta s.mean, 3.5, 1.0e-6
     assert_in_delta s.std, 0.5, 1.0e-6
-    assert_in_delta s.update, 1.0 / :math.sqrt(18), 1.0e-6
+    # Relative to the weights it has now.
+    assert_in_delta s.update, 1.0 / 5, 1.0e-6
     assert_in_delta s.grad, 1.0, 1.0e-6
     assert s.size == 4
     assert s.hist.lo == 3.0 and s.hist.hi == 4.0
@@ -107,6 +108,106 @@ defmodule Tycho.ArchitectureTest do
     %{"big" => s} = Architecture.layer_stats(%{"big" => %{"kernel" => big}})
     assert_in_delta s.norm, 400.0, 1.0e-3
     assert Enum.sum(s.hist.counts) <= 50_000
+
+    # The extremes are those of every weight, wherever they are.
+    for i <- [1, 80_001, 159_998] do
+      kernel = Nx.put_slice(Nx.broadcast(1.0, {160_000}), [i], Nx.tensor([9.0]))
+      %{"big" => s} = Architecture.layer_stats(%{"big" => %{"kernel" => kernel}})
+      assert s.hist.lo == 1.0 and s.hist.hi == 9.0
+      assert_in_delta s.mean, 1 + 8 / 160_000, 1.0e-9
+    end
+  end
+
+  defp params(model, x) do
+    {init, _} = Axon.build(model, seed: 1)
+    init.(x, Axon.ModelState.empty()).data
+  end
+
+  defp sizes(params) do
+    for {layer, ps} <- params,
+        into: %{},
+        do: {layer, Enum.sum(for {_, t} <- Tycho.Topology.tensors(ps), do: Nx.size(t))}
+  end
+
+  # What the map says of each layer with parameters.
+  defp drawn(map), do: for(%{layer: l} = n when l != nil <- map.nodes, into: %{}, do: {l, n.size})
+
+  test "a model of more layers than a container of Axon takes" do
+    input = Axon.input("x", shape: {nil, 2})
+    model = Enum.reduce(1..140, input, fn _, x -> Axon.dense(x, 2, activation: :relu) end)
+    map = Architecture.from_axon(model)
+    refute map[:unknown]
+    assert length(map.nodes) == 141
+    assert drawn(map) == model |> params(Nx.template({1, 2}, :f32)) |> sizes()
+  end
+
+  test "each branch has its own parameters, in whatever order they were made" do
+    x = Axon.input("x", shape: {nil, 2})
+    second = Axon.dense(x, 8)
+    first = Axon.dense(x, 4)
+    model = Axon.concatenate(first, second) |> Axon.dense(1)
+    map = Architecture.from_axon(model)
+    assert drawn(map) == model |> params(Nx.template({1, 2}, :f32)) |> sizes()
+
+    assert Map.new(map.nodes, &{&1.layer, &1.shape})["dense_0"] == [nil, 4]
+  end
+
+  test "a layer used twice holds its weights once" do
+    tower = &Axon.dense(&1, 4, name: "tower")
+    a = Axon.input("a", shape: {nil, 3})
+    b = Axon.input("b", shape: {nil, 3})
+    map = Axon.subtract(tower.(a), tower.(b)) |> Axon.dense(1) |> Architecture.from_axon()
+    assert Enum.count(map.nodes, &(&1.layer == "tower")) == 2
+    assert map.size == 16 + 5
+  end
+
+  test "a block shows the parameters of what it holds, and once when used again" do
+    block = Axon.block(fn x -> x |> Axon.dense(4, activation: :relu) |> Axon.dense(4) end)
+    model = Axon.input("x", shape: {nil, 4}) |> block.() |> block.() |> Axon.dense(1)
+    map = Architecture.from_axon(model)
+    assert drawn(map) == model |> params(Nx.template({1, 4}, :f32)) |> sizes()
+    assert map.size == 2 * 20 + 5
+  end
+
+  test "an input without a shape: the layers, and why their sizes are not known" do
+    map = Axon.input("pixels") |> Axon.dense(4) |> Architecture.from_axon()
+    assert map.unknown =~ ~s(the input "pixels" has no shape)
+    assert [%{op: "input"}, %{name: "dense_0", layer: "dense_0"}] = map.nodes
+  end
+
+  test "the running averages of a normalization are not weights" do
+    model = Axon.input("x", shape: {nil, 3}) |> Axon.dense(2) |> Axon.batch_norm()
+    skip = model |> Architecture.from_axon() |> Architecture.states()
+    assert [{"batch_norm_0", names}] = Map.to_list(skip)
+    assert Enum.sort(names) == ["mean", "var"]
+
+    before = params(model, Nx.template({1, 3}, :f32))
+    moved = put_in(before, ["batch_norm_0", "mean"], Nx.tensor([50.0, 70.0]))
+    %{"batch_norm_0" => s} = Architecture.layer_stats(moved, before, nil, skip)
+    assert s.update == 0.0 and s.size == 4
+    gamma = Nx.to_flat_list(before["batch_norm_0"]["gamma"])
+    assert_in_delta s.norm, :math.sqrt(Enum.sum(for g <- gamma, do: g * g)), 1.0e-6
+
+    # A map recorded before they were told apart.
+    assert Architecture.states(%{nodes: [%{layer: "a", params: [%{name: "mean"}]}]}) == %{}
+  end
+
+  test "weights that are not numbers have no statistics, and are counted" do
+    before = %{"d" => %{"kernel" => Nx.tensor([1.0, 2.0, 3.0])}}
+    broken = %{"d" => %{"kernel" => Nx.tensor([1.0, :nan, :infinity])}}
+    assert %{"d" => s} = Architecture.layer_stats(broken, before, broken)
+    assert %{norm: nil, mean: nil, std: nil, hist: nil, update: nil, grad: nil, broken: 2} = s
+    # The epoch after: its weights are numbers, how far they came from is not.
+    assert %{"d" => s} = Architecture.layer_stats(before, broken)
+    assert s.update == nil and s.norm > 3.7
+  end
+
+  test "the update of weights that are zero" do
+    zero = %{"d" => %{"kernel" => Nx.tensor([0.0, 0.0])}}
+    one = %{"d" => %{"kernel" => Nx.tensor([1.0, 0.0])}}
+    assert Architecture.layer_stats(zero, zero)["d"].update == 0.0
+    assert Architecture.layer_stats(one, zero)["d"].update == 1.0
+    refute Map.has_key?(Architecture.layer_stats(zero, one)["d"], :update)
   end
 end
 
