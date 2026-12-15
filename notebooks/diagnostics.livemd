@@ -59,9 +59,11 @@ How to read it:
 * **weights**: the histogram spreads out from the initialization (dashed outline);
   the "change" (‖ΔW‖ / ‖W‖ since the previous epoch) drops as the layer settles;
 * **weights over time**: the bands open slowly and then level off;
-* **gradients**: they shrink near the end without reaching zero;
-* **activations**: few or no dead neurons. One or two dead in a layer of 16 happens even
-  in good training; the problem is when the count keeps going up.
+* **gradients**: they stay far from zero. Those of the last layer shrink as the loss falls;
+  those of the first do not have to;
+* **activations**: a few dead neurons, from the first epoch on. From one to six of the 16 of
+  the second layer, with eight different seeds, and the network learns all the same; the
+  problem is when the count keeps going up.
 
 On top, the **health panel** reads the same events and lists the usual problems as they
 appear. In a healthy run it should stay green, or have a note in blue and no more: with

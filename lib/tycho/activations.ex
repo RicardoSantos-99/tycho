@@ -10,8 +10,9 @@ defmodule Tycho.Activations do
   @zero 1.0e-6
 
   @doc """
-  One map per layer: `%{activation, units, rows, dead, saturated, lo, hi, sample}`, `dead`
-  and `saturated` the indices of those units.
+  One map per layer: `%{activation, units, rows, broken, dead, saturated, lo, hi, sample}`,
+  `dead` and `saturated` the indices of those units, `broken` the first output that is no
+  number (`:nan`, `:infinity`), or `nil`.
   """
   def summarize(topology, params, x) do
     rows = Nx.axis_size(x, 0)
@@ -73,6 +74,8 @@ defmodule Tycho.Activations do
       hi: hi,
       units: part.units,
       rows: rows,
+      # NaN or infinite outputs: the units at zero or at the extremes are then not counted.
+      broken: Enum.find([part.lo, part.hi], &(not is_number(&1))),
       dead: if(part.peak, do: part.peak |> Nx.less_equal(@zero) |> indices(), else: []),
       saturated:
         if(part.extreme,
@@ -98,19 +101,43 @@ defmodule Tycho.Activations do
     for {1, i} <- mask |> Nx.to_list() |> Enum.with_index(), do: i
   end
 
-  @doc "Up to `max` values of a flat tensor at fixed strides, as rounded numbers."
+  @doc "Up to `max` values of a flat tensor, spread over it, to five significant digits."
   def sample(flat, max \\ @sample) do
-    flat |> strided(max) |> Nx.as_type(:f64) |> Nx.to_list() |> Enum.map(&round5/1)
+    flat |> spread(max) |> Nx.as_type(:f64) |> Nx.to_list() |> Enum.map(&significant/1)
   end
 
-  @doc "The same, as a tensor."
-  def strided(flat, max) do
+  @doc "The same, as a tensor, not rounded."
+  def spread(flat, max) do
     n = Nx.size(flat)
-    step = max(1, ceil(n / max))
-    count = div(n - 1, step) + 1
-    if step == 1, do: flat, else: Nx.slice(flat, [0], [(count - 1) * step + 1], strides: [step])
+    if n <= max, do: flat, else: Nx.take(flat, Nx.tensor(positions(n, max)))
   end
 
-  defp round5(v) when is_float(v), do: Float.round(v, 5)
-  defp round5(v), do: v
+  @golden 0.6180339887498949
+
+  @doc """
+  Up to `max` positions of `n`, always the same ones: one in each of `max` equal
+  stretches, at an offset that goes around the stretch by the golden ratio. At a fixed step
+  they would fall on the same units of a layer: every 8th of the values of 16 units comes
+  from two of them.
+  """
+  def positions(n, max) when n <= max, do: Enum.to_list(0..(n - 1)//1)
+
+  def positions(n, max) do
+    width = n / max
+
+    0..(max - 1)
+    |> Enum.map(fn i ->
+      turn = i * @golden
+      min(n - 1, trunc((i + turn - trunc(turn)) * width))
+    end)
+    |> Enum.dedup()
+  end
+
+  # Not to a fixed number of decimals: the gradients of a layer may all be below 1.0e-5.
+  defp significant(v) when is_float(v) and v != 0.0 do
+    digits = 4 - floor(:math.log10(abs(v)))
+    if digits in 0..15, do: Float.round(v, digits), else: v
+  end
+
+  defp significant(v), do: v
 end

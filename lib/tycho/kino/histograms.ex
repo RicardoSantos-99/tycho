@@ -23,10 +23,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     The statistics are computed on the server with Nx, outside the training process; the
     browser only gets a fixed-size summary per layer (percentiles and a sample of up to
-    #{1024} values), so the widget works the same for 10 weights or 10 million.
+    #{1024} values, spread over all the units), so the widget works the same for 10 weights
+    or 10 million. The epochs count from 1.
 
     Options:
-      * `:inputs`: an `{n, features}` tensor to compute the activations on;
+      * `:inputs`: an `{n, features}` tensor to compute the activations on. A line under
+        the panels says so when there are none to show: for a model that is not a chain of
+        dense layers, or with layers summarized together;
       * `:samples`: how many rows of it, evenly spaced (default 500; `:all` for all). A
         neuron is counted as dead when it is zero on all of those: one that only answers
         to a few rows is dead on 500 of them and alive on 20,000, so the count says how
@@ -37,12 +40,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       * `:run`: only listen to the training attached with this same `run:`;
       * `:id`: listener id (default `:tycho_histograms`).
 
+    It follows one training at a time, as `Tycho.Kino.Curves` does: one that starts while
+    another trains is left out, and a line under the panels says so (`run:` picks which).
+
     Without a model (`new(opts)`), it shows only weights and gradients, layers in name order.
     """
 
     use Kino.JS
     use Kino.JS.Live
     use Tycho.Kino.Assets, "histograms.js"
+
+    alias Tycho.Kino.Follow
 
     @max_history 300
     @samples 500
@@ -57,12 +65,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def new(model, opts) do
       Tycho.Args.options!(opts, ~w(inputs samples group run id)a, "Tycho.Kino.Histograms.new/2")
       id = Keyword.get(opts, :id, :tycho_histograms)
+      group = group!(Keyword.get(opts, :group, :auto))
+      topology = topology!(model)
 
-      topology =
-        case model && Tycho.Topology.try_from(model) do
-          {:ok, t} -> t
-          _ -> nil
-        end
+      if opts[:inputs] && model == nil,
+        do:
+          raise(
+            ArgumentError,
+            "inputs: is what the activations are computed on, and takes the model too: " <>
+              "Histograms.new(model, inputs: x)"
+          )
 
       samples =
         case opts[:inputs] do
@@ -76,21 +88,27 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
             nil
 
-          x ->
-            if topology && Nx.axis_size(x, 1) != topology.input.units do
+          %Nx.Tensor{} = x ->
+            if topology && columns(x) != topology.input.units do
               raise ArgumentError,
                     ":inputs must have #{topology.input.units} columns, got: #{inspect(Nx.shape(x))}"
             end
 
             {[taken], _} = Tycho.Args.sample([x], rows!(opts[:samples], x))
             taken
+
+          other ->
+            raise ArgumentError,
+                  "inputs: must be an {n, features} tensor, got: #{inspect(other, limit: 5)}"
         end
 
       widget =
         Kino.JS.Live.new(__MODULE__, %{
           topology: topology,
           samples: topology && samples,
-          group: Keyword.get(opts, :group, :auto),
+          group: group,
+          chain: topology != nil,
+          asked: opts[:inputs] != nil,
           n_samples: if(topology && samples, do: Nx.axis_size(samples, 0), else: 0),
           n_inputs: if(topology && samples, do: Nx.axis_size(opts[:inputs], 0), else: 0)
         })
@@ -100,12 +118,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Tycho.listen(
         id,
         fn
-          _measurements, %{type: :start} ->
-            Tycho.Kino.Relay.cast(relay, :start)
-
           _measurements, %{type: :epoch, params: params} = meta ->
-            msg = {:params, Map.get(meta, :epoch), params, Map.get(meta, :gradients)}
-            Tycho.Kino.Relay.cast(relay, msg, :epoch)
+            weights = {params, Map.get(meta, :gradients)}
+            # A key per run: those of one do not take the place of another's.
+            key = {:epoch, Map.get(meta, :run)}
+            Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), weights}, key)
+
+          _measurements, %{type: type} = meta when type in [:start, :done] ->
+            Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
 
           _, _ ->
             :ok
@@ -115,6 +135,36 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       widget
     end
+
+    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])
+
+    defp group!(how) when how in [:auto, false] or is_function(how, 1), do: how
+
+    defp group!(other),
+      do:
+        raise(
+          ArgumentError,
+          "group: must be :auto, false or a function from a layer name to its group, got: " <>
+            inspect(other)
+        )
+
+    # A model that is not a chain of dense layers has weights and gradients to show, and no
+    # activations. What is no model at all is a mistake.
+    defp topology!(nil), do: nil
+
+    defp topology!(model) do
+      case Tycho.Topology.try_from(model) do
+        {:ok, topology} ->
+          topology
+
+        :error ->
+          if is_struct(model, Axon), do: nil, else: Tycho.Topology.from(model)
+      end
+    end
+
+    # More than two axes are flattened, as the network does.
+    defp columns(x),
+      do: if(Nx.rank(x) >= 2, do: div(Nx.size(x), max(1, Nx.axis_size(x, 0))))
 
     defp rows!(nil, _x), do: @samples
     defp rows!(:all, x), do: Nx.axis_size(x, 0)
@@ -148,11 +198,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Map.merge(stats, %{change: change, sample: sample(flat)})
     end
 
-    # Percentiles from at most 100,000 values at fixed strides (the ends are the exact
+    # Percentiles from at most 100,000 values spread over all (the ends are the exact
     # minimum and maximum): sorting a large model's weights would take longer than the
     # epoch, and the bands drawn do not need more.
     defp nx_stats(flat) do
-      sorted = flat |> strided(@max_sorted) |> Nx.sort()
+      sorted = flat |> Tycho.Activations.spread(@max_sorted) |> Nx.sort()
       m = Nx.size(sorted)
 
       %{
@@ -181,8 +231,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       mean = sum / n
       variance = Enum.reduce(values, 0.0, fn x, acc -> acc + (x - mean) * (x - mean) end) / n
-      step = max(1, ceil(n / @max_sorted))
-      sorted = values |> Enum.take_every(step) |> Enum.sort() |> List.to_tuple()
+      sorted = values |> spread(n) |> Enum.sort() |> List.to_tuple()
 
       %{
         n: n,
@@ -194,12 +243,18 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       }
     end
 
+    defp spread(values, n) when n <= @max_sorted, do: values
+
+    defp spread(values, n) do
+      values = List.to_tuple(values)
+      for i <- Tycho.Activations.positions(n, @max_sorted), do: elem(values, i)
+    end
+
     defp ends([_ | rest], lo, hi), do: [lo | List.replace_at(rest, -1, hi)]
 
     defp positions(m), do: Enum.map(@percentiles, &round(&1 / 100 * (m - 1)))
 
     defp sample(flat), do: Tycho.Activations.sample(flat, @sample)
-    defp strided(flat, max), do: Tycho.Activations.strided(flat, max)
 
     @doc false
     def snapshot(epoch, params, gradients, assigns) do
@@ -215,13 +270,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       names = params |> Tycho.Topology.kernel_layers(order) |> Enum.map(&elem(&1, 0))
       groups = Tycho.Blocks.group(names, Map.get(assigns, :group, :auto))
 
-      acts =
+      {acts, failed} =
         if assigns.topology && assigns.samples && length(groups) == length(names),
-          do:
-            order
-            |> Enum.zip(Tycho.Activations.summarize(assigns.topology, params, assigns.samples))
-            |> Map.new(),
-          else: %{}
+          do: activations(order, params, assigns),
+          else: {%{}, nil}
 
       # One panel per group: a block's kernels are summarized together.
       {layers, current} =
@@ -246,8 +298,20 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           {layer, Map.put(current, label, weights)}
         end)
 
-      {%{epoch: epoch, layers: layers}, current}
+      {%{epoch: epoch, layers: layers, failed: failed}, current}
     end
+
+    # The weights of another model (or of another shape) still have a histogram: only the
+    # activations need the two to fit.
+    defp activations(order, params, assigns) do
+      acts = Tycho.Activations.summarize(assigns.topology, params, assigns.samples)
+      {order |> Enum.zip(acts) |> Map.new(), nil}
+    rescue
+      e -> {%{}, reason(e)}
+    end
+
+    defp reason(%KeyError{key: key}), do: "the weights have no #{inspect(key)}"
+    defp reason(e), do: e |> Exception.message() |> String.split("\n") |> hd()
 
     defp per_epoch(%{change: change} = stats, gap) when is_number(change),
       do: %{stats | change: change / gap}
@@ -264,7 +328,18 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @impl true
     def init(opts, ctx) do
-      {:ok, assign(ctx, Map.merge(opts, %{history: [], previous: %{}, error: nil}))}
+      {:ok,
+       assign(
+         ctx,
+         Map.merge(opts, %{
+           history: [],
+           previous: nil,
+           previous_epoch: nil,
+           error: nil,
+           left: nil,
+           follow: Follow.new()
+         })
+       )}
     end
 
     @impl true
@@ -273,30 +348,65 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       {:ok,
        %{
-         opts: %{n_samples: a.n_samples, n_inputs: a.n_inputs, max_history: @max_history},
+         opts: %{
+           n_samples: a.n_samples,
+           n_inputs: a.n_inputs,
+           max_history: @max_history,
+           chain: a.chain,
+           asked: a.asked
+         },
          history: Enum.reverse(a.history),
-         error: a.error
+         error: a.error,
+         left: a.left
        }, ctx}
     end
 
     @impl true
-    # Another training: its first epoch is what its weights are compared with.
-    def handle_cast(:start, ctx) do
-      broadcast_event(ctx, "reset", %{})
-      {:noreply, assign(ctx, history: [], previous: nil, previous_epoch: nil)}
+    def handle_cast({:event, meta, pid, weights}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          left = Follow.left_out(name, follow)
+          broadcast_event(ctx, "left", left)
+          {:noreply, assign(ctx, follow: follow, left: left)}
+
+        # Another training: its first epoch is what its weights are compared with.
+        {:clear, follow} ->
+          ctx |> assign(follow: follow, left: nil) |> reset([]) |> show(meta, weights)
+
+        # The same one, from an epoch: what it had until there stays.
+        {:goes_on, follow} ->
+          kept = Enum.filter(ctx.assigns.history, &(&1.epoch < meta.epoch))
+          ctx |> assign(follow: follow) |> reset(kept) |> show(meta, weights)
+
+        {:keep, follow} ->
+          ctx |> assign(follow: follow) |> show(meta, weights)
+      end
     end
 
-    def handle_cast({:params, epoch, params, gradients}, ctx) do
+    defp reset(ctx, history) do
+      broadcast_event(ctx, "reset", %{history: Enum.reverse(history)})
+      same = length(history) == length(ctx.assigns.history)
+      ctx = assign(ctx, history: history, error: nil)
+      if same and history != [], do: ctx, else: assign(ctx, previous: nil, previous_epoch: nil)
+    end
+
+    defp show(ctx, _meta, nil), do: {:noreply, ctx}
+
+    defp show(ctx, meta, {params, gradients}) do
+      epoch = meta[:epoch]
       {snap, kernels} = snapshot(epoch, params, gradients, ctx.assigns)
       broadcast_event(ctx, "snapshot", snap)
 
       {:noreply,
        ctx
        |> update(:history, &Tycho.History.push(&1, snap, @max_history))
-       |> assign(previous: kernels, previous_epoch: epoch)}
+       |> assign(previous: kernels, previous_epoch: epoch, error: nil)}
     rescue
       e ->
-        message = "could not summarize: " <> Exception.message(e)
+        message = "could not summarize: " <> reason(e)
         broadcast_event(ctx, "error", message)
         {:noreply, assign(ctx, error: message)}
     end

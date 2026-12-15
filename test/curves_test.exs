@@ -14,6 +14,13 @@ defmodule Tycho.Kino.CurvesTest do
     Enum.find_value(datasets, [], fn [name, rows] -> name == dataset && rows end)
   end
 
+  # Each training in a process of its own, as two that run at once are.
+  defp trainer(run) do
+    start_supervised!({Agent, fn -> nil end}, id: run)
+  end
+
+  defp by(trainer, fun), do: Agent.get(trainer, fn _ -> fun.() end)
+
   defp epoch(run, e, loss, val) do
     Tycho.emit(%{"loss" => loss}, %{type: :step, run: run, epoch: e, step: 2 * e + 2})
 
@@ -27,17 +34,20 @@ defmodule Tycho.Kino.CurvesTest do
 
   test "two trainings at once: it follows the first, and says it left the other out" do
     %Kino.Layout{items: [by_step, frame, notes]} = Curves.new(id: :curves_test)
-    Tycho.emit(%{}, %{type: :start, run: "first", epochs: 3})
-    epoch("first", 0, 1.0, 1.1)
-    Tycho.emit(%{}, %{type: :start, run: "second", epochs: 3})
+    {first, second} = {trainer("first"), trainer("second")}
+    by(first, fn -> Tycho.emit(%{}, %{type: :start, run: "first", epochs: 3}) end)
+    by(first, fn -> epoch("first", 0, 1.0, 1.1) end)
+    by(second, fn -> Tycho.emit(%{}, %{type: :start, run: "second", epochs: 3}) end)
 
     for e <- 0..2 do
-      epoch("second", e, 9.0, 9.0)
-      if e > 0, do: epoch("first", e, 1.0 - e / 10, 1.1 - e / 10)
+      by(second, fn -> epoch("second", e, 9.0, 9.0) end)
+      if e > 0, do: by(first, fn -> epoch("first", e, 1.0 - e / 10, 1.1 - e / 10) end)
     end
 
-    Tycho.emit(%{}, %{type: :done, run: "second"})
-    Tycho.emit(%{}, %{type: :done, run: "first"})
+    by(first, fn -> Tycho.emit(%{}, %{type: :done, run: "first"}) end)
+    # The one left out goes on for a while: it does not take the place of the other.
+    by(second, fn -> epoch("second", 3, 9.0, 9.0) end)
+    by(second, fn -> Tycho.emit(%{}, %{type: :done, run: "second"}) end)
 
     # One chart per metric, with the first training's epochs only, counted from 1.
     assert [chart] = Kino.Frame.get_items(frame)
@@ -49,7 +59,8 @@ defmodule Tycho.Kino.CurvesTest do
     assert Enum.all?(points(by_step), &(&1.value < 2))
 
     assert [%Kino.Markdown{text: text}] = Kino.Frame.get_items(notes)
-    assert text =~ "**second** started while **first** trains, and is not drawn here"
+    assert text =~ "second trains at the same time as first, and is not shown here"
+    assert text =~ "Tycho.Kino.Compare"
 
     # Once it is done, the next training is followed.
     Tycho.emit(%{}, %{type: :start, run: "third", epochs: 1})
@@ -58,6 +69,24 @@ defmodule Tycho.Kino.CurvesTest do
     assert [%{epoch: 1, value: 0.6}] =
              for(p <- points(chart, "curves"), p.split == "validation", do: p)
 
+    Tycho.stop(:curves_test)
+  end
+
+  test "a training cut short does not keep the next one out, nor does one without a name" do
+    %Kino.Layout{items: [by_step, _, notes]} = Curves.new(id: :curves_test)
+    killed = trainer("killed")
+    by(killed, fn -> Tycho.emit(%{}, %{type: :start, run: "killed", epochs: 3}) end)
+    by(killed, fn -> epoch("killed", 0, 1.0, 1.1) end)
+    stop_supervised!("killed")
+
+    Tycho.emit(%{}, %{type: :start, run: "next", epochs: 3})
+    epoch("next", 0, 2.0, 2.1)
+    assert [%{value: 2.0}] = points(by_step)
+    assert Kino.Frame.get_items(notes) == []
+
+    Tycho.emit(%{}, %{type: :start, epochs: 3})
+    Tycho.emit(%{"loss" => 3.0}, %{type: :step, epoch: 0, step: 1})
+    assert [%{value: 3.0}] = points(by_step)
     Tycho.stop(:curves_test)
   end
 

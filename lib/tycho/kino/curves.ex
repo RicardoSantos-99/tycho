@@ -18,7 +18,8 @@ if Code.ensure_loaded?(Kino.VegaLite) do
 
     It follows one training at a time. One that starts (its `:start` event) clears what
     was drawn before it, unless it goes on from an epoch (resumed from a checkpoint). One
-    that starts while another trains is left out, and a line under the charts says so:
+    that starts while another trains is left out, and a line under the charts says so
+    (until that other ends, or its process does: a training cut short keeps nobody out):
     `run:` picks which to follow, and `Tycho.Kino.Compare` shows several side by side.
 
     Options: `:window` (points kept in the step chart, default 2000), `:run`, `:id`
@@ -27,6 +28,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     Until one of them does, the rule marks the **highest** value, and its label says so.
     """
 
+    alias Tycho.Kino.Follow
     alias VegaLite, as: Vl
 
     @doc "Creates the widget and registers its listener."
@@ -44,13 +46,17 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       # What it follows and draws. Events come from the trainings' own processes, several
       # at once: they go through it one at a time.
       {:ok, state} =
-        Kino.start_child({Agent, fn -> %{run: nil, active: false, charts: %{}, left: []} end})
+        Kino.start_child({Agent, fn -> %{follow: Follow.new(), charts: %{}} end})
 
       Tycho.listen(
         id,
         fn measurements, meta ->
+          # The training's process: inside the update, self() is the agent.
+          pid = self()
+
           Agent.update(state, fn s ->
             event(s, measurements, meta, %{
+              pid: pid,
               chart: chart,
               frame: frame,
               notes: notes,
@@ -65,67 +71,47 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       Kino.Layout.grid([chart, frame, notes])
     end
 
-    @doc false
-    # Whether a training starts from where another stopped (a resumed state).
-    def goes_on?(meta), do: is_integer(meta[:epoch]) and meta[:epoch] > 0
-
     defp event(s, measurements, meta, w) do
-      run = Map.get(meta, :run)
-      type = Map.get(meta, :type)
+      case Follow.event(s.follow, meta, w.pid) do
+        {:leave, follow, nil} ->
+          %{s | follow: follow}
 
-      cond do
-        # Another training is followed while it trains: this one is left out, once said.
-        s.active and run != s.run ->
-          left_out(s, run, w.notes)
+        {:leave, follow, name} ->
+          left_out(name, follow, w.notes)
+          %{s | follow: follow}
 
-        type == :start ->
-          # The same training going on from an epoch keeps the curves until there.
-          s = if goes_on?(meta) and run == s.run, do: s, else: clear(s, w.chart)
-          %{s | run: run, active: true}
+        {:clear, follow} ->
+          Kino.Frame.clear(w.notes)
+          s |> clear(w.chart) |> Map.put(:follow, follow) |> draw(measurements, meta, w)
 
-        # Events of a training whose start was not seen (the widget came later).
-        s.run == nil or run != s.run ->
-          event(%{clear(s, w.chart) | run: run, active: true}, measurements, meta, w)
-
-        type == :step and is_integer(meta[:step]) ->
-          points =
-            for {name, v} <- measurements,
-                is_number(v),
-                do: %{step: meta.step, metric: to_string(name), value: v}
-
-          Kino.VegaLite.push_many(w.chart, points, window: w.window)
-          s
-
-        type == :epoch ->
-          modes = Map.merge(Tycho.Metric.of_event(meta), w.modes)
-          validation_curves(s, w.frame, measurements, Map.get(meta, :epoch), modes)
-
-        type == :done ->
-          %{s | active: false}
-
-        true ->
-          s
+        {_, follow} ->
+          draw(%{s | follow: follow}, measurements, meta, w)
       end
     end
 
-    defp left_out(s, run, notes) do
-      if run in s.left do
-        s
-      else
-        text =
-          "**#{name(run)}** started while **#{name(s.run)}** trains, and is not drawn " <>
-            "here: this widget follows one training (`run:` picks which); " <>
-            "`Tycho.Kino.Compare` shows several side by side."
+    defp draw(s, measurements, %{type: :step, step: step}, w) when is_integer(step) do
+      points =
+        for {name, v} <- measurements,
+            is_number(v),
+            do: %{step: step, metric: to_string(name), value: v}
 
-        Kino.Frame.append(notes, Kino.Markdown.new(text))
-        %{s | left: [run | s.left]}
-      end
+      Kino.VegaLite.push_many(w.chart, points, window: w.window)
+      s
+    end
+
+    defp draw(s, measurements, %{type: :epoch} = meta, w) do
+      modes = Map.merge(Tycho.Metric.of_event(meta), w.modes)
+      validation_curves(s, w.frame, measurements, Map.get(meta, :epoch), modes)
+    end
+
+    defp draw(s, _measurements, _meta, _w), do: s
+
+    defp left_out(name, follow, notes) do
+      text = Follow.left_out(name, follow) <> " `Tycho.Kino.Compare` shows several side by side."
+      Kino.Frame.append(notes, Kino.Markdown.new(text))
     catch
-      :exit, _ -> s
+      :exit, _ -> :ok
     end
-
-    defp name(nil), do: "a run without a name"
-    defp name(run), do: to_string(run) |> String.replace(~r/[*_`]/, "")
 
     defp clear(s, chart) do
       Kino.VegaLite.clear(chart)
@@ -137,7 +123,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       charts =
         Map.new(s.charts, fn {base, c} -> {base, %{chart: c.chart, last: -1, best: nil}} end)
 
-      %{s | charts: charts, left: []}
+      %{s | charts: charts}
     end
 
     defp step_chart do

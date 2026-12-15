@@ -1,0 +1,65 @@
+defmodule Tycho.Kino.FollowTest do
+  use ExUnit.Case, async: true
+
+  alias Tycho.Kino.Follow
+
+  defp process, do: start_supervised!({Agent, fn -> nil end}, id: make_ref())
+
+  defp events(f, list) do
+    Enum.map_reduce(list, f, fn {meta, pid}, f ->
+      case Follow.event(f, Map.new(meta), pid) do
+        {:leave, f, name} -> {{:leave, name}, f}
+        {what, f} -> {what, f}
+      end
+    end)
+  end
+
+  test "one at a time, the first until it ends, and the other is told of once" do
+    {a, b} = {process(), process()}
+
+    {what, f} =
+      events(Follow.new(), [
+        {[type: :start, run: "a"], a},
+        {[type: :start, run: "b"], b},
+        {[type: :epoch, run: "b"], b},
+        {[type: :epoch, run: "a"], a},
+        {[type: :done, run: "a"], a},
+        {[type: :epoch, run: "b"], b},
+        {[type: :done, run: "b"], b},
+        {[type: :start, run: "b"], b}
+      ])
+
+    assert [:clear, {:leave, "b"}, {:leave, nil}, :keep, :keep] = Enum.take(what, 5)
+    assert [{:leave, nil}, {:leave, nil}, :clear] = Enum.drop(what, 5)
+    assert f.run == "b"
+  end
+
+  test "one cut short is over with its process, or when its process starts another" do
+    a = process()
+    {[:clear], f} = events(Follow.new(), [{[type: :start, run: "a"], a}])
+
+    # The same process (a cell that raised), another training.
+    assert {:clear, %{run: "b"}} = Follow.event(f, %{type: :start, run: "b"}, a)
+
+    Agent.stop(a)
+    assert {:clear, %{run: "b"}} = Follow.event(f, %{type: :start, run: "b"}, process())
+    # What a widget found about it, from a process of its own, does not keep it going.
+    {:keep, f} = Follow.event(f, %{type: :finding, run: "a"}, process())
+    assert {:clear, %{run: "b"}} = Follow.event(f, %{type: :epoch, run: "b"}, process())
+  end
+
+  test "without a name, without its start, and going on from an epoch" do
+    a = process()
+
+    {what, _} =
+      events(Follow.new(), [
+        {[type: :finding], a},
+        {[type: :step], a},
+        {[type: :step], a},
+        {[type: :start, epoch: 4], a},
+        {[type: :start], a}
+      ])
+
+    assert what == [{:leave, nil}, :clear, :keep, :goes_on, :clear]
+  end
+end

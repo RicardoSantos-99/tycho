@@ -41,7 +41,7 @@ defmodule Tycho.Kino.HistogramsTest do
     assert s.absmax == 4999.0
     assert hd(s.pct) == 0.0 and List.last(s.pct) == 4999.0
     assert length(s.sample) <= 1024
-    assert Enum.take(s.sample, 2) == [0.0, 5.0]
+    assert length(s.sample) > 1000 and hd(s.sample) == 0.0
     assert s.change == nil
 
     s2 = Histograms.summarize(Nx.add(t, 1), t)
@@ -160,7 +160,7 @@ defmodule Tycho.Kino.HistogramsTest do
     assert s.mean == :nan
   end
 
-  test "percentiles of a large tensor come from a strided subset" do
+  test "percentiles of a large tensor come from values spread over it" do
     s = Histograms.summarize(Nx.iota({3_000_000}, type: :f32))
     assert s.n == 3_000_000
     assert hd(s.pct) == 0.0 and List.last(s.pct) == 2_999_999.0
@@ -177,5 +177,95 @@ defmodule Tycho.Kino.HistogramsTest do
     w = Histograms.new(model, inputs: Nx.iota({2, 4, 4, 1}), id: :test_hist_conv)
     assert Process.alive?(w.pid)
     Tycho.stop(:test_hist_conv)
+  end
+
+  test "the sample comes from all the units, and keeps small values apart" do
+    # 500 rows of 16 units, the value being the unit: every 8th would give two of them.
+    rows = Nx.broadcast(Nx.iota({1, 16}, type: :f32), {500, 16})
+    sample = Activations.sample(Nx.flatten(rows))
+    assert length(sample) in 1000..1024
+    counts = sample |> Enum.frequencies() |> Map.values()
+    assert length(counts) == 16
+    assert Enum.max(counts) < 1.5 * Enum.min(counts)
+
+    for {n, max} <- [{1, 5}, {5, 5}, {7, 5}, {2048, 1024}, {192_768, 1024}] do
+      at = Activations.positions(n, max)
+      assert at == Enum.uniq(at) and at == Enum.sort(at)
+      assert hd(at) == 0 and List.last(at) < n and length(at) <= max
+    end
+
+    # Gradients of 1.0e-6 were all rounded to 0.
+    assert Activations.sample(Nx.tensor([1.234567e-6, -2.0e-7, 0.0], type: :f64)) ==
+             [1.2346e-6, -2.0e-7, 0.0]
+  end
+
+  test "NaN outputs are said to be so" do
+    topo = Tycho.Topology.new(1, [{2, :relu}])
+    weights = &%{"dense_0" => %{"kernel" => Nx.tensor([&1]), "bias" => Nx.tensor([0.0, 0.0])}}
+    x = Nx.tensor([[1.0], [2.0]])
+    assert [%{broken: :nan}] = Activations.summarize(topo, weights.([:nan, :nan]), x)
+    assert [%{broken: nil}] = Activations.summarize(topo, weights.([1.0, 2.0]), x)
+  end
+
+  test "weights that do not fit the model are shown, without activations" do
+    model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(3, activation: :relu)
+    w = Histograms.new(model, inputs: Nx.iota({5, 2}, type: :f32), id: :test_hist_other)
+    Tycho.emit(%{}, %{type: :epoch, epoch: 0, params: %{"other" => dense(2, 3)}})
+
+    assert_broadcast_event(w, "snapshot", %{
+      failed: "the weights have no \"dense_0\"",
+      layers: [%{name: "other", weights: %{n: 6}, activations: nil}]
+    })
+
+    Tycho.stop(:test_hist_other)
+  end
+
+  test "options and inputs are checked" do
+    model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1)
+    x = Nx.iota({5, 2})
+
+    for {model, opts, says} <- [
+          {model, [group: "x"], ~r/group: must be :auto, false or a function/},
+          {model, [inputs: [[1, 2]]], ~r/inputs: must be an \{n, features\} tensor/},
+          {model, [inputs: Nx.iota({2})], ~r/2 columns/},
+          {nil, [inputs: x], ~r/takes the model too/},
+          {%{a: 1}, [], ~r/expected an Axon model/}
+        ],
+        do: assert_raise(ArgumentError, says, fn -> Histograms.new(model, opts) end)
+  end
+
+  test "two trainings at once: it follows the first; one going on keeps its epochs" do
+    w = Histograms.new(id: :test_hist_two)
+
+    {a, b} =
+      {start_supervised!({Agent, fn -> 1 end}, id: 1),
+       start_supervised!({Agent, fn -> 2 end}, id: 2)}
+
+    emit = fn pid, meta ->
+      Agent.get(pid, fn _ -> Tycho.emit(%{}, Map.new(meta)) end)
+    end
+
+    epoch = fn pid, run, e ->
+      emit.(pid, type: :epoch, run: run, epoch: e, params: %{"a" => dense(2, 2)})
+    end
+
+    emit.(a, type: :start, run: "a")
+    epoch.(a, "a", 0)
+    emit.(b, type: :start, run: "b")
+    epoch.(b, "b", 0)
+    epoch.(a, "a", 1)
+    epoch.(a, "a", 2)
+    emit.(a, type: :done, run: "a")
+    assert_broadcast_event(w, "left", "b trains at the same time as a" <> _, 2000)
+    assert_broadcast_event(w, "snapshot", %{epoch: 2}, 2000)
+    assert %{history: [%{epoch: 0}, %{epoch: 1}, %{epoch: 2}], left: "b trains" <> _} = connect(w)
+
+    # Resumed from its second epoch on.
+    emit.(a, type: :start, run: "a", epoch: 2)
+    assert_broadcast_event(w, "reset", %{history: [%{epoch: 0}, %{epoch: 1}]}, 2000)
+    epoch.(a, "a", 2)
+    assert_broadcast_event(w, "snapshot", %{epoch: 2}, 2000)
+    assert Enum.map(connect(w).history, & &1.epoch) == [0, 1, 2]
+    Tycho.stop(:test_hist_two)
   end
 end

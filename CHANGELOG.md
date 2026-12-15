@@ -18,13 +18,28 @@
   and drew empty charts; `metrics: "loss"` raised a protocol error, and `smoothing:` that
   is not a number was taken as 0.99: they raise with what to give, as do a `window:` and
   `runs:` that are not what they should be.
-* `Tycho.Kino.Curves`: two trainings at once drew two charts per metric and mixed their
-  curves into one, zigzagging between them. It follows one training at a time: one that
-  starts while another trains is left out, and a line under the charts says so. Its
-  epochs counted from 0 ("best: epoch 19" for the last of 20) and count from 1, as the
-  terminal and the progress panel write them. The step chart drew every metric on one
-  scale (a learning rate was a flat line at 0 beside a loss of 2): each now has its own
-  row and scale, and a NaN step is no point instead of a broken one.
+* `Tycho.Kino.Histograms`: the histograms are drawn from 1,024 values of each layer, taken
+  at a fixed step, which fell on the same units: of a layer of 16, the activations were
+  those of units 0 and 8, and of one of 32 the gradients were those of the even ones. They
+  are now spread over all the units, as are the 100,000 values that the percentiles of a
+  larger layer come from; the mean, the deviation, the norms and the counts of dead and
+  saturated units were right and are the same. The values were rounded to five decimals,
+  so that gradients below 1.0e-5 were all 0: they keep five significant digits. A layer
+  with NaN outputs said "dead 0/16", and says NaN. `inputs:` with a model that is not a
+  chain of dense layers, or with layers summarized together, showed no activations and no
+  reason: a line under the panels gives it. Weights that do not fit the model left the
+  widget empty, and now only the activations are missing. The options are checked when the
+  widget is made. Epochs count from 1, and a training resumed from a checkpoint keeps the
+  epochs it had until there.
+* `Tycho.Kino.Curves` and `Tycho.Kino.Histograms`: two trainings at once were mixed: two
+  charts per metric with their curves zigzagging between them, and the weights of one
+  compared with those of the other. They follow one training at a time: one that starts
+  while another trains is left out, and a line under the widget says so. A training cut
+  short (a cell stopped, a crash) does not keep the next one out.
+* `Tycho.Kino.Curves`: the epochs counted from 0 ("best: epoch 19" for the last of 20) and
+  count from 1, as the terminal and the progress panel write them. The step chart drew
+  every metric on one scale (a learning rate was a flat line at 0 beside a loss of 2):
+  each now has its own row and scale, and a NaN step is no point instead of a broken one.
 * A direction declared for the validation value (`modes: %{"validation_moves" => :min}`)
   now holds for the training one too, as the other way round already did.
 * `Tycho.Terminal`: a run resumed from a checkpoint counted its epochs from 0 against

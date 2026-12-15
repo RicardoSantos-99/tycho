@@ -102,7 +102,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
             %{type: :start} ->
               known = Agent.get(state, &Map.has_key?(&1, name))
 
-              if known and not Tycho.Kino.Curves.goes_on?(meta) do
+              if known and not Tycho.Kino.Follow.goes_on?(meta) do
                 {rows, columns} =
                   Agent.get_and_update(state, fn s ->
                     s = Map.delete(s, name)
