@@ -123,6 +123,7 @@ defmodule Tycho.Kino.GradientFlowTest do
 
       data = shown(widget, &(&1.rows != []))
       assert Enum.map(data.rows, & &1.name) == names
+      refute data.by_name
     end
   end
 

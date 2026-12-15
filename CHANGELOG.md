@@ -34,7 +34,8 @@
 * `Tycho.Kino.GradientFlow`: in a report and in the table of runs the layers were in the
   order of their names, under a text that reads them from the input side: an LSTM before two
   dense layers was drawn last. The order now comes from the recorded model, there and in the
-  histograms, which also take it from a model with branches. The colors went from the smallest
+  histograms, which also take it from a model with branches; where nothing gives it, a line
+  says that the rows are by name. The colors went from the smallest
   value to the largest, so that the layers of a healthy network, a few times apart, looked
   like a gradient that fades: they cover a factor of 10,000 at the least. A gradient of
   exactly zero had the color of the smallest one, and is gray. Only a norm below 1.0e-7 was

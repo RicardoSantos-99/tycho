@@ -122,9 +122,9 @@ vanishing when its gradient is practically zero or over 10,000 times below the l
 gets the most, and a line under the map names those of the last epoch.
 
 The order of the rows comes from the model, with branches or not. Without it
-(`GradientFlow.new()`) they are in the order of their names, and the top one need not be
-the input side. Reports and the table of runs take it from the recording, when it was given
-the model.
+(`GradientFlow.new()`) they are in the order of their names, the top one need not be the
+input side, and a line under the map says so. Reports and the table of runs take it from the
+recording, when it was given the model.
 
 The second view, the *update ratio*, is how much each layer's weights changed in the
 epoch relative to their size: what the optimizer did with the gradients. Adaptive

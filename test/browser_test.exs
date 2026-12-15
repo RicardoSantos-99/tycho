@@ -673,6 +673,9 @@ defmodule Tycho.BrowserTest do
       assert long["painted"] > 0 and not long["cut"]
       assert long["content"] =~ "2 layers · 1500 epochs"
       refute long["content"] =~ "exactly zero"
+      # No model was given: nothing says which layer is the first.
+      assert long["content"] =~ "The rows are in the order of their names"
+      refute long["content"] =~ "toward the top"
 
       short = result["widgets"]["short-#{variant}"]
       assert short["content"] =~ "exactly zero"

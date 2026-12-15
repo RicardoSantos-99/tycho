@@ -45,8 +45,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     another trains is left out, and a line under the map says so (`run:` picks which).
 
     `model` (an Axon model, with branches or not, or a `Tycho.Topology`) only gives the
-    order of the layers. Without it they are sorted by name, and the top row need not be the
-    input side.
+    order of the layers. Without it they are sorted by name, the top row need not be the
+    input side, and a line under the map says so.
     """
 
     use Kino.JS
@@ -304,6 +304,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             }
           end),
         columns: Enum.reverse(a.columns),
+        # Nobody knows the order of the layers: the top row need not be the input side.
+        by_name: a.order == nil,
         nothing: a.nothing,
         error: a.error,
         left: a.left
