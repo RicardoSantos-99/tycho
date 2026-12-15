@@ -45,13 +45,14 @@ defmodule Tycho.Metric do
   """
   def best_word(name, modes \\ %{}), do: if(known?(name, modes), do: "best", else: "highest")
 
-  # `regret: :min` is also the direction of "validation_regret", unless that one is
-  # declared too.
+  # `regret: :min` is also the direction of "validation_regret", and `validation_regret:
+  # :min` the direction of "regret", unless that one is declared too.
   defp resolve(name, modes) do
     name = to_string(name)
     base = String.replace_prefix(name, "validation_", "")
+    modes = modes || %{}
 
-    case (modes || %{})[name] || (modes || %{})[base] do
+    case modes[name] || modes[base] || modes["validation_" <> base] do
       nil -> by_name(String.downcase(base))
       mode -> {:declared, mode}
     end

@@ -16,12 +16,19 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     Listens to **every** run (that is the point of the widget). Each one is identified by
     the `run:` given to `Tycho.Axon.attach/2`; the `hyperparams:` show up in the table
     and in the tooltip. Trained again under the same name, a run replaces what it had.
+    Each run keeps its color in every chart, in the order the runs came (twenty colors,
+    the last ten lighter ones of the first ten), and a click on a run in the legend picks
+    it out of the others. For runs already recorded, `Tycho.Kino.Runs` lists them to pick
+    and compare.
 
     Options:
       * `:metrics`: which metrics to plot, one chart each (default `["loss", "accuracy"]`);
       * `:smoothing`: exponential moving average factor, from 0 (none) to 0.99 (default
         0.6), as in TensorBoard. The raw curve shows faintly behind the smoothed one;
-      * `:window`: how many points to keep per chart (default 5000);
+      * `:window`: how many points to keep per chart (default 5000). Past it, the runs
+        with more than their share keep every other point (their first and last always),
+        until the chart holds half of it: the start of a long run is not lost, and a short
+        one keeps all of its points;
       * `:runs`: only these runs (a list of names; default every run);
       * `:modes`: which way a metric is better when neither its name nor the runs
         (`modes:` of `Tycho.Axon.attach/2`) say: `modes: [regret: :min]`. Until one of
@@ -30,6 +37,11 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     """
 
     alias VegaLite, as: Vl
+
+    # A color for each run, in the order the runs appear, kept whatever comes after: ten
+    # hues, then the same ten lighter (Tableau's 20).
+    @palette ~w(#1f77b4 #ff7f0e #2ca02c #d62728 #9467bd #8c564b #e377c2 #7f7f7f #bcbd22 #17becf
+                #aec7e8 #ffbb78 #98df8a #ff9896 #c5b0d5 #c49c94 #f7b6d2 #c7c7c7 #dbdb8d #9edae5)
 
     def new(opts \\ []) do
       Tycho.Args.options!(
@@ -40,29 +52,33 @@ if Code.ensure_loaded?(Kino.VegaLite) do
 
       asked = Tycho.Metric.modes!(opts[:modes], "Tycho.Kino.Compare.new/1")
       id = Keyword.get(opts, :id, :tycho_compare)
-      metrics = opts |> Keyword.get(:metrics, ["loss", "accuracy"]) |> Enum.map(&to_string/1)
-      alpha = opts |> Keyword.get(:smoothing, 0.6) |> max(0.0) |> min(0.99)
-      window = Keyword.get(opts, :window, 5000)
+      metrics = metrics!(Keyword.get(opts, :metrics, ["loss", "accuracy"]))
+      alpha = smoothing!(Keyword.get(opts, :smoothing, 0.6))
+      window = window!(Keyword.get(opts, :window, 5000))
+      only = runs!(opts[:runs])
 
-      charts = Map.new(metrics, &{&1, chart(&1)})
+      frames = Map.new(metrics, &{&1, Kino.Frame.new(placeholder: false)})
+      for m <- metrics, do: Kino.Frame.render(frames[m], chart(m, [], %{}))
       table = Kino.Frame.new(placeholder: false)
 
       {:ok, state} = Kino.start_child({Agent, fn -> %{} end})
 
-      # What each chart holds, newest first, to draw it again without a run. Drawing from
-      # one process keeps it in step with the charts when several runs train at once.
-      {:ok, drawn} = Kino.start_child({Agent, fn -> %{} end})
+      # What each chart holds, to draw it again: when a run comes in (its color joins the
+      # chart's), goes (trained again) or the points pass the window. Drawing from one
+      # process keeps it in step with the charts when several runs train at once.
+      {:ok, drawn} =
+        Kino.start_child(
+          {Agent,
+           fn ->
+             %{
+               order: [],
+               charts: Map.new(metrics, &{&1, %{runs: [], points: %{}, n: 0, vl: nil}})
+             }
+           end}
+        )
 
       draw = fn points ->
-        points = Enum.filter(points, &charts[&1.metric])
-
-        Agent.update(drawn, fn held ->
-          Enum.reduce(points, held, fn %{metric: m} = p, held ->
-            p = Map.delete(p, :metric)
-            Kino.VegaLite.push(charts[m], p, window: window)
-            Map.update(held, m, {1, [p]}, &hold(&1, p, window))
-          end)
-        end)
+        Agent.update(drawn, &draw(&1, points, frames, window))
       end
 
       show_table = fn rows, columns ->
@@ -70,8 +86,6 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         # last milliseconds) triggers a race in Livebook's channel and freezes the page.
         Kino.Frame.render(table, Kino.Markdown.new(markdown(rows, columns)))
       end
-
-      only = opts[:runs] && MapSet.new(opts[:runs], &to_string/1)
 
       Tycho.listen(
         id,
@@ -95,7 +109,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
                     {{summary(s, metrics), columns(s, metrics)}, s}
                   end)
 
-                Agent.update(drawn, &without(&1, name, charts, window))
+                Agent.update(drawn, &without(&1, name, frames))
                 show_table.(rows, columns)
               end
 
@@ -126,25 +140,181 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         replaced: fn -> Tycho.Kino.Curves.replaced(table) end
       )
 
-      Kino.Layout.grid(Enum.map(metrics, &charts[&1]) ++ [table])
+      Kino.Layout.grid(Enum.map(metrics, &frames[&1]) ++ [table])
     end
 
-    # Trimmed once in a while: as many as twice the window are kept.
-    defp hold({n, points}, p, window) when n < 2 * window, do: {n + 1, [p | points]}
-    defp hold({_, points}, p, window), do: {window, [p | Enum.take(points, window - 1)]}
+    defp metrics!(metrics) when is_list(metrics) and metrics != [] do
+      Enum.map(metrics, fn
+        m when is_atom(m) or is_binary(m) ->
+          m = to_string(m)
 
-    defp without(held, name, charts, window) do
-      Map.new(held, fn {m, {_, points}} ->
-        points = points |> Enum.take(window) |> Enum.reject(&(&1.run == name))
-        Kino.VegaLite.clear(charts[m])
-        Kino.VegaLite.push_many(charts[m], Enum.reverse(points), window: window)
-        {m, {length(points), points}}
+          if String.starts_with?(m, "validation_") do
+            base = String.replace_prefix(m, "validation_", "")
+
+            raise ArgumentError,
+                  "Tycho.Kino.Compare.new/1: metrics: give #{inspect(base)} for " <>
+                    "#{inspect(m)}: the validation curve of a metric is drawn dashed on its chart"
+          end
+
+          m
+
+        other ->
+          metrics!({:bad, other})
       end)
+    end
+
+    defp metrics!(other) do
+      other = with {:bad, m} <- other, do: m
+
+      raise ArgumentError,
+            "Tycho.Kino.Compare.new/1: metrics: is a list of metric names, got: #{inspect(other)}"
+    end
+
+    defp smoothing!(a) when is_number(a) and a >= 0 and a <= 0.99, do: a / 1
+
+    defp smoothing!(other) do
+      raise ArgumentError,
+            "Tycho.Kino.Compare.new/1: smoothing: is a number from 0 (none) to 0.99, " <>
+              "got: #{inspect(other)}"
+    end
+
+    defp window!(n) when is_integer(n) and n > 0, do: n
+
+    defp window!(other) do
+      raise ArgumentError,
+            "Tycho.Kino.Compare.new/1: window: is a positive integer, got: #{inspect(other)}"
+    end
+
+    defp runs!(nil), do: nil
+
+    defp runs!(runs) when is_list(runs) do
+      if Enum.all?(runs, &(is_atom(&1) or is_binary(&1))),
+        do: MapSet.new(runs, &to_string/1),
+        else: runs!({:bad, runs})
+    end
+
+    defp runs!(other) do
+      other = with {:bad, r} <- other, do: r
+
+      raise ArgumentError,
+            "Tycho.Kino.Compare.new/1: runs: is a list of run names, got: #{inspect(other)}"
+    end
+
+    @doc false
+    # Adds the points to what the charts hold and draws them: pushed to the chart as it
+    # is, or the chart drawn again when a run comes into it or it holds more than the
+    # window (every run's points thinned, so that none loses its start).
+    def draw(held, points, frames, window) do
+      held =
+        Enum.reduce(points, held, fn %{run: run}, held ->
+          if run in held.order, do: held, else: %{held | order: held.order ++ [run]}
+        end)
+
+      points
+      |> Enum.filter(&held.charts[&1.metric])
+      |> Enum.group_by(& &1.metric, &Map.delete(&1, :metric))
+      |> Enum.reduce(held, fn {m, ps}, held ->
+        c = held.charts[m]
+        new_runs = ps |> Enum.map(& &1.run) |> Enum.uniq() |> Enum.reject(&(&1 in c.runs))
+
+        c = %{
+          c
+          | runs: c.runs ++ new_runs,
+            points:
+              Enum.reduce(ps, c.points, fn p, acc -> Map.update(acc, p.run, [p], &[p | &1]) end),
+            n: c.n + length(ps)
+        }
+
+        c =
+          cond do
+            c.n > window -> redraw(thin(c, window), m, frames[m], held.order)
+            new_runs != [] or c.vl == nil -> redraw(c, m, frames[m], held.order)
+            true -> push(c, ps)
+          end
+
+        put_in(held.charts[m], c)
+      end)
+    end
+
+    defp push(c, ps) do
+      Kino.VegaLite.push_many(c.vl, ps)
+      c
+    end
+
+    defp redraw(c, metric, frame, order) do
+      colors = Map.new(Enum.with_index(order), fn {run, i} -> {run, color(i)} end)
+      vl = chart(metric, c.runs, colors)
+      Kino.Frame.render(frame, vl)
+
+      points =
+        c.points
+        |> Enum.flat_map(fn {_, ps} -> ps end)
+        |> Enum.sort_by(&{&1.step, &1.split})
+
+      Kino.VegaLite.push_many(vl, points)
+      %{c | vl: vl}
+    end
+
+    defp color(i) when i < length(@palette), do: Enum.at(@palette, i)
+    defp color(_), do: "#555555"
+
+    @doc false
+    # Until the chart holds half the window: the runs with more than their share keep
+    # every other point (of training and of validation each, its first and last always), so that
+    # the curves keep their shape at a coarser step, and short runs keep all of theirs.
+    def thin(c, window), do: thin(c, window, div(window, 2 * max(map_size(c.points), 1)))
+
+    defp thin(c, window, share) do
+      points = Map.new(c.points, fn {run, ps} -> {run, halve(ps, share)} end)
+      c = %{c | points: points, n: points |> Map.values() |> Enum.map(&length/1) |> Enum.sum()}
+
+      if c.n > div(window, 2) and share > 2,
+        do: thin(c, window, div(share, 2)),
+        else: c
+    end
+
+    defp halve(ps, share) when length(ps) <= share, do: ps
+
+    defp halve(ps, share) do
+      kept =
+        ps
+        |> Enum.group_by(& &1.split)
+        |> Enum.flat_map(fn {_, newest_first} ->
+          Enum.uniq(Enum.take_every(newest_first, 2) ++ [List.last(newest_first)])
+        end)
+        |> Enum.sort_by(&(-&1.step))
+
+      if length(kept) < length(ps), do: halve(kept, share), else: kept
+    end
+
+    defp without(held, name, frames) do
+      charts =
+        Map.new(held.charts, fn {m, c} ->
+          if Map.has_key?(c.points, name) or name in c.runs do
+            {_, points} = Map.pop(c.points, name)
+            c = %{c | runs: List.delete(c.runs, name), points: points}
+            c = %{c | n: points |> Map.values() |> Enum.map(&length/1) |> Enum.sum()}
+            {m, redraw(c, m, frames[m], held.order)}
+          else
+            {m, c}
+          end
+        end)
+
+      %{held | charts: charts}
     end
 
     defp entry(state, name, hyper, modes) do
       state
-      |> Map.get(name, %{smooth: %{}, last: %{}, best: %{}, epochs: 0, hyper: hyper, step: 0})
+      |> Map.get(name, %{
+        smooth: %{},
+        last: %{},
+        best: %{},
+        epochs: 0,
+        hyper: hyper,
+        step: 0,
+        # The table lists the runs in the order they came.
+        seq: System.unique_integer([:monotonic])
+      })
       |> Map.put(:modes, modes)
     end
 
@@ -159,9 +329,13 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         Enum.flat_map_reduce(metrics, current, fn m, acc ->
           key = "validation_" <> m
 
-          case Enum.find(measurements, fn {k, v} -> to_string(k) == key and is_number(v) end) do
+          case Enum.find(measurements, fn {k, _} -> to_string(k) == key end) do
             nil ->
               {[], acc}
+
+            # NaN or infinite: the last value, as the table says, and no point of the curve.
+            {_, v} when not is_number(v) ->
+              {[], %{acc | last: Map.put(acc.last, key, v)}}
 
             {_, v} ->
               acc = %{
@@ -244,26 +418,40 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       {points, Map.put(state, name, %{current | step: step})}
     end
 
-    defp chart(metric) do
+    defp chart(metric, runs, colors) do
       base =
         Vl.new()
         |> Vl.encode_field(:x, "step", type: :quantitative, title: "step")
         |> Vl.encode_field(:color, "run",
           type: :nominal,
           title: "run",
-          scale: [scheme: "category10"],
-          legend: [label_limit: 220]
+          # Each run its color, the same in every chart, whichever runs it has.
+          scale: [domain: runs, range: Enum.map(runs, &colors[&1])],
+          legend: [
+            label_limit: 220,
+            symbol_type: "stroke",
+            symbol_stroke_width: 3,
+            symbol_opacity: 1
+          ]
+        )
+        |> Vl.encode(:opacity,
+          condition: [param: "pick", value: 1],
+          value: 0.15
         )
 
       Vl.new(width: 560, height: 200, title: metric)
       |> Vl.layers([
         base
         |> Vl.transform(filter: "datum.split == 'train'")
-        |> Vl.mark(:line, opacity: 0.2, stroke_width: 1)
-        |> Vl.encode_field(:y, "raw", type: :quantitative, title: nil),
+        |> Vl.mark(:line, stroke_width: 1)
+        # A click on a run in the legend picks it out; another click, or a double click,
+        # gives all of them back. On the first layer: only there does the legend take it.
+        |> Vl.param("pick", select: [type: :point, fields: ["run"]], bind: "legend")
+        |> Vl.encode(:opacity, condition: [param: "pick", value: 0.2], value: 0.05)
+        |> Vl.encode_field(:y, "raw", type: :quantitative, title: nil, scale: [zero: false]),
         base
         |> Vl.mark(:line, stroke_width: 2)
-        |> Vl.encode_field(:y, "smooth", type: :quantitative, title: metric)
+        |> Vl.encode_field(:y, "smooth", type: :quantitative, title: metric, scale: [zero: false])
         |> Vl.encode_field(:stroke_dash, "split",
           type: :nominal,
           title: nil,
@@ -276,6 +464,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         # Invisible, wide points just for the tooltip: the thin line is hard to hit.
         base
         |> Vl.mark(:point, size: 120, opacity: 0)
+        |> Vl.encode(:opacity, value: 0)
         |> Vl.encode_field(:y, "smooth", type: :quantitative)
         |> Vl.encode(:tooltip, [
           [field: "run", type: :nominal, title: "run"],
@@ -292,7 +481,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     defp better(m, a, b, modes), do: if(Tycho.Metric.better?(m, b, a, modes), do: b, else: a)
 
     defp summary(state, metrics) do
-      for {name, e} <- Enum.sort(state) do
+      for {name, e} <- Enum.sort_by(state, fn {_, e} -> e.seq end) do
         base = %{"run" => name, "hyperparams" => describe(e.hyper), "epochs" => e.epochs}
 
         Enum.reduce(metrics, base, fn m, acc ->
@@ -323,6 +512,9 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     end
 
     defp cell(nil), do: "-"
+    defp cell(:nan), do: "NaN"
+    defp cell(:infinity), do: "∞"
+    defp cell(:neg_infinity), do: "-∞"
     defp cell(""), do: "-"
     defp cell(v) when is_binary(v), do: String.replace(v, "|", "\\|")
     defp cell(v), do: to_string(v)
@@ -337,6 +529,16 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     defp describe(h) when map_size(h) == 0, do: ""
 
     defp describe(h),
-      do: Enum.map_join(Enum.sort(h), ", ", fn {k, v} -> "#{k}: #{inspect(v)}" end)
+      do: Enum.map_join(Enum.sort(h), ", ", fn {k, v} -> "#{k}: #{value(v)}" end)
+
+    # 0.009000000000000001, the sum of a schedule or a search, as 0.009: six digits.
+    defp value(v) when is_float(v) do
+      v
+      |> :erlang.float_to_binary([{:scientific, 5}])
+      |> String.to_float()
+      |> :erlang.float_to_binary([:short])
+    end
+
+    defp value(v), do: inspect(v)
   end
 end

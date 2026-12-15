@@ -44,6 +44,11 @@ defmodule Tycho.MetricTest do
       # The validation's own declaration first.
       modes = Metric.modes!(%{"moves" => :min, "validation_moves" => :max}, "here")
       assert Metric.mode("validation_moves", modes) == :max
+      assert Metric.mode("moves", modes) == :min
+      # Declared for the validation value only: it holds for the training one too.
+      modes = Metric.modes!(%{"validation_foo" => :min}, "here")
+      assert Metric.mode("foo", modes) == :min
+      assert Metric.best_word("foo", modes) == "best"
     end
 
     test "a wrong option is refused, naming where" do

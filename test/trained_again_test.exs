@@ -99,7 +99,13 @@ defmodule Tycho.TrainedAgainTest do
     end
   end
 
-  defp points(chart, dataset \\ nil) do
+  # A chart of Compare is drawn again in its frame when a run comes or goes.
+  defp points(chart, dataset \\ nil)
+
+  defp points(%Kino.Frame{} = frame, dataset),
+    do: frame |> Kino.Frame.get_items() |> hd() |> points(dataset)
+
+  defp points(chart, dataset) do
     data = connect(chart)
     datasets = for d <- data.datasets, do: if(is_tuple(d), do: Tuple.to_list(d), else: d)
     Enum.find_value(datasets, [], fn [name, rows] -> name == dataset && rows end)
@@ -139,7 +145,7 @@ defmodule Tycho.TrainedAgainTest do
   end
 
   test "Curves" do
-    %Kino.Layout{items: [by_step, _frame]} = Curves.new(id: :again, run: "a")
+    %Kino.Layout{items: [by_step, _frame, _notes]} = Curves.new(id: :again, run: "a")
     start("a", 3)
     for e <- 0..2, do: steps("a", e, 1.0)
     start("a", 1)

@@ -87,9 +87,9 @@ What usually happens (the initial weights are random, so the numbers change a li
 
 * the **training** loss keeps falling until the end and the accuracy goes above 90%,
   more than the 80% the noise allows: a sign of memorization;
-* the **validation** loss falls for a few dozen epochs and then rises steadily, ending
-  well above where it started; the validation accuracy stops at about 65 to 75%;
-* the dashed rule stays early, around epoch 15 to 40, and the counter keeps growing: every
+* the **validation** loss falls for about a dozen epochs and then rises steadily, ending
+  well above where it started; the validation accuracy stops at about 65 to 70%;
+* the dashed rule stays early, around epoch 10 to 20, and the counter keeps growing: every
   epoch after it only made the network worse on new data.
 
 ## Comparing remedies

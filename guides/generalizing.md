@@ -17,7 +17,7 @@ model
 |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 200)
 ```
 
-![Training loss falling while the validation loss climbs since epoch 12](images/validation.png)
+![Training loss falling while the validation loss climbs since epoch 16](images/validation.png)
 
 At the end of every epoch the model is evaluated on `{x_val, y_val}` in inference mode
 (no dropout), and the epoch event gets `"validation_loss"` and one

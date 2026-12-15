@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+* `Tycho.Kino.Compare`: past `window:` points in a chart (5000 by default, for all the
+  runs together), the first run lost its start, silently (of three runs of 1920 steps, the
+  first kept steps 1181 to 1920). The runs with more than their share now keep every other
+  point, their first and last included, and short runs keep all of theirs. A run took the
+  color of its place among the runs of each chart, so that one with no accuracy changed the
+  colors of the accuracy chart, and past ten runs the colors came round again: a run keeps
+  its color in every chart, twenty of them. The vertical axis started at 0 (a loss going
+  from 0.87 to 0.84 was a flat line) and no longer does; the legend's colors, drawn at the
+  opacity of the faint raw curve, could hardly be told apart; a click on a run in the
+  legend now picks it out of the others. In the table, a validation value that became NaN
+  showed `-` and a training one `nan`: both are `NaN`. The runs are listed in the order they
+  came (run 10 came after run 1), and the hyperparameters to six digits (0.009, not
+  0.009000000000000001). `metrics: ["validation_loss"]` looked for `validation_validation_loss`
+  and drew empty charts; `metrics: "loss"` raised a protocol error, and `smoothing:` that
+  is not a number was taken as 0.99: they raise with what to give, as do a `window:` and
+  `runs:` that are not what they should be.
+* `Tycho.Kino.Curves`: two trainings at once drew two charts per metric and mixed their
+  curves into one, zigzagging between them. It follows one training at a time: one that
+  starts while another trains is left out, and a line under the charts says so. Its
+  epochs counted from 0 ("best: epoch 19" for the last of 20) and count from 1, as the
+  terminal and the progress panel write them. The step chart drew every metric on one
+  scale (a learning rate was a flat line at 0 beside a loss of 2): each now has its own
+  row and scale, and a NaN step is no point instead of a broken one.
+* A direction declared for the validation value (`modes: %{"validation_moves" => :min}`)
+  now holds for the training one too, as the other way round already did.
 * `Tycho.Terminal`: a run resumed from a checkpoint counted its epochs from 0 against
   the whole: at epoch 5 of 10 it said 1.5 s left when 0.8 s were, and at the last
   epoch still 0.7 s; the time left is now of the epochs ahead, and its progress bar,
