@@ -50,6 +50,18 @@ defmodule Tycho.Blocks do
     end
   end
 
+  @doc false
+  # `how`, or an error that says what to give.
+  def group!(how) when how in [:auto, false] or is_function(how, 1), do: how
+
+  def group!(other),
+    do:
+      raise(
+        ArgumentError,
+        "group: must be :auto, false or a function from a layer name to its group, got: " <>
+          inspect(other)
+      )
+
   @doc """
   A short text for a list of layer names: groups whose layers are all in the list are
   named once, with their size, and the list stops after `limit` items.

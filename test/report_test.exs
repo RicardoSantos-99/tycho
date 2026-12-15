@@ -104,6 +104,35 @@ defmodule Tycho.ReportTest do
     assert File.exists?(path)
   end
 
+  test "the layers from the input side to the output, as the recorded model has them", %{
+    tmp_dir: dir
+  } do
+    # By name, the last layer would come first.
+    model =
+      Axon.input("x", shape: {nil, 2})
+      |> Axon.dense(3, name: "stem")
+      |> then(&Axon.add(&1, Axon.dense(&1, 3, name: "middle")))
+      |> Axon.dense(1, name: "answer")
+
+    path = Path.join(dir, "named.tycho")
+    Tycho.record(path, run: "named", model: model)
+    params = Map.new(~w(stem middle answer), &{&1, %{"kernel" => Nx.iota({2, 2}, type: :f32)}})
+    Tycho.emit(%{}, %{run: "named", type: :start, epochs: 2})
+
+    for e <- 0..1 do
+      meta = %{run: "named", type: :epoch, epoch: e, step: e + 1, params: params}
+      Tycho.emit(%{"loss" => 1 / (e + 1)}, Map.put(meta, :gradients, params))
+    end
+
+    Tycho.emit(%{}, %{run: "named", type: :done, status: :completed, epoch: 1})
+    html = Report.html(path)
+    names = &Enum.map(&1, fn layer -> layer["name"] end)
+
+    assert names.(script(html, "tv-p-gradient_flow")["rows"]) == ~w(stem middle answer)
+    [first | _] = script(html, "tv-p-histograms")["history"]
+    assert names.(first["layers"]) == ~w(stem middle answer)
+  end
+
   test "the weights of a long run: the same epochs every time, spread, first and last in",
        %{tmp_dir: dir} do
     path = Path.join(dir, "long.tycho")

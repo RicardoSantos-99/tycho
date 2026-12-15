@@ -31,6 +31,22 @@
   widget empty, and now only the activations are missing. The options are checked when the
   widget is made. Epochs count from 1, and a training resumed from a checkpoint keeps the
   epochs it had until there.
+* `Tycho.Kino.GradientFlow`: in a report and in the table of runs the layers were in the
+  order of their names, under a text that reads them from the input side: an LSTM before two
+  dense layers was drawn last. The order now comes from the recorded model, there and in the
+  histograms, which also take it from a model with branches. The colors went from the smallest
+  value to the largest, so that the layers of a healthy network, a few times apart, looked
+  like a gradient that fades: they cover a factor of 10,000 at the least. A gradient of
+  exactly zero had the color of the smallest one, and is gray. Only a norm below 1.0e-7 was
+  marked as vanishing: it is now what `Tycho.Health` counts (or over 10,000 times below the
+  layer that gets the most), here and in the histograms, named in a line under the map, and
+  not the layers frozen on purpose. Past about 800 epochs the map was wider than the page,
+  its last epochs and its scale out of sight: it fits. Two trainings at once were mixed, each
+  epoch compared with the weights of the other: it follows one, and says which it leaves out;
+  a training resumed from a checkpoint keeps the epochs it had until there. A training with
+  no weights or gradients to draw said "Waiting for the first epoch…" to its end, and an epoch
+  that could not be drawn lost its message when the page was opened again: both say why. Epochs
+  count from 1, and `group:` and the model are checked when the widget is made.
 * `Tycho.Kino.Curves` and `Tycho.Kino.Histograms`: two trainings at once were mixed: two
   charts per metric with their curves zigzagging between them, and the weights of one
   compared with those of the other. They follow one training at a time: one that starts

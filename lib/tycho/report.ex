@@ -239,6 +239,9 @@ defmodule Tycho.Report do
     if List.last(kept) == List.last(points), do: kept, else: kept ++ [List.last(points)]
   end
 
+  # These take the model, for the order of its layers (from the input side) or its map.
+  @with_model ~w(graph histograms gradient_flow)a
+
   # Each widget fed the run's events, outside Livebook, and asked for what it shows.
   defp snapshots(_run, []), do: %{}
 
@@ -254,7 +257,7 @@ defmodule Tycho.Report do
           for kind <- kinds do
             {module, _} = @widgets[kind]
             opts = [run: as, id: {base, kind}]
-            args = if kind == :graph, do: [Tycho.Run.model(run), opts], else: [opts]
+            args = if kind in @with_model, do: [Tycho.Run.model(run), opts], else: [opts]
             {kind, apply(module, :new, args)}
           end
         end,
@@ -530,6 +533,9 @@ defmodule Tycho.Report do
             } catch (e) { return true; }
           }).length;
           w.svgs = el.querySelectorAll("svg").length;
+          // A drawing wider than its widget: its end is out of sight.
+          const edge = el.getBoundingClientRect().right + 1;
+          w.cut = canvases.some(c => c.getBoundingClientRect().right > edge);
         }
         // Then each tab of each widget: an error in one shows in no other way.
         for (const el of document.querySelectorAll(".tv-widget")) {

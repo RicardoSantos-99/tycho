@@ -115,9 +115,16 @@ One row per layer, the input side at the top, one column per epoch, colored by t
 size of the gradient on a log scale. It needs `gradients:` in the adapter. Vanishing
 gradients are rows that fade toward the input; exploding ones, rows that get
 darker epoch after epoch, then crossed cells when the values stop being finite; dead
-networks, columns that go blank. Health raises the alert; this shows where and since
-when. Health counts a layer as vanishing when its gradient is practically zero or over
-10,000 times below the layer that gets the most.
+networks, columns that go gray, a gradient of exactly zero. The colors cover a factor of
+10,000 at the least, so the rows of a healthy network, usually a few times apart, are all about as
+dark. Health raises the alert; this shows where and since when. Both count a layer as
+vanishing when its gradient is practically zero or over 10,000 times below the layer that
+gets the most, and a line under the map names those of the last epoch.
+
+The order of the rows comes from the model, with branches or not. Without it
+(`GradientFlow.new()`) they are in the order of their names, and the top one need not be
+the input side. Reports and the table of runs take it from the recording, when it was given
+the model.
 
 The second view, the *update ratio*, is how much each layer's weights changed in the
 epoch relative to their size: what the optimizer did with the gradients. Adaptive

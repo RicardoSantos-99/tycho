@@ -100,6 +100,27 @@ defmodule Tycho.Topology do
   end
 
   @doc false
+  # The names of the layers of `model`, the input side first, as `kernel_layers/2` takes them:
+  # of an Axon model, a topology, or what a recording knows of its model (`Tycho.Run.model/1`,
+  # `Tycho.Architecture`). `nil` when nothing is known.
+  def order(nil), do: nil
+  def order(%{architecture: %{} = map}), do: order(map)
+  def order(%{topology: topology}), do: order(topology)
+  def order(%{nodes: nodes}) when is_list(nodes), do: for(%{layer: l} <- nodes, l, do: l)
+  def order(%{layers: layers}) when is_list(layers), do: Enum.map(layers, & &1.name)
+
+  if Code.ensure_loaded?(Axon) do
+    def order(%Axon{} = model), do: model |> named_nodes() |> Enum.map(& &1.name)
+  end
+
+  def order(other),
+    do:
+      raise(
+        ArgumentError,
+        "expected an Axon model or a Tycho.Topology, got: #{inspect(other, limit: 5)}"
+      )
+
+  @doc false
   # The layers of `params` that have a `"kernel"` (dense, convolution...), as
   # `[{name, %{"kernel" => t, ...}}]`, and the recurrent ones, all whose kernels (those of the
   # input and those of the state, one per gate) come as a single flat one. In the given `order`

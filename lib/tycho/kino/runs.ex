@@ -119,6 +119,7 @@ if Code.ensure_loaded?(Kino) do
     defp open(run, opts) do
       as = replay_name(run)
       id = fn kind -> {opts.id, kind} end
+      model = Tycho.Run.model(run)
 
       widgets =
         for kind <- analyses(run) do
@@ -126,11 +127,11 @@ if Code.ensure_loaded?(Kino) do
             :curves -> Tycho.Kino.Curves.new(run: as, id: id.(:curves))
             :diagnosis -> Tycho.Kino.Diagnosis.new(run: as, id: id.(:diagnosis))
             :health -> Tycho.Kino.Health.new(run: as, id: id.(:health))
-            :histograms -> Tycho.Kino.Histograms.new(run: as, id: id.(:histograms))
-            :gradient_flow -> Tycho.Kino.GradientFlow.new(run: as, id: id.(:gradient_flow))
+            :histograms -> Tycho.Kino.Histograms.new(model, run: as, id: id.(:histograms))
+            :gradient_flow -> Tycho.Kino.GradientFlow.new(model, run: as, id: id.(:gradient_flow))
             :performance -> Tycho.Kino.Performance.new(run: as, id: id.(:performance))
             :generations -> Tycho.Kino.Generations.new(run: as, id: id.(:generations))
-            :graph -> Tycho.Kino.Graph.new(Tycho.Run.model(run), run: as, id: id.(:graph))
+            :graph -> Tycho.Kino.Graph.new(model, run: as, id: id.(:graph))
           end
         end
 

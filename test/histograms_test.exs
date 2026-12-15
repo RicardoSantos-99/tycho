@@ -114,6 +114,23 @@ defmodule Tycho.Kino.HistogramsTest do
     Tycho.stop(:test_hist_rows)
   end
 
+  test "the layers of a model with branches, the input side first, and those that vanish" do
+    input = Axon.input("x", shape: {nil, 2})
+    branch = Axon.dense(input, 2, name: "z")
+    model = [branch, input] |> Axon.concatenate() |> Axon.dense(1, name: "a")
+    kernel = &%{"kernel" => Nx.broadcast(Nx.tensor(&1, type: :f32), {2, 2})}
+    params = %{"z" => kernel.(1.0), "a" => kernel.(1.0)}
+    gradients = %{"z" => kernel.(1.0e-5), "a" => kernel.(1.0)}
+    assigns = %{topology: nil, samples: nil, previous: %{}, order: Tycho.Topology.order(model)}
+    show = &Tycho.Kino.Histograms.snapshot(0, params, gradients, Map.merge(assigns, &1))
+
+    # As Tycho.Health counts them: over 10,000 times below the largest.
+    assert {%{layers: [%{name: "z", vanishing: true}, %{name: "a", vanishing: false}]}, _} =
+             show.(%{})
+
+    assert {%{layers: [%{vanishing: false}, _]}, _} = show.(%{frozen: ["z"]})
+  end
+
   test "snapshot orders layers, pairs gradients and keeps kernels for the next change" do
     params = %{
       "dense_1" => dense(3, 1),

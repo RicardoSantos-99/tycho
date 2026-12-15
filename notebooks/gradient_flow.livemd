@@ -117,48 +117,55 @@ train.(relu_model, :relu)
 
 ## Reading the widgets
 
+The numbers below are from eight trainings of each network, from different random
+weights: yours will be near them, not equal.
+
 **The sigmoid network.** The rows are the layers, the input side at the top, and each
-column an epoch. The bottom row (`output`) is dark: around 10⁻² there. Going up, every
-layer is paler than the one below, and `dense_1`, the first, ends near 10⁻⁷: about
-five orders of magnitude less than the output. Hover a cell for its value. The loss
-curve is flat at 0.693, which is ln 2: the network says 50% for every point and never
-gets better than a coin. The health widget names the layers whose gradient is over
-10,000 times below the largest.
+column an epoch. The bottom row (`output`) is dark: around 10⁻² there. Going up, the
+layers get paler, and `dense_1`, the first, starts about five orders of magnitude below
+the output. The gap narrows as it trains, and stays wide: it ends between 10⁻⁷ and 10⁻⁵,
+3,000 to 70,000 times below. Hover a cell for its value. The loss curve is flat at
+0.693, which is ln 2: the network says 50% for every point and never gets better than a
+coin. The health widget names the layers whose gradient is over 10,000 times below the
+largest, and so does the line under the map, for the last epoch.
 
 The gradient is only half of the problem. Measured on the same network, the outputs of
-its layers vary less and less from one input to the next: by about 0.09 after the
-first layer, 0.003 after the fifth, 0.000002 after the tenth. The sigmoids squash the
-differences between inputs as they go up, the same way they squash the gradient as it
-comes down, so the output is the same for every point.
+its layers vary less and less from one input to the next: by about 0.1 after the first
+layer, 0.001 to 0.06 after the fifth, 0.0001 or less after the tenth. The sigmoids
+squash the differences between inputs as they go up, the same way they squash the
+gradient as it comes down, so the output is the same for every point.
 
 **The update ratio** (the second button) is how much each layer's weights changed in the
-epoch, relative to their size. Here it tells another story: the first layers change
-*more* than the last ones. The reason is the optimizer: Adam divides each step by the
-recent size of that weight's gradient, so a gradient 10⁵ times smaller still gives a
-step of about the same size. The first layers move, but in directions that a gradient
-of 10⁻⁷ does not point well, and the layers above them flatten whatever changes anyway.
-With plain SGD (see below) the update rows follow the gradient rows: the first layer
-changes by less than 10⁻⁷ of its size per epoch, and is in effect frozen.
+epoch, relative to their size. Here it tells another story: the first layer changes
+*more* than the last (4% to 10% of its size in the last epoch, against 0.05%). The
+reason is the optimizer: Adam divides each step by the recent size of that weight's
+gradient, so a gradient 10⁵ times smaller still gives a step of about the same size. The
+first layers move, but in directions that so small a gradient does not point well, and
+the layers above them flatten whatever changes anyway. With plain SGD (see below) the
+update rows follow the gradient rows: the first layer changes by less than 10⁻⁷ of its
+size per epoch, and is in effect frozen.
 
 **The ReLU network.** The same ten layers, and the rows have about the same color from
-top to bottom: a ReLU passes the gradient through unchanged where it is active, so
-depth does not shrink it. The columns tell the story of the training instead: pale at
-the start, darkest while the loss is falling fastest (epochs 3 to 6), then fading as
-the loss approaches zero and there is little error left to send back. The network
-separates the spirals.
+top to bottom, most epochs within a factor of five: a ReLU passes the gradient through
+unchanged where it is active, so depth does not shrink it. The columns tell the story of
+the training instead: they are darkest while the loss is falling fastest (somewhere in
+epochs 5 to 10), then fade as the loss approaches zero and there is little error left to
+send back. The network separates the spirals.
 
 ## What to try
 
 * `Polaris.Optimizers.sgd(learning_rate: 0.1)` for both networks: the sigmoid network's
   update ratio now fades toward the top like its gradient. The ReLU network still
-  learns, much more slowly (about 65% after 20 epochs in our runs).
-* `:tanh` instead of `:sigmoid`: its slope is up to 1 instead of 0.25, and it is centered
-  on zero. In our runs the fade is gone: the rows are within a factor of three of each
-  other, and the network separates the spirals.
-* Add `Axon.layer_norm()` after each dense layer of the sigmoid network: it starts as
-  faded as before, but within five epochs the gradient reaches the first layers. It
-  only gets to about 65% in 20 epochs: it helps, it is not a cure.
+  learns, more slowly: after 20 epochs, anything from 60% to 99% in our runs.
+* `:tanh` instead of `:sigmoid`: its slope is up to 1 instead of 0.25, and it is
+  centered on zero. In our runs the fade is gone: the rows start within a factor of six
+  of each other (later the first layers get the most), and the network separates the
+  spirals in six runs of eight.
+* Add `Axon.layer_norm()` after each dense layer of the sigmoid network: it starts faded
+  too, by thousands of times, but in five to ten epochs the gradient reaches the first
+  layers. It only gets to about 65% in 20 epochs, and in two runs of eight fell back to
+  50%: it helps, it is not a cure.
 * `learning_rate: 1.0e-1` with the ReLU network: not an explosion but the opposite.
-  After a few epochs every row turns black, the gradient exactly zero: the large steps
-  pushed the ReLUs to output zero for every input, and a ReLU at zero passes no
-  gradient back. The network is dead and stays at 50%.
+  After a few epochs every cell turns gray, the gradient exactly zero: the large steps
+  pushed the ReLUs to output zero for every input, and a ReLU at zero passes no gradient
+  back. The network is dead and stays at 50%.

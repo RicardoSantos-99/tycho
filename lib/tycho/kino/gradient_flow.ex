@@ -12,10 +12,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         |> Tycho.Axon.attach(model: model, loss: :categorical_cross_entropy, gradients: {x_sample, y_sample})
         |> Axon.Loop.run(...)
 
-    The color goes from pale (small) to dark blue (large). Vanishing gradients show as
-    rows that fade toward the input: the first layers get almost nothing and stop
-    learning. Exploding ones as rows that get darker epoch after epoch, then turn into crossed cells when the values stop being
-    finite. `Tycho.Health` raises the alert; this shows where and when.
+    The color goes from pale (small) to dark blue (large), over a factor of 10,000 at the
+    least: rows of about the same color are layers that get about as much. Vanishing
+    gradients show as rows that fade toward the input: the first layers get almost nothing
+    and stop learning. Exploding ones as rows that get darker epoch after epoch, then turn
+    into crossed cells when the values stop being finite. A gray cell is a gradient of
+    exactly zero, as in a network of dead ReLUs. Under the map, a line names the layers whose
+    gradient vanishes in the last epoch, by the rule of `Tycho.Health`: practically zero, or
+    over 10,000 times below the layer that gets the most. Health raises the alert; this shows
+    where and since when.
 
     Two measures:
       * **gradient**: `‖∂loss/∂W‖` of each layer's kernel, on the fixed sample the
@@ -23,11 +28,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       * **update**: `‖W_now − W_before‖ / ‖W_now‖`, how much each layer's weights changed
         in the epoch, relative to their size: what the optimizer did with the gradients
         (divided by the epochs in between when the widget skipped some to keep up).
-        Always available. A layer far below the others has stopped learning; one far
-        above is being thrown around.
+        Available whenever the training sends its weights. A layer far below the others has
+        stopped learning; one far above is being thrown around.
 
-    Beyond 16 layers the rows are blocks of layers (`Tycho.Blocks`), their norms
-    combined.
+    Layers with a kernel have a row (dense, convolution, recurrent, embedding);
+    normalization layers have none. Those frozen on purpose say so. Beyond 16 layers the rows
+    are blocks of layers (`Tycho.Blocks`), their norms combined. The epochs count from 1.
 
     Options:
       * `:group`: `:auto` (default), `false` (one row per layer) or a function from a
@@ -35,8 +41,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       * `:run`: only follow this run;
       * `:id`: listener id (default `:tycho_gradient_flow`).
 
-    `model` (an Axon model or a `Tycho.Topology`) only gives the order of the layers;
-    without it they are sorted by name.
+    It follows one training at a time, as `Tycho.Kino.Curves` does: one that starts while
+    another trains is left out, and a line under the map says so (`run:` picks which).
+
+    `model` (an Axon model, with branches or not, or a `Tycho.Topology`) only gives the
+    order of the layers. Without it they are sorted by name, and the top row need not be the
+    input side.
     """
 
     use Kino.JS
@@ -44,6 +54,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "gradient_flow.js"
 
     alias Tycho.{Blocks, Linalg, Topology}
+    alias Tycho.Kino.Follow
 
     @max_epochs 2000
 
@@ -54,32 +65,24 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def new(model, opts) do
       Tycho.Args.options!(opts, ~w(group run id)a, "Tycho.Kino.GradientFlow.new/2")
       id = Keyword.get(opts, :id, :tycho_gradient_flow)
-
-      order =
-        case model do
-          nil -> nil
-          %{__struct__: Axon} -> axon_order(model)
-          %{layers: layers} -> Enum.map(layers, & &1.name)
-        end
-
-      widget =
-        Kino.JS.Live.new(__MODULE__, %{order: order, group: Keyword.get(opts, :group, :auto)})
-
+      group = Blocks.group!(Keyword.get(opts, :group, :auto))
+      widget = Kino.JS.Live.new(__MODULE__, %{order: Topology.order(model), group: group})
       relay = Tycho.Kino.Relay.start(widget)
 
       Tycho.listen(
         id,
-        fn _measurements, meta ->
-          case meta do
-            %{type: type} when type in [:start, :epoch] ->
-              message =
-                {type, Map.get(meta, :epoch), Map.get(meta, :params), Map.get(meta, :gradients)}
+        fn
+          _measurements, %{type: type} = meta when type in [:start, :epoch] ->
+            weights = {Map.get(meta, :params), Map.get(meta, :gradients)}
+            # A key per run: those of one do not take the place of another's.
+            key = if type == :epoch, do: {:epoch, Map.get(meta, :run)}
+            Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), weights}, key)
 
-              Tycho.Kino.Relay.cast(relay, message, if(type == :epoch, do: :epoch))
+          _measurements, %{type: :done} = meta ->
+            Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
 
-            _ ->
-              :ok
-          end
+          _, _ ->
+            :ok
         end,
         Tycho.Kino.Assets.listening(widget, opts)
       )
@@ -87,11 +90,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       widget
     end
 
-    if Code.ensure_loaded?(Axon) do
-      defp axon_order(model), do: model |> Topology.named_nodes() |> Enum.map(& &1.name)
-    else
-      defp axon_order(_model), do: nil
-    end
+    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch, :frozen])
 
     @impl true
     def init(opts, ctx) do
@@ -99,9 +98,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
        assign(ctx,
          order: opts.order,
          group: opts.group,
+         follow: Follow.new(),
          rows: nil,
          columns: [],
-         previous: nil
+         previous: nil,
+         previous_epoch: nil,
+         frozen: [],
+         nothing: nil,
+         error: nil,
+         left: nil
        )}
     end
 
@@ -109,66 +114,125 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def handle_connect(ctx), do: {:ok, view(ctx), ctx}
 
     @impl true
-    def handle_cast({:start, _epoch, params, _gradients}, ctx) do
+    def handle_cast({:event, meta, pid, weights}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          left = Follow.left_out(name, follow)
+          broadcast_event(ctx, "left", left)
+          {:noreply, assign(ctx, follow: follow, left: left)}
+
+        {:clear, follow} ->
+          ctx |> assign(follow: follow, left: nil, rows: nil) |> reset([]) |> show(meta, weights)
+
+        # The same one, from an epoch: what it had until there stays.
+        {:goes_on, follow} ->
+          kept = Enum.filter(ctx.assigns.columns, &(&1.epoch < meta.epoch))
+          ctx |> assign(follow: follow) |> reset(kept) |> show(meta, weights)
+
+        {:keep, follow} ->
+          ctx |> assign(follow: follow) |> show(meta, weights)
+      end
+    end
+
+    defp reset(ctx, columns) do
       ctx =
         assign(ctx,
-          rows: nil,
-          columns: [],
-          previous: params && kernels(ctx, params),
-          previous_epoch: nil
+          columns: columns,
+          previous: nil,
+          previous_epoch: nil,
+          nothing: nil,
+          error: nil
         )
 
       broadcast_event(ctx, "reset", view(ctx))
-      {:noreply, ctx}
+      ctx
     end
 
-    def handle_cast({:epoch, epoch, params, gradients}, ctx) do
+    defp show(ctx, _meta, nil), do: {:noreply, ctx}
+
+    # The weights it starts with: what those of its first epoch are compared with.
+    defp show(ctx, %{type: :start}, {params, _}),
+      do: {:noreply, assign(ctx, previous: params && kernels(ctx, params))}
+
+    defp show(ctx, meta, {params, gradients}) do
       current = params && kernels(ctx, params)
       grads = gradients && kernels(ctx, gradients)
-      names = Enum.map(current || grads || [], &elem(&1, 0))
 
-      if names == [] do
-        {:noreply, ctx}
-      else
-        rows = ctx.assigns.rows || Blocks.group(names, ctx.assigns.group)
-        previous = ctx.assigns.previous && Map.new(ctx.assigns.previous)
-        gap = Tycho.Kino.Relay.gap(epoch, ctx.assigns[:previous_epoch])
-        current_map = current && Map.new(current)
-        grads_map = grads && Map.new(grads)
-
-        column = %{
-          epoch: epoch,
-          gradient:
-            grads_map && Enum.map(rows, fn {_, members} -> combined(members, grads_map) end),
-          update:
-            previous && current_map &&
-              Enum.map(rows, fn {_, members} ->
-                update_ratio(members, current_map, previous, gap)
-              end)
-        }
-
-        columns = Tycho.History.push(ctx.assigns.columns, column, @max_epochs)
-        # A new run's first epoch, or the history was thinned: the client starts over.
-        first = ctx.assigns.rows == nil or length(columns) <= length(ctx.assigns.columns)
-
-        ctx =
-          assign(ctx,
-            rows: rows,
-            columns: columns,
-            previous: current || ctx.assigns.previous,
-            previous_epoch: if(current, do: epoch, else: ctx.assigns[:previous_epoch])
-          )
-
-        if first,
-          do: broadcast_event(ctx, "reset", view(ctx)),
-          else: broadcast_event(ctx, "column", column)
-
-        {:noreply, ctx}
+      case Enum.map(if(current in [nil, []], do: grads || [], else: current), &elem(&1, 0)) do
+        [] -> nothing(ctx, params, gradients)
+        names -> column(ctx, meta, names, current, grads)
       end
     rescue
       e ->
-        broadcast_event(ctx, "error", %{message: Exception.message(e)})
+        message = e |> Exception.message() |> String.split("\n") |> hd()
+
+        ctx =
+          assign(ctx, error: "Epoch #{(meta[:epoch] || 0) + 1} could not be drawn: #{message}")
+
+        broadcast_event(ctx, "error", ctx.assigns.error)
         {:noreply, ctx}
+    end
+
+    defp nothing(ctx, params, gradients) do
+      text =
+        if params || gradients,
+          do:
+            "No layer in this training's weights has a kernel (a map of layers, each with " <>
+              "its \"kernel\", as Axon keeps them), so there is no row to draw.",
+          else:
+            "This training sends no weights and no gradients, so there is nothing to draw: " <>
+              "see params: and gradients: of Tycho.Axon.attach/2, or params: of Tycho.Loop."
+
+      if ctx.assigns.nothing != text, do: broadcast_event(ctx, "nothing", text)
+      {:noreply, assign(ctx, nothing: text)}
+    end
+
+    defp column(ctx, meta, names, current, grads) do
+      epoch = meta[:epoch]
+      a = ctx.assigns
+      rows = a.rows || Blocks.group(names, a.group)
+      previous = a.previous && Map.new(a.previous)
+      gap = Tycho.Kino.Relay.gap(epoch, a.previous_epoch)
+      current_map = current && Map.new(current)
+      grads_map = grads && Map.new(grads)
+      frozen = meta |> Map.get(:frozen, []) |> List.wrap() |> Enum.map(&to_string/1)
+
+      column = %{
+        epoch: epoch,
+        gradient:
+          grads_map && Enum.map(rows, fn {_, members} -> combined(members, grads_map) end),
+        # How many layers of each row have a vanishing gradient.
+        vanishing: grads_map && vanishing(rows, grads_map, frozen),
+        update:
+          previous && current_map &&
+            Enum.map(rows, fn {_, members} ->
+              update_ratio(members, current_map, previous, gap)
+            end)
+      }
+
+      columns = Tycho.History.push(a.columns, column, @max_epochs)
+
+      # The first epoch, or the history was thinned: the client starts over.
+      first = a.rows == nil or frozen != a.frozen or length(columns) <= length(a.columns)
+
+      ctx =
+        assign(ctx,
+          rows: rows,
+          columns: columns,
+          frozen: frozen,
+          previous: current || a.previous,
+          previous_epoch: if(current, do: epoch, else: a.previous_epoch),
+          error: nil
+        )
+
+      if first,
+        do: broadcast_event(ctx, "reset", view(ctx)),
+        else: broadcast_event(ctx, "column", column)
+
+      {:noreply, ctx}
     end
 
     defp kernels(ctx, params) do
@@ -176,6 +240,22 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       |> Tycho.Landscape.data()
       |> Topology.kernel_layers(ctx.assigns.order)
       |> Enum.map(fn {name, p} -> {name, p["kernel"]} end)
+    end
+
+    defp vanishing(rows, tensors, frozen) do
+      low = vanishing(for {name, t} <- tensors, name not in frozen, do: {name, t})
+      Enum.map(rows, fn {_, members} -> Enum.count(members, &(&1 in low)) end)
+    end
+
+    @doc false
+    # Of `[{name, gradient}]`, the names of the layers whose gradient vanishes. Next to one
+    # that is not a number, a zero says nothing of the layer.
+    def vanishing(gradients) do
+      norms = for {name, t} <- gradients, do: {name, Linalg.norm(t)}
+
+      if Enum.all?(norms, fn {_, n} -> is_number(n) end),
+        do: Tycho.Health.vanishing(norms),
+        else: []
     end
 
     # The norm of a group: √(Σ ‖member‖²); "nan" when a value is not finite.
@@ -217,9 +297,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       %{
         rows:
           Enum.map(a.rows || [], fn {label, members} ->
-            %{name: label, members: length(members)}
+            %{
+              name: label,
+              members: length(members),
+              frozen: Enum.all?(members, &(&1 in a.frozen))
+            }
           end),
-        columns: Enum.reverse(a.columns)
+        columns: Enum.reverse(a.columns),
+        nothing: a.nothing,
+        error: a.error,
+        left: a.left
       }
     end
   end

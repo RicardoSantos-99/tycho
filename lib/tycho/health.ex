@@ -856,16 +856,10 @@ defmodule Tycho.Health do
             (largest > 0 and g > 100 * largest and g > min(1.0, size)),
           do: n
 
-    # Practically zero, or 10⁴ times below the layer that gets the most: the error
-    # barely reaches these layers, whatever the scale of the loss.
     largest = largest(norms)
     top = Enum.find(names, &(norms[&1] == largest))
 
-    vanishing =
-      for n <- names,
-          g = norms[n],
-          finite?(g) and (g < 1.0e-7 or g < largest * 1.0e-4),
-          do: n
+    vanishing = vanishing(for n <- names, do: {n, norms[n]})
 
     state =
       if exploding != [] do
@@ -895,6 +889,15 @@ defmodule Tycho.Health do
     else
       resolve(state, "vanishing")
     end
+  end
+
+  @doc false
+  # The layers, of `[{name, norm of its gradient}]`, whose gradient vanishes: practically zero,
+  # or 10⁴ times below the layer that gets the most: the error barely reaches these layers,
+  # whatever the scale of the loss. The same rule here and in the widgets that mark them.
+  def vanishing(norms) do
+    largest = largest(Map.new(norms))
+    for {n, g} <- norms, finite?(g) and (g < 1.0e-7 or g < largest * 1.0e-4), do: n
   end
 
   defp largest(norms),

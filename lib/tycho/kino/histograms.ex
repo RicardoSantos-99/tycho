@@ -15,7 +15,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       * **weights over time**: percentile bands (0 to 100, 7 to 93, 16 to 84, 31 to 69 and the
         median) epoch by epoch;
       * **gradients** (if training emits them; see `Tycho.Axon.attach/2`, option
-        `:gradients`): histogram and norm, with a warning when they vanish;
+        `:gradients`): histogram and norm, with a warning when they vanish (as `Tycho.Health`
+        counts it: practically zero, or over 10,000 times below the layer that gets the most);
       * **activations** (with `:inputs`, for chains of dense layers): histogram of the
         activations on those inputs, with the count of **dead** neurons (a ReLU that is
         zero on all of them) and **saturated** ones (tanh or sigmoid stuck at the extremes
@@ -43,7 +44,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     It follows one training at a time, as `Tycho.Kino.Curves` does: one that starts while
     another trains is left out, and a line under the panels says so (`run:` picks which).
 
-    Without a model (`new(opts)`), it shows only weights and gradients, layers in name order.
+    Without a model (`new(opts)`), it shows only weights and gradients, layers in name order;
+    with one, whatever its shape, from the input side to the output.
     """
 
     use Kino.JS
@@ -65,7 +67,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def new(model, opts) do
       Tycho.Args.options!(opts, ~w(inputs samples group run id)a, "Tycho.Kino.Histograms.new/2")
       id = Keyword.get(opts, :id, :tycho_histograms)
-      group = group!(Keyword.get(opts, :group, :auto))
+      group = Tycho.Blocks.group!(Keyword.get(opts, :group, :auto))
       topology = topology!(model)
 
       if opts[:inputs] && model == nil,
@@ -107,6 +109,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           topology: topology,
           samples: topology && samples,
           group: group,
+          order: Tycho.Topology.order(model),
           chain: topology != nil,
           asked: opts[:inputs] != nil,
           n_samples: if(topology && samples, do: Nx.axis_size(samples, 0), else: 0),
@@ -136,21 +139,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       widget
     end
 
-    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])
-
-    defp group!(how) when how in [:auto, false] or is_function(how, 1), do: how
-
-    defp group!(other),
-      do:
-        raise(
-          ArgumentError,
-          "group: must be :auto, false or a function from a layer name to its group, got: " <>
-            inspect(other)
-        )
+    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch, :frozen])
 
     # A model that is not a chain of dense layers has weights and gradients to show, and no
     # activations. What is no model at all is a mistake.
     defp topology!(nil), do: nil
+    defp topology!(%{topology: topology}), do: topology
 
     defp topology!(model) do
       case Tycho.Topology.try_from(model) do
@@ -258,7 +252,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @doc false
     def snapshot(epoch, params, gradients, assigns) do
-      order = assigns.topology && Enum.map(assigns.topology.layers, & &1.name)
+      order = Map.get(assigns, :order)
       activation = Map.new((assigns.topology || %{layers: []}).layers, &{&1.name, &1.activation})
       prev = assigns.previous
       gap = Tycho.Kino.Relay.gap(epoch, Map.get(assigns, :previous_epoch))
@@ -268,11 +262,18 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         Map.new(Tycho.Topology.kernel_layers(params, order), fn {n, p} -> {n, p["kernel"]} end)
 
       names = params |> Tycho.Topology.kernel_layers(order) |> Enum.map(&elem(&1, 0))
+      frozen = assigns |> Map.get(:frozen) |> List.wrap() |> Enum.map(&to_string/1)
+
+      vanishing =
+        Tycho.Kino.GradientFlow.vanishing(
+          for {name, %{"kernel" => t}} <- grads, name not in frozen, do: {name, t}
+        )
+
       groups = Tycho.Blocks.group(names, Map.get(assigns, :group, :auto))
 
       {acts, failed} =
         if assigns.topology && assigns.samples && length(groups) == length(names),
-          do: activations(order, params, assigns),
+          do: activations(params, assigns),
           else: {%{}, nil}
 
       # One panel per group: a block's kernels are summarized together.
@@ -292,6 +293,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             activation: if(single, do: activation[single]),
             weights: weights |> summarize(prev[label]) |> per_epoch(gap),
             gradients: gradients && summarize(gradients),
+            vanishing: Enum.any?(members, &(&1 in vanishing)),
             activations: if(single, do: acts[single])
           }
 
@@ -303,9 +305,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     # The weights of another model (or of another shape) still have a histogram: only the
     # activations need the two to fit.
-    defp activations(order, params, assigns) do
+    defp activations(params, assigns) do
       acts = Tycho.Activations.summarize(assigns.topology, params, assigns.samples)
-      {order |> Enum.zip(acts) |> Map.new(), nil}
+      {assigns.topology.layers |> Enum.map(& &1.name) |> Enum.zip(acts) |> Map.new(), nil}
     rescue
       e -> {%{}, reason(e)}
     end
@@ -397,7 +399,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp show(ctx, meta, {params, gradients}) do
       epoch = meta[:epoch]
-      {snap, kernels} = snapshot(epoch, params, gradients, ctx.assigns)
+
+      {snap, kernels} =
+        snapshot(epoch, params, gradients, Map.put(ctx.assigns, :frozen, meta[:frozen]))
+
       broadcast_event(ctx, "snapshot", snap)
 
       {:noreply,

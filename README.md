@@ -485,7 +485,7 @@ download MNIST through `scidata`); the others run on Nx's default backend.
   ones, how its layers arrange the classes (PCA, t-SNE and UMAP), and which pixels
   pushed each prediction.
 * [`gradient_flow.livemd`](notebooks/gradient_flow.livemd) (*EXLA*): the same ten-layer network with sigmoids, whose
-  gradient fades by five orders of magnitude toward the input and never learns, and with
+  gradient fades by about five orders of magnitude toward the input and never learns, and with
   ReLUs.
 * [`attention.livemd`](notebooks/attention.livemd) (*EXLA*): a two-layer transformer written with Axon learning to
   reverse a sequence of digits, and the anti-diagonal its attention draws.

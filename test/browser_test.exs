@@ -638,6 +638,48 @@ defmodule Tycho.BrowserTest do
     assert differ == [], Enum.join(differ, "\n\n")
   end
 
+  test "the gradient of a long training fits the page, and says what its gray is", %{
+    tmp_dir: dir
+  } do
+    grads = fn a, b ->
+      %{"a" => %{"kernel" => Nx.tensor([[a]])}, "b" => %{"kernel" => Nx.tensor([[b]])}}
+    end
+
+    widgets =
+      for {kind, epochs} <- [long: 1500, short: 3] do
+        w = K.GradientFlow.new(id: {:wide, kind}, run: "wide #{kind}")
+        {kind, w, epochs}
+      end
+
+    first = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w)} end)
+
+    for {kind, w, epochs} <- widgets, e <- 0..(epochs - 1) do
+      zero = if kind == :short, do: 0.0, else: 0.5
+      meta = %{run: "wide #{kind}", type: :epoch, epoch: e, gradients: grads.(zero, 1.0)}
+      Tycho.emit(%{}, meta)
+      # A widget left behind skips epochs: here it sees them all.
+      if rem(e, 20) == 19, do: caught_up(w, e)
+    end
+
+    events = collect(Map.new(widgets, fn {kind, w, _} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w, nil, 30_000)} end)
+    for {kind, _, _} <- widgets, do: Tycho.stop({:wide, kind})
+    result = browse(dir, for({kind, w, _} <- widgets, do: {kind, w}), first, last, events)
+
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      long = result["widgets"]["long-#{variant}"]
+      assert long["painted"] > 0 and not long["cut"]
+      assert long["content"] =~ "2 layers · 1500 epochs"
+      refute long["content"] =~ "exactly zero"
+
+      short = result["widgets"]["short-#{variant}"]
+      assert short["content"] =~ "exactly zero"
+      assert short["content"] =~ "Vanishing at epoch 3: a."
+    end
+  end
+
   test "a report draws every part, offline", %{tmp_dir: dir} do
     model =
       Axon.input("x", shape: {nil, 2})
@@ -787,6 +829,18 @@ defmodule Tycho.BrowserTest do
 
       asked = Enum.reduce(new, asked, &MapSet.put(&2, &1))
       browse(dir, widgets, first, last, events, answers, asked, pass + 1)
+    end
+  end
+
+  defp caught_up(widget, epoch, tries \\ 500) do
+    case List.first(:sys.get_state(widget.pid).ctx.assigns.columns) do
+      %{epoch: ^epoch} ->
+        :ok
+
+      other ->
+        if tries == 0, do: flunk("the widget stopped at #{inspect(other)}")
+        Process.sleep(5)
+        caught_up(widget, epoch, tries - 1)
     end
   end
 
