@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+* `Tycho.Terminal`: a run resumed from a checkpoint counted its epochs from 0 against
+  the whole: at epoch 5 of 10 it said 1.5 s left when 0.8 s were, and at the last
+  epoch still 0.7 s; the time left is now of the epochs ahead, and its progress bar,
+  which had no fraction in a resumed run, has one from its first epoch's end. Epochs
+  counted from 1 in the lines and from 0 in the best ("epoch 8/8", then "best val_loss
+  (epoch 7)") and in the problems found ("step 4 (epoch 0)" beside "epoch 1/4"); they
+  count from 1 everywhere. A loss that became NaN was written "nan" with no word of it
+  at the end: it is "NaN" (and "∞"), and the last line says what was lost and from
+  which epoch. Two runs at once printed lines no one could tell apart: each line then
+  starts with its run's name. On a terminal narrower than the bar, the bar wrapped and
+  left one of its rows behind at every redraw (also with `device: :stdio`, whose width
+  was not read): what does not fit is left out. A recording followed with
+  `Tycho.Remote.tail/2` printed the times of the reading ("-1474 ms", "halted in 7 ms"
+  for 10 s of training): they are the training's. A learning rate from a schedule was
+  written as 7.290000000000001e-5 and is 7.29e-5. `metrics: "loss"` raised a protocol
+  error, and `progress:`, `color:` or `health:` that are not booleans, or a `device:`
+  that does not exist or has ended, were taken and ended the terminal at its first line,
+  with a crash report: they raise with what to give. A device that goes away while it
+  trains now stops the terminal with one warning, and `stop/1` of one that has ended
+  returns `:ok`.
 * `Tycho.Report`: the report of a training whose loss became NaN said `completed` at the
   top, with no table of metrics and no curve, and no word of NaN before the diagnosis
   further down; it now says "NaN at epoch 3" beside the status, gives the last value

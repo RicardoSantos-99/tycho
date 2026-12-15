@@ -37,14 +37,26 @@ metric:
     ▶ mnist · 2 epochs · 5.3 k parameters · batch=128 lr=0.001 optimizer=:adam
     ✓ epoch 1/2  loss 0.4713 ▄  accuracy 0.8701  val_loss 0.1988  val_accuracy 0.9410  2.4 s  ETA 2.4 s
     ✓ epoch 2/2  loss 0.1357 █▁  accuracy 0.9592  val_loss 0.1322  val_accuracy 0.9570  1.7 s
-    ■ mnist completed in 4.1 s · best val_loss 0.1322 (epoch 1)
+    ■ mnist completed in 4.1 s · best val_loss 0.1322 (epoch 2)
 
 (`elixir examples/mnist.exs 2`, with EXLA on a laptop's CPU.)
 
 On an interactive terminal a progress bar is redrawn in place during each epoch; in a
 log (CI, a file) it is left out, and so are the colors (`progress:` and `color:`
 decide). `run:` follows one run only, `metrics:` picks the metrics to print, `device:`
-writes elsewhere than the standard output.
+writes elsewhere than the standard output. The bar is fitted to the terminal's width: on
+a narrow one, what does not fit is left out, from the end, so that it never wraps.
+
+Epochs count from 1 in every line, the best's and the problems' too (`step 4 (epoch 1)`
+is in the first epoch). A run resumed from a checkpoint goes on from its epoch
+(`epoch 5/10`), with the time left of the epochs ahead. A metric that became NaN or
+infinite is written as such (`loss NaN`, `val_loss ∞`), and the last line says it:
+
+    ■ mnist completed in 368 ms · loss NaN from epoch 1 (and 2 other metrics)
+
+While two runs train at the same time, each line starts with its run's name
+(`✓ second · epoch 2/3 ...`). It also prints a recording followed with
+`Tycho.Remote.tail/2`, with the times the training took, not those of the reading.
 
 ## The report
 

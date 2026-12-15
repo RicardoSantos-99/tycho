@@ -15,16 +15,25 @@ defmodule Tycho.Terminal do
       ▶ mnist · 2 epochs · 5.3 k parameters · batch=128 lr=0.001 optimizer=:adam
       ✓ epoch 1/2  loss 0.4713 ▄  accuracy 0.8701  val_loss 0.1988  val_accuracy 0.9410  2.4 s  ETA 2.4 s
       ✓ epoch 2/2  loss 0.1357 █▁  accuracy 0.9592  val_loss 0.1322  val_accuracy 0.9570  1.7 s
-      ■ mnist completed in 4.1 s · best val_loss 0.1322 (epoch 1)
+      ■ mnist completed in 4.1 s · best val_loss 0.1322 (epoch 2)
 
   One line per epoch with its metrics, a sparkline of the loss over the epochs, the
   epoch's duration and the time left (estimated as `Tycho.Kino.Progress` does: after the
   first epoch, which carries the compilation, it is too long); the problems `Tycho.Health` finds, and the
   findings that calibration, regression and slices report (`Tycho.Diagnosis`), when they appear;
   the changes made while it trains (`Tycho.Control.change/2`: `↳ learning rate 0.001 →
-  0.0005`); and a last line when the run ends. On an interactive terminal a progress bar
-  is redrawn in place during the epoch. It listens to every run (or to `run:`), like a
-  widget.
+  0.0005`); and a last line when the run ends, which also says what became NaN or
+  infinite (`loss NaN from epoch 3`). On an interactive terminal a progress bar is
+  redrawn in place during the epoch, within the terminal's width. It listens to every
+  run (or to `run:`), like a widget: while two train at the same time, each line starts
+  with its run's name.
+
+  Epochs count from 1 everywhere it writes them, in the places the health checks name
+  too. A run resumed from a checkpoint (`Tycho.Checkpoint.resume/2`) goes on from its
+  epoch, and its time left is of the epochs still ahead. Events read from a recording
+  (`Tycho.Remote.tail/2`) are timed when they were recorded, not when they were read.
+  If the device goes away (a file closed), the training goes on and the terminal stops,
+  with a warning in the log.
 
   Options:
     * `:run`: only this run;
@@ -38,6 +47,7 @@ defmodule Tycho.Terminal do
   """
 
   use GenServer
+  require Logger
 
   @options ~w(run id device progress color health metrics)a
   @bars "▁▂▃▄▅▆▇█"
@@ -49,11 +59,11 @@ defmodule Tycho.Terminal do
 
     config = %{
       id: Keyword.get(opts, :id, :tycho_terminal),
-      device: Keyword.get(opts, :device, :stdio),
-      progress: Keyword.get(opts, :progress, ansi),
-      color: Keyword.get(opts, :color, ansi),
-      health: Keyword.get(opts, :health, true),
-      metrics: opts[:metrics] && Enum.map(opts[:metrics], &to_string/1)
+      device: device!(Keyword.get(opts, :device) || :stdio),
+      progress: boolean!(opts, :progress, ansi),
+      color: boolean!(opts, :color, ansi),
+      health: boolean!(opts, :health, true),
+      metrics: metrics!(opts[:metrics])
     }
 
     stop(config.id)
@@ -73,12 +83,63 @@ defmodule Tycho.Terminal do
     {:ok, pid}
   end
 
+  defp boolean!(opts, key, default) do
+    case opts[key] do
+      nil ->
+        default
+
+      b when is_boolean(b) ->
+        b
+
+      other ->
+        raise ArgumentError,
+              "Tycho.Terminal.start/1: #{key}: is true or false, got: #{inspect(other)}"
+    end
+  end
+
+  defp metrics!(nil), do: nil
+
+  defp metrics!(names) when is_list(names) do
+    if Enum.all?(names, &(is_atom(&1) or is_binary(&1))),
+      do: Enum.map(names, &to_string/1),
+      else: metrics!({:bad, names})
+  end
+
+  defp metrics!(other) do
+    other = with {:bad, names} <- other, do: names
+
+    raise ArgumentError,
+          "Tycho.Terminal.start/1: metrics: is a list of metric names, got: #{inspect(other)}"
+  end
+
+  # A device that does not exist would end the terminal at its first line, silently.
+  defp device!(device) when device in [:stdio, :stderr, :standard_io, :standard_error], do: device
+
+  defp device!(device) when is_pid(device) do
+    if Process.alive?(device), do: device, else: device!({:bad, device})
+  end
+
+  defp device!(device) when is_atom(device) do
+    if Process.whereis(device), do: device, else: device!({:bad, device})
+  end
+
+  defp device!(device) do
+    device = with {:bad, d} <- device, do: d
+
+    raise ArgumentError,
+          "Tycho.Terminal.start/1: device: is :stdio, :stderr, or an IO device that is " <>
+            "running (a pid, or a registered name), got: #{inspect(device)}"
+  end
+
   @doc "Stops the terminal started with `id` (default `:tycho_terminal`), or `pid`."
   def stop(id_or_pid \\ :tycho_terminal)
 
   def stop(pid) when is_pid(pid) do
     id = GenServer.call(pid, :id)
     stop(id)
+  catch
+    # Already ended.
+    :exit, _ -> :ok
   end
 
   def stop(id) do
@@ -109,16 +170,27 @@ defmodule Tycho.Terminal do
 
   defp event(state, m, meta) do
     name = Map.get(meta, :run)
-    now = System.monotonic_time(:millisecond)
+    now = time(meta)
     run = Map.get(state.runs, name) || new_run(state.config, now)
     run = %{run | modes: Map.merge(run.modes, Tycho.Metric.of_event(meta))}
     run = observe_health(run, m, meta)
 
-    {run, out} = handle(Map.get(meta, :type), run, m, meta, now, state.config, name)
-    {run, alerts} = new_alerts(run, state.config)
-    write(state.config, run, [out, alerts])
+    # With another run training at the same time, each line says whose it is.
+    others = Enum.count(state.runs, fn {n, r} -> n != name and r.active end)
+    config = Map.put(state.config, :tag, if(others > 0, do: "#{label(name)} · ", else: ""))
+
+    {run, out} = handle(Map.get(meta, :type), run, m, meta, now, config, name)
+    {run, alerts} = new_alerts(run, config)
+    write(config, run, [out, alerts])
     %{state | runs: Map.put(state.runs, name, run)}
   end
+
+  # When the event happened, on this clock: events read from a recording all at once
+  # (Tycho.Remote) carry the time they were recorded, as Tycho.Kino.Progress takes them.
+  defp time(%{emitted_at: at}) when is_integer(at),
+    do: System.monotonic_time(:millisecond) - max(0, System.os_time(:millisecond) - at)
+
+  defp time(_meta), do: System.monotonic_time(:millisecond)
 
   defp new_run(config, now) do
     %{
@@ -130,6 +202,8 @@ defmodule Tycho.Terminal do
       first_step: nil,
       last_step: nil,
       done_epochs: 0,
+      completed: 0,
+      lost: %{},
       held: 0,
       ends: [],
       generation: nil,
@@ -139,7 +213,8 @@ defmodule Tycho.Terminal do
       health: if(config.health, do: Tycho.Diagnosis.new()),
       seen: %{},
       bar_at: nil,
-      bar: false
+      bar: false,
+      active: false
     }
   end
 
@@ -147,6 +222,7 @@ defmodule Tycho.Terminal do
     run = %{
       run
       | started: now,
+        active: true,
         epoch_started: now,
         epochs: meta[:epochs],
         iterations: meta[:iterations]
@@ -200,8 +276,16 @@ defmodule Tycho.Terminal do
     loss = Map.get(numbers, "loss")
     losses = if is_number(loss), do: run.losses ++ [loss], else: run.losses
 
+    # Steps count from the start of the training, also in a run resumed from a
+    # checkpoint: after the epoch e, (e + 1) epochs of them.
     steps_per_epoch =
-      run.steps_per_epoch || (is_integer(meta[:step]) && epoch == 0 && meta[:step]) || nil
+      run.steps_per_epoch ||
+        with step when is_integer(step) and step > 0 <- meta[:step],
+             true <- is_integer(epoch) and epoch >= 0 and rem(step, epoch + 1) == 0 do
+          div(step, epoch + 1)
+        else
+          _ -> nil
+        end
 
     run = %{
       run
@@ -209,6 +293,9 @@ defmodule Tycho.Terminal do
         done_epochs: run.done_epochs + 1,
         held: run.held + held,
         ends: Enum.take([now - run.held - held | run.ends], Tycho.TimeLeft.kept()),
+        # Of a run resumed from a checkpoint, the epochs before are done too.
+        completed: if(is_integer(epoch), do: epoch + 1, else: run.done_epochs + 1),
+        lost: lost(run.lost, m, epoch, config),
         losses: losses,
         steps_per_epoch: steps_per_epoch,
         history: run.history ++ [{epoch, numbers}]
@@ -218,6 +305,7 @@ defmodule Tycho.Terminal do
 
     line = [
       color(config, :green, "✓ "),
+      config.tag,
       "epoch #{(epoch || run.done_epochs - 1) + 1}#{if run.epochs, do: "/#{run.epochs}", else: ""}  ",
       metrics_text(numbers, losses),
       color(
@@ -236,7 +324,14 @@ defmodule Tycho.Terminal do
     text = numbers |> Enum.sort() |> Enum.map_join("  ", fn {k, v} -> "#{short(k)} #{num(v)}" end)
 
     {%{run | generation: meta[:generation]},
-     [clear(run), color(config, :green, "✓ "), "generation #{meta[:generation]}  ", text, "\n"]}
+     [
+       clear(run),
+       color(config, :green, "✓ "),
+       config.tag,
+       "generation #{meta[:generation]}  ",
+       text,
+       "\n"
+     ]}
   end
 
   defp handle(:done, run, _m, meta, now, config, name) do
@@ -248,10 +343,11 @@ defmodule Tycho.Terminal do
       color(config, if(status == :completed, do: :green, else: :yellow), "■ "),
       "#{label(name)} #{status} in #{duration(now - run.started)}",
       if(best, do: " · best #{best}", else: ""),
+      lost_text(run.lost),
       "\n"
     ]
 
-    {%{run | bar: false}, line}
+    {%{run | bar: false, active: false}, line}
   end
 
   defp handle(:change, run, _m, meta, _now, config, _name) do
@@ -266,6 +362,7 @@ defmodule Tycho.Terminal do
         line = [
           clear(run),
           color(config, tint, "↳ "),
+          config.tag,
           text,
           color(config, :faint, "  #{where}"),
           "\n"
@@ -290,8 +387,15 @@ defmodule Tycho.Terminal do
 
   defp change_text(_), do: nil
 
-  # A learning rate in its shortest exact form: 0.001, 0.0005, 1.0e-5.
-  defp rate(v) when is_float(v), do: :erlang.float_to_binary(v, [:short])
+  # A learning rate in its shortest form, to six digits: 0.001, 0.0005, 1.0e-5, and 7.29e-5
+  # for the 7.290000000000001e-5 of a schedule.
+  defp rate(v) when is_float(v) do
+    v
+    |> :erlang.float_to_binary([{:scientific, 5}])
+    |> String.to_float()
+    |> :erlang.float_to_binary([:short])
+  end
+
   defp rate(v), do: to_string(v)
 
   defp bar(run, m, meta, now, config) do
@@ -299,34 +403,62 @@ defmodule Tycho.Terminal do
     per = run.steps_per_epoch || run.iterations
     done = (run.last_step || 0) - epoch * (per || 0)
     elapsed = now - run.epoch_started
+    loss = m |> numbers(config) |> Map.get("loss")
+    f = if per && per > 0, do: min(max(done / per, 0.0), 1.0)
 
-    {bar, pct} =
-      if per && per > 0 do
-        f = min(max(done / per, 0.0), 1.0)
-        n = round(f * 24)
-        {String.duplicate("█", n) <> String.duplicate("░", 24 - n), " #{round(f * 100)}%"}
-      else
-        {nil, ""}
+    # Wider than the terminal, the line would wrap, and only its last row be redrawn:
+    # what does not fit is left out, from the end, then the bar is made shorter.
+    head = "  #{config.tag}epoch #{epoch + 1}#{if run.epochs, do: "/#{run.epochs}", else: ""}"
+    head = if f, do: head <> "  ", else: head
+
+    tail =
+      [
+        f && " #{round(f * 100)}%",
+        "  step #{run.last_step}",
+        is_number(loss) && "  loss #{num(loss)}",
+        "  #{duration(elapsed)}"
+      ]
+      |> Enum.filter(& &1)
+
+    {width, tail} = fit(columns(config.device) - 1, String.length(head), f && 24, tail)
+
+    bar =
+      if width && width > 0 do
+        n = round(f * width)
+        color(config, :cyan, String.duplicate("█", n) <> String.duplicate("░", width - n))
       end
 
-    loss = m |> numbers(config) |> Map.get("loss")
-
     [
-      "  epoch #{epoch + 1}#{if run.epochs, do: "/#{run.epochs}", else: ""}  ",
-      bar && color(config, :cyan, bar),
-      pct,
-      "  step #{run.last_step}",
-      if(is_number(loss), do: "  loss #{num(loss)}", else: ""),
-      color(config, :faint, "  #{duration(elapsed)}")
+      head,
+      bar || [],
+      Enum.take(tail, 3),
+      Enum.drop(tail, 3) |> Enum.map(&color(config, :faint, &1))
     ]
-    |> Enum.filter(& &1)
+  end
+
+  defp fit(room, used, width, tail) do
+    wide = used + (width || 0) + Enum.sum(Enum.map(tail, &String.length/1))
+
+    cond do
+      wide <= room or room <= 0 -> {width, tail}
+      length(tail) > 1 -> fit(room, used, width, Enum.drop(tail, -1))
+      width && width > 4 -> {max(4, width - (wide - room)), tail}
+      true -> {width, tail}
+    end
+  end
+
+  defp columns(device) do
+    case :io.columns(erlang_device(device)) do
+      {:ok, n} when is_integer(n) and n > 0 -> n
+      _ -> 1_000
+    end
   end
 
   defp clear(%{bar: true}), do: "\r\e[2K"
   defp clear(_), do: []
 
   # The same estimate as Tycho.Kino.Progress.
-  defp eta(%{epochs: total, done_epochs: done} = run) when is_integer(total) and done < total,
+  defp eta(%{epochs: total, completed: done} = run) when is_integer(total) and done < total,
     do: Tycho.TimeLeft.estimate(run.ends, run.started, total - done)
 
   defp eta(_), do: nil
@@ -361,8 +493,8 @@ defmodule Tycho.Terminal do
       for a <- fresh do
         since =
           cond do
-            a.source == "health" -> a.since
-            a.epoch != nil -> "#{a.source}, epoch #{a.epoch}"
+            a.source == "health" -> from_one(a.since)
+            a.epoch != nil -> "#{a.source}, epoch #{shown(a.epoch)}"
             true -> a.source
           end
 
@@ -373,7 +505,7 @@ defmodule Tycho.Terminal do
             _ -> {"ℹ info", :blue}
           end
 
-        [clear(run), color(config, c, mark), " · #{since} · #{a.title}\n"] ++
+        [clear(run), color(config, c, mark), " · #{config.tag}#{since} · #{a.title}\n"] ++
           for text <- [if(a.source != "health", do: a.detail), a.hint], text not in [nil, ""] do
             color(config, :faint, "    #{text}\n")
           end
@@ -386,22 +518,42 @@ defmodule Tycho.Terminal do
     text = IO.chardata_to_string(out)
 
     cond do
-      text == "" -> :ok
+      text == "" or Process.get(:tycho_terminal_gone) -> :ok
       # A device that is not in unicode mode (stdout of `mix run` without a UTF-8
       # locale) would print "\\x{2713}" for ✓: give it the UTF-8 bytes as they are.
       latin1?(config.device) -> IO.binwrite(config.device, text)
       true -> IO.write(config.device, text)
     end
+  rescue
+    e -> gone(config, e)
+  catch
+    :exit, reason -> gone(config, reason)
+  end
+
+  # The device went away (a file closed, a pipe ended): the training goes on, without it.
+  defp gone(config, why) do
+    Process.put(:tycho_terminal_gone, true)
+
+    Logger.warning(
+      "Tycho.Terminal: cannot write to #{inspect(config.device)} any more " <>
+        "(#{Exception.format_banner(:error, why) |> String.slice(0, 200)}): it stops printing"
+    )
+
+    Tycho.stop(config.id)
+    :ok
   end
 
   defp latin1?(device) do
-    device = if device == :stdio, do: :standard_io, else: device
-
-    case :io.getopts(device) do
+    case :io.getopts(erlang_device(device)) do
       opts when is_list(opts) -> Keyword.get(opts, :encoding) == :latin1
       _ -> false
     end
   end
+
+  # Elixir's names of the standard devices, in Erlang's.
+  defp erlang_device(:stdio), do: :standard_io
+  defp erlang_device(:stderr), do: :standard_error
+  defp erlang_device(device), do: device
 
   ## Text
 
@@ -422,7 +574,7 @@ defmodule Tycho.Terminal do
       {String.starts_with?(k, "validation_"), not String.contains?(k, "loss"), k}
     end)
     |> Enum.map(fn
-      {"loss", v} -> "loss #{num(v)} #{spark(losses)}"
+      {"loss", v} -> String.trim_trailing("loss #{num(v)} #{spark(losses)}")
       {k, v} -> "#{short(k)} #{num(v)}"
     end)
     |> Enum.join("  ")
@@ -451,10 +603,40 @@ defmodule Tycho.Terminal do
             if Tycho.Metric.better?(name, v, bv, modes), do: {e, v}, else: {be, bv}
         end) || {nil, nil}
 
-      value && "#{short(name)} #{num(value)} (epoch #{epoch})"
+      value && "#{short(name)} #{num(value)} (epoch #{shown(epoch)})"
     else
       _ -> nil
     end
+  end
+
+  # The epochs in the terminal's lines count from 1 ("epoch 1/3"): so do the others it
+  # writes, and the places the health checks name ("step 40 (epoch 0)" is its first).
+  defp shown(epoch) when is_integer(epoch), do: epoch + 1
+  defp shown(epoch), do: epoch
+
+  defp from_one(text) when is_binary(text),
+    do: Regex.replace(~r/\bepoch (\d+)/, text, fn _, n -> "epoch #{String.to_integer(n) + 1}" end)
+
+  defp from_one(other), do: other
+
+  # Metrics that stopped being numbers: the first epoch they did, while they still are not.
+  defp lost(lost, m, epoch, config) do
+    Enum.reduce(numbers(m, config), lost, fn
+      {k, v}, acc when is_number(v) -> Map.delete(acc, k)
+      {k, v}, acc -> Map.put_new(acc, k, {epoch, v})
+    end)
+  end
+
+  defp lost_text(lost) when map_size(lost) == 0, do: ""
+
+  defp lost_text(lost) do
+    {name, {epoch, v}} =
+      Enum.min_by(lost, fn {k, {e, _}} -> {not String.contains?(k, "loss"), e || 0, k} end)
+
+    more = map_size(lost) - 1
+
+    " · #{short(name)} #{num(v)} from epoch #{shown(epoch)}" <>
+      if(more > 0, do: " (and #{more} other metric#{if more > 1, do: "s"})", else: "")
   end
 
   defp spark([]), do: ""
@@ -492,6 +674,9 @@ defmodule Tycho.Terminal do
     end
   end
 
+  defp num(:nan), do: "NaN"
+  defp num(:infinity), do: "∞"
+  defp num(:neg_infinity), do: "-∞"
   defp num(v), do: to_string(v)
 
   defp count(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 1)} M"
@@ -510,7 +695,11 @@ defmodule Tycho.Terminal do
   defp hyper_text(nil), do: nil
 
   defp hyper_text(h) when is_map(h) or is_list(h) do
-    case Enum.map(h, fn {k, v} -> "#{k}=#{if is_binary(v), do: v, else: inspect(v)}" end) do
+    one_line = &String.replace(&1, ~r/\s+/, " ")
+
+    case Enum.map(h, fn {k, v} ->
+           "#{k}=#{if is_binary(v), do: one_line.(v), else: inspect(v)}"
+         end) do
       [] -> nil
       parts -> Enum.join(Enum.sort(parts), " ")
     end

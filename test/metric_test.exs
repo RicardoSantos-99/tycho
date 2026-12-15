@@ -278,6 +278,6 @@ defmodule Tycho.MetricTest do
     Tycho.Terminal.stop(:metric_terminal)
 
     {_, out} = StringIO.contents(device)
-    assert out =~ ~r/best moves 1(\.0+)? \(epoch 1\)/
+    assert out =~ ~r/best moves 1(\.0+)? \(epoch 2\)/
   end
 end

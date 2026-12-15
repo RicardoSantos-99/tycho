@@ -298,7 +298,7 @@ defmodule Tycho.DiagnosisTest do
     Tycho.Terminal.stop(:dt)
     {_, out} = StringIO.contents(device)
 
-    assert out =~ "⚠ warning · calibration, epoch 0 · Overconfident"
+    assert out =~ "⚠ warning · calibration, epoch 1 · Overconfident"
     assert out =~ "80% right, 95% sure" and out =~ "try T"
     refute out =~ "Fine"
   end
