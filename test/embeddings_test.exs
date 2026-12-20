@@ -32,6 +32,17 @@ defmodule Tycho.PCATest do
     assert explained == [0.0, 0.0]
   end
 
+  test "very small values have components too, and what f32 leaves of a constant has not" do
+    {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {20, 12})
+    {scores, explained} = PCA.fit(x, 2)
+    {small, of_small} = PCA.fit(Nx.multiply(x, 1.0e-12), 2)
+    for {a, b} <- Enum.zip(explained, of_small), do: assert_in_delta(a, b, 1.0e-5)
+    again = Nx.abs(Nx.multiply(small, 1.0e12))
+    assert scores |> Nx.abs() |> Nx.all_close(again, atol: 1.0e-3) |> Nx.to_number() == 1
+    {_, of_constant} = PCA.fit(Nx.add(0.1, Nx.multiply(x, 1.0e-9)), 2)
+    assert of_constant == [0.0, 0.0]
+  end
+
   test "values whose squares do not fit: said in words" do
     {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {20, 4})
     assert {_, [share | _]} = PCA.fit(Nx.multiply(x, 1.0e15), 2)
@@ -234,6 +245,20 @@ defmodule Tycho.EmbeddingsTest do
     assert Embeddings.linear(dead, {:values, Enum.map(0..99, &(&1 * 1.0))}) == 0.0
   end
 
+  test "linear: very small values are as good as any, and a constant says nothing" do
+    {x, _} = Nx.Random.normal(Nx.Random.key(3), shape: {80, 4})
+    y = {:classes, x[[.., 1]] |> Nx.greater(0) |> Nx.to_flat_list()}
+    assert Embeddings.linear(x, y) > 0.9
+    assert Embeddings.linear(Nx.multiply(x, 1.0e-12), y) == Embeddings.linear(x, y)
+    assert Embeddings.linear(Nx.multiply(x, 1.0e15), y) == Embeddings.linear(x, y)
+  end
+
+  test "linear: a layer of a hundred thousand units, in no time" do
+    x = Nx.iota({4, 100_000}, type: :f32)
+    {us, _} = :timer.tc(fn -> Embeddings.linear(x, {:classes, [0, 0, 1, 1]}) end)
+    assert us < 8_000_000
+  end
+
   test "linear works on layers wider than the samples" do
     {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {20, 300})
     labels = {:classes, List.flatten(List.duplicate([0, 1], 10))}
@@ -294,15 +319,11 @@ defmodule Tycho.Kino.EmbeddingsTest do
 
     Tycho.emit(%{}, %{type: :start, params: state.data})
 
-    assert_broadcast_event(
-      widget,
-      "frame",
-      %{reset: true, layers: %{"tanh_0" => %{epoch: nil}}},
-      2000
-    )
+    assert_broadcast_event(widget, "reset", %{before: nil}, 2000)
+    assert_broadcast_event(widget, "frame", %{layers: %{"tanh_0" => %{epoch: nil}}}, 2000)
 
     Tycho.emit(%{}, %{type: :epoch, epoch: 0, params: state.data})
-    assert_broadcast_event(widget, "frame", %{reset: false, layers: %{"input" => frame}}, 2000)
+    assert_broadcast_event(widget, "frame", %{layers: %{"input" => %{epoch: 0} = frame}}, 2000)
     assert length(frame.p2) == 40 and length(frame.p3) == 60
 
     push_event(widget, "history", %{"layer" => "input"})
@@ -333,7 +354,7 @@ defmodule Tycho.Kino.EmbeddingsNeighborsTest do
     assert data.methods == [:pca, :tsne, :umap]
 
     Tycho.emit(%{}, %{type: :start, params: state.data})
-    assert_broadcast_event(widget, "frame", %{method: "pca", reset: true}, 2000)
+    assert_broadcast_event(widget, "frame", %{method: "pca"}, 2000)
 
     for method <- ["tsne", "umap"] do
       assert_broadcast_event(
@@ -390,5 +411,137 @@ defmodule Tycho.Kino.EmbeddingsNeighborsTest do
     model = Enum.reduce(1..140, input, fn _, x -> Axon.dense(x, 2) end)
     layers = Tycho.Embeddings.layers(model, Nx.iota({3, 2}, type: :f32))
     assert length(layers) == 141
+  end
+end
+
+defmodule Tycho.Kino.EmbeddingsStatesTest do
+  # The widget listens to any training, so to those of the other tests.
+  use ExUnit.Case, async: false
+
+  import Kino.Test
+
+  setup :configure_livebook_bridge
+
+  alias Tycho.Kino.Embeddings
+
+  setup do
+    model = Axon.input("x", shape: {nil, 3}) |> Axon.dense(4, activation: :tanh) |> Axon.dense(2)
+    {x, _} = Nx.Random.normal(Nx.Random.key(4), shape: {30, 3})
+    y = x[[.., 0]] |> Nx.greater(0) |> Nx.as_type(:s64)
+    on_exit(fn -> Tycho.stop(:emb_states) end)
+    %{model: model, x: x, y: y, params: params(model, x)}
+  end
+
+  defp params(model, x) do
+    {init, _} = Axon.build(model, seed: 0)
+    init.(x, Axon.ModelState.empty()).data
+  end
+
+  defp epoch(run, e, params),
+    do: Tycho.emit(%{}, %{type: :epoch, run: run, epoch: e, params: params})
+
+  defp new(c, opts \\ []),
+    do:
+      Embeddings.new(c.model, c.x, opts[:y] || c.y, [id: :emb_states] ++ Keyword.delete(opts, :y))
+
+  # What a page that opens now gets, once the widget has handled what was sent to it.
+  defp page(widget) do
+    Process.sleep(300)
+    :sys.get_state(widget.pid, 30_000)
+    connect(widget, nil, 30_000)
+  end
+
+  defp epochs(page), do: Enum.map(page.frames, & &1.epoch)
+
+  test "one training at a time, and one that goes on keeps the epochs before", c do
+    widget = new(c)
+    epoch("a", 0, c.params)
+    page(widget)
+    Task.await(Task.async(fn -> epoch("b", 0, c.params) end))
+    epoch("a", 1, c.params)
+    epoch("a", 2, c.params)
+    got = page(widget)
+    assert epochs(got) == [0, 1, 2]
+    assert got.left =~ "b trains at the same time as a"
+
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+    Tycho.emit(%{}, %{type: :start, run: "a", epoch: 2, params: c.params})
+    assert_broadcast_event(widget, "reset", %{before: 2}, 2000)
+    epoch("a", 2, c.params)
+    epoch("a", 3, c.params)
+    assert epochs(page(widget)) == [0, 1, 2, 3]
+
+    # Another, from its start: the network before any training is the first of it.
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+    Tycho.emit(%{}, %{type: :start, run: "b", params: c.params})
+    epoch("b", 0, c.params)
+    got = page(widget)
+    assert epochs(got) == [nil, 0]
+    assert got.left == nil
+  end
+
+  test "no weights, and those of another model", c do
+    widget = new(c)
+    epoch("r", 0, nil)
+    assert page(widget).nothing =~ "sends no weights"
+
+    wide = Axon.input("x", shape: {nil, 3}) |> Axon.dense(5, activation: :tanh) |> Axon.dense(2)
+    epoch("r", 1, params(wide, c.x))
+    got = page(widget)
+    assert got.nothing =~ "not those of the model given here: its dense_0 has a"
+    assert got.frames == []
+
+    epoch("r", 2, c.params)
+    got = page(widget)
+    assert {got.nothing, epochs(got)} == {nil, [2]}
+  end
+
+  test "a layer that is no longer numbers keeps its last epoch, and the others go on", c do
+    widget = new(c)
+    epoch("r", 0, c.params)
+    nan = Nx.broadcast(Nx.tensor(:nan), {4, 2})
+    epoch("r", 1, put_in(c.params, ["dense_1", "kernel"], nan))
+    got = page(widget)
+    assert got.error =~ "At epoch 2, the values of dense_1 are NaN"
+    assert epochs(got) == [0, 1]
+    push_event(widget, "history", %{"layer" => "dense_1"})
+    assert_receive {:event, "history", %{layer: "dense_1", frames: [%{epoch: 0}]}, _}, 1000
+
+    epoch("r", 2, c.params)
+    assert page(widget).error == nil
+  end
+
+  test "rows with a NaN are left out, and the others keep their numbers", c do
+    x = Nx.indexed_put(c.x, Nx.tensor([[3, 1], [7, 0]]), Nx.tensor([:nan, :infinity]))
+    y = c.y |> Nx.as_type(:f32) |> Nx.indexed_put(Nx.tensor([[5]]), Nx.tensor([:nan]))
+    widget = new(%{c | x: x}, y: y)
+    epoch("r", 0, c.params)
+    got = page(widget)
+    assert {got.n, got.lost, got.rows} == {27, 3, 30}
+    assert got.indices == Enum.to_list(0..29) -- [3, 5, 7]
+    assert got.error == nil and length(hd(got.frames).p2) == 54
+
+    assert_raise ArgumentError, ~r/every row has a NaN/, fn ->
+      new(%{c | x: Nx.broadcast(Nx.tensor(:nan), {30, 3})})
+    end
+  end
+
+  test "names that are not those of the labels", c do
+    signs = Nx.subtract(Nx.multiply(c.y, 2), 1)
+    got = connect(new(c, y: signs, classes: ["no", "yes"]))
+    assert got.classes == [%{id: -1, name: "no"}, %{id: 1, name: "yes"}]
+
+    three = Nx.remainder(Nx.iota({30}), 3)
+    hot = Nx.equal(Nx.new_axis(three, 1), Nx.iota({1, 3}))
+
+    for {y, names, message} <- [
+          {three, ["a", "b"], ~r/has 2 names, and y has a class 2/},
+          {hot, ["a", "b"], ~r/has 2 names, and y a column for each of 3 classes/},
+          {Nx.subtract(three, 1), ["a", "b", "c"], ~r/by index, and y has a -1/},
+          {c.x[[.., 0]], ["a", "b"], ~r/y has numbers that are not those of a class/},
+          {three, "abc", ~r/classes/}
+        ] do
+      assert_raise ArgumentError, message, fn -> new(c, y: y, classes: names) end
+    end
   end
 end

@@ -23,8 +23,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     Works with any Axon model (dense, convolutional...) and with
     `Tycho.Topology`. It needs the weights in the epoch events (the default of
-    `Tycho.Axon.attach/2`). A new run (`:start` event) starts over, so give it `run:`
-    when several runs train in the same notebook.
+    `Tycho.Axon.attach/2`). It shows one training at a time: another that trains meanwhile
+    is left out, and the widget says so; the next one starts over, and one that goes on from
+    a checkpoint keeps the epochs before it. Rows with a NaN or an infinite are left out, and
+    a layer whose values are no longer numbers keeps its last epoch: the widget says both.
 
     Options:
       * `:samples`: how many rows of `x` are projected (default 500), taken evenly
@@ -33,7 +35,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         the output when it has more than one unit; see `Tycho.Embeddings.layers/2`);
       * `:projections`: `[:pca]` (default), or with `:tsne` and/or `:umap` as well
         (2D only);
-      * `:classes`: names for the classes, by index;
+      * `:classes`: names for the classes, by index (of labels -1 and 1, that of -1 first);
       * `:text`: what each row of `x` says (a list with a string or a list of tokens per row,
         or a function of a row), shown for the hovered example;
       * `:image`: show the hovered example as a picture: guessed when `x` is images,
@@ -50,6 +52,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "embeddings.js"
 
     alias Tycho.{Embeddings, History, Manifold, PCA}
+    alias Tycho.Kino.{Follow, Graph, Relay}
 
     @neighbor [:tsne, :umap]
 
@@ -60,6 +63,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         "Tycho.Kino.Embeddings.new/4"
       )
 
+      model =
+        if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
+
       id = Keyword.get(opts, :id, :tycho_embeddings)
       x = Tycho.Args.tensor!(x, "x")
       y = Tycho.Args.tensor!(y, "y")
@@ -68,32 +74,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       link = Tycho.Selection.link(x, opts)
       n = Nx.axis_size(x, 0)
       {[x, y], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, 500))
+      {x, y, indices, lost} = whole(x, y, indices)
       text = Tycho.Text.rows!(opts[:text], x, indices, n, "Tycho.Kino.Embeddings.new/4")
 
       available = Embeddings.layers(model, x)
 
-      layers =
-        case Keyword.get(opts, :layers) do
-          nil ->
-            available
-
-          names ->
-            names = Enum.map(names, &to_string/1)
-            known = Enum.map(available, & &1.name)
-
-            case names -- known do
-              [] ->
-                Enum.filter(available, &(&1.name in names))
-
-              missing ->
-                raise ArgumentError,
-                      "layers: no layer named #{Enum.map_join(missing, ", ", &inspect/1)}; " <>
-                        "the layers are #{Enum.map_join(known, ", ", &inspect/1)}"
-            end
-        end
-
+      layers = chosen(available, opts[:layers])
       if layers == [], do: raise(ArgumentError, "no layer to project")
       names = Enum.map(layers, & &1.name)
+      names!(opts[:classes], y)
       labels = Embeddings.labels(y, opts[:classes] != nil)
       methods = methods(Keyword.get(opts, :projections, [:pca]))
 
@@ -105,7 +94,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         classes: class_names(labels, Keyword.get(opts, :classes)),
         inputs: inputs(x),
         input_width: x |> Nx.shape() |> Tuple.delete_at(0) |> Tuple.product(),
-        n: Nx.axis_size(x, 0),
+        n: length(indices),
+        rows: n,
+        lost: lost,
         indices: indices,
         linked: link != nil,
         images: Tycho.Image.option(x, opts[:image]),
@@ -117,6 +108,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         Kino.JS.Live.new(__MODULE__, %{
           client: client,
           activations: Embeddings.activations(model, names),
+          map: map(model),
           labels: labels,
           x: x,
           max: client.max,
@@ -124,25 +116,114 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           link: link
         })
 
-      relay = Tycho.Kino.Relay.start(widget)
+      relay = Relay.start(widget)
 
       Tycho.listen(
         id,
-        fn _measurements, meta ->
-          case meta do
-            %{type: type, params: params} when type in [:start, :epoch] ->
-              epoch = if type == :start, do: nil, else: Map.get(meta, :epoch)
-              Tycho.Kino.Relay.cast(relay, {type, epoch, params}, if(type == :epoch, do: :epoch))
+        fn
+          _measurements, %{type: type} = meta when type in [:start, :epoch] ->
+            # A key per run: those of one do not take the place of another's.
+            key = if type == :epoch, do: {:epoch, Map.get(meta, :run)}
+            Relay.cast(relay, {:event, brief(meta), self(), meta[:params]}, key)
 
-            _ ->
-              :ok
-          end
+          _measurements, %{type: :done} = meta ->
+            Relay.cast(relay, {:event, brief(meta), self(), nil})
+
+          _, _ ->
+            :ok
         end,
         Tycho.Kino.Assets.listening(widget, opts)
       )
 
       widget
     end
+
+    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])
+
+    defp map(%{layers: _} = topology), do: Tycho.Architecture.from_topology(topology)
+    # Axon is optional: from_axon/1 is only there with it.
+    defp map(model), do: apply(Tycho.Architecture, :from_axon, [model])
+
+    # A row with a NaN has no place in a projection, and would take that of all the others.
+    defp whole(x, y, indices) do
+      kept = Tycho.Args.whole([x, y])
+
+      cond do
+        length(kept) == length(indices) ->
+          {x, y, indices, 0}
+
+        kept == [] ->
+          raise ArgumentError,
+                "every row has a NaN or an infinite in x or y: there is nothing to project"
+
+        true ->
+          take = &Nx.take(&1, Nx.tensor(kept))
+          all = List.to_tuple(indices)
+          {take.(x), take.(y), Enum.map(kept, &elem(all, &1)), length(indices) - length(kept)}
+      end
+    end
+
+    defp chosen(available, nil), do: available
+
+    defp chosen(available, names) do
+      names = names |> List.wrap() |> Enum.map(&to_string/1)
+      known = Enum.map(available, & &1.name)
+
+      case names -- known do
+        [] ->
+          Enum.filter(available, &(&1.name in names))
+
+        missing ->
+          raise ArgumentError,
+                "layers: no layer named #{Enum.map_join(missing, ", ", &inspect/1)}; " <>
+                  "the layers are #{Enum.map_join(known, ", ", &inspect/1)}"
+      end
+    end
+
+    # A name too few, or one for a label it is not of, would be read as that of another class.
+    defp names!(nil, _y), do: :ok
+
+    defp names!(names, y) do
+      count = length(Tycho.Args.names!(names, "classes"))
+
+      case {Tycho.Args.targets(y), Embeddings.labels(y, true)} do
+        {_, {:values, _}} ->
+          raise ArgumentError,
+                "classes: names classes, and y has numbers that are not those of a class"
+
+        {:classes, _} ->
+          columns = y |> Nx.shape() |> Tuple.delete_at(0) |> Tuple.product()
+
+          if columns != count,
+            do:
+              raise(
+                ArgumentError,
+                "classes: has #{count} names, and y a column for each of #{columns} classes"
+              )
+
+        {_, {:classes, values}} ->
+          {low, high} = Enum.min_max(values)
+
+          cond do
+            signs?(values) and count == 2 ->
+              :ok
+
+            low < 0 ->
+              raise ArgumentError,
+                    "classes: names the classes 0, 1, 2... by index, and y has a #{low}"
+
+            high >= count ->
+              raise ArgumentError,
+                    "classes: has #{count} names, and y has a class #{high} (they count from 0)"
+
+            true ->
+              :ok
+          end
+      end
+    end
+
+    # Labels -1 and 1.
+    defp signs?(values), do: Enum.any?(values, &(&1 < 0)) and Enum.all?(values, &(&1 in [-1, 1]))
 
     defp methods(list) do
       list = List.wrap(list)
@@ -165,9 +246,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     defp class_names({:classes, values}, names) do
+      signs? = signs?(values)
+
       for i <- values |> Enum.uniq() |> Enum.sort() do
-        name = if names && Enum.at(names, i), do: Enum.at(names, i), else: i
-        %{id: i, name: to_string(name)}
+        at = if signs?, do: max(i, 0), else: i
+        %{id: i, name: to_string(if(names, do: Enum.at(names, at), else: i))}
       end
     end
 
@@ -178,9 +261,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       flat = Nx.reshape(x, {n, :auto})
       width = min(Nx.axis_size(flat, 1), 4)
 
-      flat[[.., 0..(width - 1)]]
-      |> Nx.to_list()
-      |> Enum.map(fn row -> Enum.map(row, &round3/1) end)
+      Nx.to_list(flat[[.., 0..(width - 1)]])
     end
 
     @impl true
@@ -191,13 +272,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
        assign(ctx,
          client: opts.client,
          activations: opts.activations,
+         map: opts.map,
          labels: opts.labels,
          x: opts.x,
          link: opts.link,
          max: opts.max,
          frames: %{},
          previous: nil,
+         follow: Follow.new(),
+         nothing: nil,
          error: nil,
+         left: nil,
          generation: 0,
          neighbor: Map.new(opts.methods -- [:pca], &{&1, idle()})
        )}
@@ -208,8 +293,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       layer = ctx.assigns.client.default
 
       {:ok,
-       Map.merge(ctx.assigns.client, %{
-         error: ctx.assigns.error,
+       ctx.assigns.client
+       |> Map.merge(notes(ctx))
+       |> Map.merge(%{
          layer: layer,
          frames: history(ctx, layer)
        }), ctx}
@@ -234,29 +320,97 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     @impl true
-    def handle_cast({type, epoch, params}, ctx) do
-      ctx = if type == :start, do: restart(ctx), else: ctx
+    def handle_cast({:event, meta, pid, params}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
 
-      try do
-        acts = ctx.assigns.activations.(params, ctx.assigns.x)
-        frame = Embeddings.frame(acts, ctx.assigns.labels, ctx.assigns.previous)
-        shown = Map.new(frame, fn {layer, f} -> {layer, client_frame(epoch, f)} end)
-        frames = push(ctx.assigns.frames, "pca", shown, ctx.assigns.max)
-        broadcast_event(ctx, "frame", %{reset: type == :start, method: "pca", layers: shown})
-        ctx = assign(ctx, frames: frames, previous: frame, error: nil)
+        {:leave, follow, name} ->
+          ctx = assign(ctx, follow: follow)
+          {:noreply, note(ctx, left: Follow.left_out(name, follow))}
 
-        # t-SNE and UMAP: started now if idle, otherwise the newest epoch waits its turn.
-        job = %{
-          generation: ctx.assigns.generation,
-          epoch: epoch,
-          acts: acts,
-          linear: Map.new(frame, fn {layer, f} -> {layer, f.linear} end)
-        }
+        {:clear, follow} ->
+          ctx = ctx |> assign(follow: follow, left: nil) |> restart(nil)
+          {:noreply, show(ctx, meta, params)}
 
-        {:noreply, Enum.reduce(Map.keys(ctx.assigns.neighbor), ctx, &queue(&2, &1, job))}
-      rescue
-        e -> {:noreply, failed(ctx, Exception.message(e))}
+        # The same one, from an epoch: what it had until there stays, and where it starts from
+        # is the last of it.
+        {:goes_on, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> restart(meta.epoch)}
+
+        {:keep, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> show(meta, params)}
       end
+    end
+
+    defp notes(ctx), do: Map.take(ctx.assigns, [:nothing, :error, :left])
+
+    defp note(ctx, notes) do
+      next = assign(ctx, notes)
+      if notes(next) != notes(ctx), do: broadcast_event(next, "notes", notes(next))
+      next
+    end
+
+    # The start is the network before any training: an epoch of its own.
+    defp show(ctx, %{type: type}, _params) when type not in [:start, :epoch], do: ctx
+    defp show(ctx, %{type: :start}, nil), do: ctx
+
+    defp show(ctx, meta, params) do
+      epoch = if meta.type == :epoch, do: meta[:epoch]
+
+      case Graph.nothing(%{map: ctx.assigns.map}, Tycho.Landscape.data(params)) do
+        nil -> ctx |> note(nothing: nil) |> project(epoch, params)
+        why -> note(ctx, nothing: why)
+      end
+    rescue
+      e -> note(ctx, error: "Could not project the layers: " <> Exception.message(e))
+    end
+
+    defp project(ctx, epoch, params) do
+      all = ctx.assigns.activations.(params, ctx.assigns.x)
+      {acts, broken} = Map.split_with(all, fn {_, t} -> measured?(t) end)
+      frame = Embeddings.frame(acts, ctx.assigns.labels, ctx.assigns.previous)
+      shown = Map.new(frame, fn {layer, f} -> {layer, client_frame(epoch, f)} end)
+      frames = push(ctx.assigns.frames, "pca", shown, ctx.assigns.max)
+      broadcast_event(ctx, "frame", %{method: "pca", layers: shown})
+
+      ctx =
+        ctx
+        |> assign(frames: frames, previous: Map.merge(ctx.assigns.previous || %{}, frame))
+        |> note(error: broken(ctx, epoch, broken))
+
+      # t-SNE and UMAP: started now if idle, otherwise the newest epoch waits its turn.
+      job = %{
+        generation: ctx.assigns.generation,
+        epoch: epoch,
+        acts: acts,
+        linear: Map.new(frame, fn {layer, f} -> {layer, f.linear} end)
+      }
+
+      if acts == %{},
+        do: ctx,
+        else: Enum.reduce(Map.keys(ctx.assigns.neighbor), ctx, &queue(&2, &1, job))
+    end
+
+    # Numbers whose squares add up to one, as the projection needs them to.
+    defp measured?(t) do
+      sum = t |> Nx.subtract(Nx.mean(t, axes: [0])) |> Nx.pow(2) |> Nx.sum() |> Nx.to_number()
+      is_number(sum)
+    end
+
+    defp broken(_ctx, _epoch, broken) when broken == %{}, do: nil
+
+    defp broken(ctx, epoch, broken) do
+      names = for %{name: name} <- ctx.assigns.client.layers, broken[name], do: name
+      at = if epoch, do: "At epoch #{epoch + 1}", else: "At the start"
+
+      "#{at}, the values of #{Enum.join(names, ", ")} are NaN, infinite or too large to " <>
+        "measure: did the training diverge?" <>
+        if(Enum.any?(names, &ctx.assigns.frames[{"pca", &1}]),
+          do:
+            " What is shown of #{if length(names) == 1, do: "it", else: "them"} is from before.",
+          else: ""
+        )
     end
 
     @impl true
@@ -277,7 +431,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
                 ctx
 
               reason ->
-                failed(ctx, "#{method}: #{Exception.format_exit(reason)}")
+                why = reason |> Exception.format_exit() |> String.split("\n") |> hd()
+                note(ctx, error: "Could not lay the layers out with #{method}: #{why}")
             end
 
           state = ctx.assigns.neighbor[method]
@@ -299,17 +454,36 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp idle, do: %{ref: nil, pid: nil, pending: nil, raw: %{}, shown: %{}}
 
-    # A new run: everything starts over, and a job still running is dropped.
-    defp restart(ctx) do
+    # Another training starts over, and one that goes on keeps what it had `before` the epoch
+    # it goes on from. A job still running is dropped.
+    defp restart(ctx, before) do
       for {_, %{pid: pid}} <- ctx.assigns.neighbor, pid, do: Process.exit(pid, :kill)
 
-      assign(ctx,
-        frames: %{},
-        previous: nil,
-        generation: ctx.assigns.generation + 1,
-        neighbor: Map.new(ctx.assigns.neighbor, fn {m, _} -> {m, idle()} end)
-      )
+      kept =
+        if before,
+          do: Map.new(ctx.assigns.frames, fn {key, list} -> {key, until(list, before)} end),
+          else: %{}
+
+      neighbor =
+        Map.new(ctx.assigns.neighbor, fn {m, state} ->
+          {m, if(before, do: %{state | ref: nil, pid: nil, pending: nil}, else: idle())}
+        end)
+
+      ctx =
+        assign(ctx,
+          frames: kept,
+          previous: if(before, do: ctx.assigns.previous),
+          generation: ctx.assigns.generation + 1,
+          neighbor: neighbor,
+          nothing: nil,
+          error: nil
+        )
+
+      broadcast_event(ctx, "reset", Map.put(notes(ctx), :before, before))
+      ctx
     end
+
+    defp until(frames, before), do: Enum.filter(frames, &(&1.epoch == nil or &1.epoch < before))
 
     defp queue(ctx, method, job) do
       state = ctx.assigns.neighbor[method]
@@ -351,11 +525,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         end)
 
       name = Atom.to_string(method)
-      broadcast_event(ctx, "frame", %{reset: false, method: name, layers: shown})
+      broadcast_event(ctx, "frame", %{method: name, layers: shown})
 
       ctx
       |> assign(frames: push(ctx.assigns.frames, name, shown, ctx.assigns.max))
-      |> put_neighbor(method, %{state | raw: layouts, shown: aligned})
+      |> put_neighbor(method, %{
+        state
+        | raw: Map.merge(state.raw, layouts),
+          shown: Map.merge(state.shown, aligned)
+      })
     end
 
     defp put_neighbor(ctx, method, state),
@@ -365,11 +543,6 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Enum.reduce(shown, frames, fn {layer, f}, acc ->
         Map.update(acc, {method, layer}, [f], &History.push(&1, f, max))
       end)
-    end
-
-    defp failed(ctx, message) do
-      broadcast_event(ctx, "error", %{message: message})
-      assign(ctx, error: message)
     end
 
     defp history(ctx, method \\ "pca", layer),

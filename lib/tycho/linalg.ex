@@ -25,6 +25,16 @@ defmodule Tycho.Linalg do
   @doc "`aᵀ · b`."
   def tdot(a, b), do: dot(Nx.transpose(a), b)
 
+  @doc "The products of every two rows of `a`, as lists of floats, with the precision of `a`."
+  def gram(%Nx.Tensor{} = a) do
+    if binary?(a) do
+      rows = Nx.to_list(a)
+      multiply(rows, rows)
+    else
+      a |> Nx.dot(Nx.transpose(a)) |> Nx.to_list()
+    end
+  end
+
   @doc "`‖t‖`, the Euclidean norm of all the values, as a float."
   def norm(%Nx.Tensor{} = t), do: distance(t, nil)
 

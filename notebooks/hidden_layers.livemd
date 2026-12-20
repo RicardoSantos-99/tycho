@@ -55,8 +55,9 @@ layer for the sample, projected to 2D (or 3D) with PCA.
   layers) and `softmax_0` (the output);
 * the slider and ▶ go through the epochs; each epoch is turned to match the previous one,
   so the points move instead of jumping;
-* the line under the chart is the accuracy of a **linear classifier** trained on that
-  layer's values: how close the layer is to the straight cut the next layers need.
+* the line under the chart is the accuracy of a **linear classifier** on that layer's
+  values, each point judged by the one fitted without it: how close the layer is to the
+  straight cut the next layers need.
 
 ```elixir
 Tycho.Kino.Embeddings.new(model, x, y, classes: ["arm 1", "arm 2", "arm 3"])
@@ -86,7 +87,8 @@ half of the points right: better than the 33% of guessing, far from solving it.
 **`tanh_1`**, the last hidden layer (the one selected at first): go to the start and
 press ▶. At first it looks like the input: the weights are small, so the layer is almost
 linear and the arms are still wound around each other. As training goes the layer bends
-them, each arm gathers into its own part of the picture, and the line climbs to 100%.
+them, each arm gathers into its own part of the picture, and the line climbs to 99 or
+100%.
 The picture is a 2D shadow of 16 values, so it can still look partly wound up at the
 end; the line is about the whole layer, and it says a straight cut now separates the
 arms. Then the output layer only has to draw those straight cuts, which is what it can
@@ -96,9 +98,9 @@ do.
 below 100%. Each layer does part of the work, the later ones more.
 
 **Even before training**, the hidden layers are already more separable than the input
-(about 70 to 80% instead of 50%). Random weights spread 2 inputs over 16 bent features, and
+(usually 70 to 85% instead of 50%). Random weights spread 2 inputs over 16 bent features, and
 some straight cuts in that bigger space already work a little: the idea behind "random
-features". Training is what takes it to 100%.
+features". Training is what takes the last one to 100%.
 
 **`softmax_0`**: the output. Its three values add up to 1, so the points lie on a
 triangle. They do not need to reach its corners to be right: it is enough that each arm

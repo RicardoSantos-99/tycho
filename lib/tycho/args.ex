@@ -224,9 +224,7 @@ defmodule Tycho.Args do
   left out for a NaN or an infinite: `{[x, y], lost}`. A chart has no place for those.
   """
   def whole_rows!(x, y) do
-    odd = x |> Nx.is_nan() |> Nx.logical_or(Nx.is_infinity(x)) |> Nx.any(axes: [1])
-
-    case for {0, i} <- odd |> Nx.to_flat_list() |> Enum.with_index(), do: i do
+    case whole([x]) do
       [] ->
         raise ArgumentError, "x has a NaN or an infinite in every row: there is nothing to draw"
 
@@ -235,6 +233,18 @@ defmodule Tycho.Args do
         take = &Nx.take(&1, Nx.tensor(whole))
         {if(lost == 0, do: [x, y], else: [take.(x), take.(y)]), lost}
     end
+  end
+
+  @doc "The indices of the rows that are all numbers in every one of the tensors."
+  def whole([_ | _] = tensors) do
+    odd =
+      for t <- tensors do
+        flat = Nx.reshape(t, {Nx.axis_size(t, 0), :auto})
+        flat |> Nx.is_nan() |> Nx.logical_or(Nx.is_infinity(flat)) |> Nx.any(axes: [1])
+      end
+
+    odd = Enum.reduce(odd, &Nx.logical_or/2)
+    for {0, i} <- odd |> Nx.to_flat_list() |> Enum.with_index(), do: i
   end
 
   defp rows(%Nx.Tensor{shape: {}}), do: 1

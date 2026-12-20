@@ -59,15 +59,17 @@ the network learns, each layer pulls them further apart, the later ones more. Un
 chart, the accuracy of a linear classifier on that layer, epoch by epoch: how close the
 layer is to separating the classes with a straight cut, which is all the layers after
 it need. Each point is judged by the classifier fitted without it, so a wide layer of
-noise shows chance, not the points it could memorize. Each frame is turned to match the previous one, so the points move instead of
-flipping.
+noise shows chance, not the points it could memorize. Each frame is turned to match the
+previous one, so the points move instead of flipping. Of more than 500 rows it draws 500,
+evenly spaced (`samples:`), and leaves out those with a NaN; it says both.
 
 PCA keeps the large distances and can flatten clusters into each other. With
 `projections: [:tsne, :umap]`, buttons switch to t-SNE or UMAP (`Tycho.Manifold`),
 which keep the neighborhoods instead: on MNIST's last hidden layer they show each digit
-as a group of its own where PCA mixes most of them. They take a second or two per layer
-and epoch and are computed apart from the training, each epoch starting from the
-previous layout; they are drawn in 2D only.
+as a group of its own where PCA mixes most of them. The first layout of a layer takes a
+few seconds (t-SNE more than UMAP), and those of the next epochs, each starting from the
+previous one, about one or less. They are computed apart from the training, which does not
+wait for them: a fast one leaves epochs without a layout. They are drawn in 2D only.
 
 Works with any Axon model, convolutional ones included (`layers:` picks which layers to
 offer). When the inputs are images, hovering a point shows its picture.

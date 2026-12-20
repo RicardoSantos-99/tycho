@@ -19,12 +19,13 @@ defmodule Tycho.Manifold do
   little each epoch, so starting from the last epoch's layout takes fewer iterations and
   keeps the points where they were, which is what makes an animation readable.
 
-  UMAP here builds the same graph as the reference implementation (15 neighbors, a
-  smooth distance to each, a fuzzy union) and minimizes the same cross-entropy, with the
-  same forces, but moves every point at once each epoch (attraction along all its edges,
-  repulsion from five random points weighted by its edges) instead of one sampled edge
-  at a time. The clusters come out as tight as `umap-learn`'s; the layouts are alike,
-  not identical.
+  UMAP here builds the graph of the published algorithm (15 neighbors, the point itself
+  among them, a smooth distance to each, a fuzzy union) and minimizes the same
+  cross-entropy, with the same forces, but it starts from the two principal components and
+  not from a spectral layout, and it moves every point at once each epoch (attraction along
+  all its edges, repulsion from five random points, over the weight of its edges) instead of
+  one sampled edge at a time. It keeps the neighborhoods as well; the layouts are alike, not
+  identical.
 
   The cost grows with the square of the number of points: about 6 s for a t-SNE of 500
   points from scratch and 1.5 s from a previous layout, 1.6 s and 0.5 s for UMAP.
@@ -38,6 +39,9 @@ defmodule Tycho.Manifold do
   scratch, 100 from `:init`), `:init` (a `{n, 2}` layout).
   """
   def tsne(x, opts \\ []) do
+    Tycho.Args.options!(opts, ~w(perplexity iterations init)a, "Tycho.Manifold.tsne/2")
+    check!(opts, :perplexity, &(is_number(&1) and &1 >= 1), "a number from 1")
+    check!(opts, :iterations, &(is_integer(&1) and &1 > 0), "a number of iterations")
     d2 = distances(x)
     n = length(d2)
     perplexity = min(Keyword.get(opts, :perplexity, 30), max((n - 1) / 3, 1))
@@ -154,6 +158,7 @@ defmodule Tycho.Manifold do
 
     conditional =
       d2
+      |> scaled()
       |> Enum.with_index()
       |> Enum.map(fn {row, i} ->
         neighbors = nearest(row, i, k)
@@ -221,9 +226,14 @@ defmodule Tycho.Manifold do
   `:init` (a `{n, 2}` layout), `:seed`.
   """
   def umap(x, opts \\ []) do
+    Tycho.Args.options!(opts, ~w(neighbors min_dist epochs init seed)a, "Tycho.Manifold.umap/2")
+    check!(opts, :neighbors, &(is_integer(&1) and &1 >= 2), "a number of points from 2")
+    check!(opts, :min_dist, &(is_number(&1) and &1 >= 0 and &1 <= 1), "a number from 0 to 1")
+    check!(opts, :epochs, &(is_integer(&1) and &1 > 0), "a number of epochs")
+    check!(opts, :seed, &is_integer/1, "an integer")
     d2 = distances(x)
     n = length(d2)
-    k = min(Keyword.get(opts, :neighbors, 15), n - 1)
+    k = min(Keyword.get(opts, :neighbors, 15), n)
     {a, b} = curve(Keyword.get(opts, :min_dist, 0.1))
     graph = fuzzy_graph(d2, k)
     {start, warm?} = start(x, opts, 10.0)
@@ -285,7 +295,10 @@ defmodule Tycho.Manifold do
             end
           end)
 
-        {{y1 + alpha * f1, y2 + alpha * f2}, rand}
+        # All the edges of a point pull it at once: added up, they would throw it past where
+        # they pull it to, back and forth, so the step is over their weight.
+        step = alpha / max(deg, 1.0)
+        {{y1 + step * f1, y2 + step * f2}, rand}
       end)
 
     {moved, rand}
@@ -296,7 +309,7 @@ defmodule Tycho.Manifold do
   defp clip(v), do: v
 
   # a and b of the curve 1 / (1 + a·d^2b) that best fits a step at min_dist (spread 1),
-  # by least squares on a grid, as umap-learn does.
+  # by least squares: on a grid, and then on finer ones around the best.
   @doc false
   def curve(min_dist) do
     xs = for i <- 1..300, do: i * 3.0 / 300
@@ -308,26 +321,46 @@ defmodule Tycho.Manifold do
       |> Enum.sum()
     end
 
-    candidates = for a <- 1..60, b <- 1..40, do: {a * 0.05, 0.4 + b * 0.025}
-    Enum.min_by(candidates, fn {a, b} -> error.(a, b) end)
+    Enum.reduce(0..5, {0.5, 1.2}, fn round, {a, b} ->
+      width = :math.pow(0.4, round)
+
+      candidates =
+        for i <- -6..6,
+            j <- -6..6,
+            do: {a * :math.exp(width * i / 2.5), max(b + width * j / 6, 0.05)}
+
+      Enum.min_by(candidates, fn {a, b} -> error.(a, b) end)
+    end)
   end
 
-  # UMAP's fuzzy graph: for each point, its k nearest neighbors weighted
-  # exp(−(d − ρ) / σ), ρ the distance to the nearest one and σ such that the weights sum
-  # to log2(k); then the fuzzy union w = a + b − a·b of the two directions.
+  # UMAP's fuzzy graph: for each point, its k nearest neighbors (it is one of them) weighted
+  # exp(−(d − ρ) / σ), ρ the distance to the nearest one that is not a copy of it and σ such
+  # that the weights of the others sum to log2(k), not below a thousandth of their mean
+  # distance; then the fuzzy union w = a + b − a·b of the two directions.
   @doc false
   def fuzzy_graph(d2, k) do
     target = :math.log2(k)
 
+    near =
+      for {row, i} <- d2 |> scaled() |> Enum.with_index(),
+          do: {i, row |> nearest(i, k - 1) |> Enum.map(fn {j, d} -> {j, :math.sqrt(d)} end)}
+
+    far = for {_, row} <- near, {_, d} <- row, do: d
+    mean = Enum.sum(far) / max(k * length(near), 1)
+
     directed =
-      d2
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {row, i} ->
-        neighbors = row |> nearest(i, k) |> Enum.map(fn {j, d} -> {j, :math.sqrt(d)} end)
-        rho = neighbors |> Enum.map(&elem(&1, 1)) |> Enum.min(fn -> 0.0 end)
+      near
+      |> Enum.flat_map(fn {i, neighbors} ->
+        distances = Enum.map(neighbors, &elem(&1, 1))
+        rho = distances |> Enum.filter(&(&1 > 0)) |> Enum.min(fn -> 0.0 end)
+        least = 1.0e-3 * if(rho > 0, do: Enum.sum(distances) / k, else: mean)
 
         sigma =
-          sigma(Enum.map(neighbors, &max(elem(&1, 1) - rho, 0.0)), target, 1.0, 0.0, :infinity, 0)
+          distances
+          |> Enum.map(&max(&1 - rho, 0.0))
+          |> sigma(target, 1.0, 0.0, :infinity, 0)
+          |> max(least)
+          |> max(1.0e-12)
 
         Enum.map(neighbors, fn {j, d} -> {{i, j}, :math.exp(-max(d - rho, 0.0) / sigma)} end)
       end)
@@ -360,6 +393,20 @@ defmodule Tycho.Manifold do
     end
   end
 
+  # Over their mean: neither layout depends on the scale, and the searches above start near
+  # where they end.
+  defp scaled(d2) do
+    mean = (d2 |> Enum.map(&Enum.sum/1) |> Enum.sum()) / length(d2) ** 2
+    if mean > 0, do: Enum.map(d2, fn row -> Enum.map(row, &(&1 / mean)) end), else: d2
+  end
+
+  defp check!(opts, key, valid?, what) do
+    value = opts[key]
+
+    if value != nil and not valid?.(value),
+      do: raise(ArgumentError, "#{key}: must be #{what}, got: #{inspect(value)}")
+  end
+
   defp nearest(row, i, k) do
     row
     |> Enum.with_index()
@@ -374,6 +421,16 @@ defmodule Tycho.Manifold do
   defp start(x, opts, scale) do
     case opts[:init] do
       %Nx.Tensor{} = init ->
+        n = Nx.axis_size(x, 0)
+
+        unless Nx.shape(init) == {n, 2},
+          do:
+            raise(
+              ArgumentError,
+              "init: must be a layout of the same points, {#{n}, 2}, got: " <>
+                inspect(Nx.shape(init))
+            )
+
         {init |> Nx.to_list() |> Enum.map(fn [a, b | _] -> {a, b} end), true}
 
       nil ->
@@ -386,10 +443,14 @@ defmodule Tycho.Manifold do
 
   @doc false
   def distances(x) do
-    x = x |> Nx.as_type(:f32) |> then(&Nx.reshape(&1, {Nx.axis_size(&1, 0), :auto}))
+    x = x |> Nx.as_type(:f64) |> then(&Nx.reshape(&1, {Nx.axis_size(&1, 0), :auto}))
     Tycho.Args.finite!(x, "the values")
-    norms = x |> Nx.pow(2) |> Nx.sum(axes: [1]) |> Nx.to_list()
-    gram = x |> Linalg.dot(Nx.transpose(x)) |> Nx.to_list()
+
+    # About their mean and in f64: the distance between neighbors is what is left of the
+    # squares of where they are, and in f32, of points far from zero or of groups far from
+    # each other, nothing was.
+    gram = x |> Nx.subtract(Nx.mean(x, axes: [0])) |> Linalg.gram()
+    norms = gram |> Enum.with_index() |> Enum.map(fn {row, i} -> Enum.at(row, i) end)
 
     Enum.zip_with(gram, norms, fn row, ni ->
       Enum.zip_with(row, norms, fn g, nj -> max(ni + nj - 2 * g, 0.0) end)

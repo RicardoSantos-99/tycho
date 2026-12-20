@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+* `Tycho.Manifold`: t-SNE and UMAP lost the neighbors of values far from zero, or in groups
+  far from each other, to the rounding of f32: with values around 2000 and 100,000 (years and
+  prices), 4% of the true neighbors were left, and with groups 100 apart and 0.01 wide, 19%.
+  They are found in double precision, and all of them are there. UMAP added up the pulls of
+  all the edges of a point in one step and went past: its layouts kept fewer neighbors than
+  those of the published algorithm, and now are close to it (on 200 rows of 10 numbers, 0.73
+  before, 0.85 now and 0.88 there). It counts a point as the first of its neighbors and gives
+  copies of a point the weight 1, as published, and fits the curve of `min_dist:` more
+  closely. One or two samples give a layout and not an error. Options that make no sense
+  raise.
+* `Tycho.Kino.Embeddings`: a NaN in one row erased every layer, and the widget asked whether
+  the training had diverged: rows with a NaN or an infinite, in `x` or `y`, are left out and
+  counted. When one layer is no longer numbers the others go on, and it says which and from
+  which epoch. Two trainings at once were mixed in one history: it follows one, and says
+  which it leaves out; a training resumed from a checkpoint keeps the epochs it had until
+  there. Weights that are not those of the model were drawn without a word, and none at all
+  gave an obscure error: it says why there is nothing to draw. With labels -1 and 1 both
+  classes had the second name. `classes:` with more or fewer names than one-hot `y` has
+  columns, with a name missing for a label, or for a `y` that is not of classes, raises. 499
+  of 500 right is `>99%` and no longer 100%. It says when it draws a part of the rows
+  (`samples:`), what the colors of a continuous target go from and to, and, in 3D, that the
+  eight colors come back after the eighth class. Epochs count from 1.
+* The accuracy of a straight cut on a layer of more than 100,000 units took half a minute the
+  first time, and takes under a second. Very small values count as any others, there and in
+  the projection, which is exact for layers of up to 16 units.
 * `Tycho.Kino.Decision`: where the network gives NaN, the map was black, and the samples
   counted as of class 0 (a training that diverged read "accuracy 50.0%"): it is gray, it says
   so, and they count as neither right nor wrong. One NaN among the inputs took every sample

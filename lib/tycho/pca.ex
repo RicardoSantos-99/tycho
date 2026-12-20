@@ -9,6 +9,8 @@ defmodule Tycho.PCA do
 
   @iterations 6
   @oversample 4
+  # With no more columns than this all of them are kept, and the components are exact.
+  @exact 16
 
   @doc """
   The scores of each sample on the top `k` components, `{samples, k}` (columns of zeros
@@ -26,12 +28,24 @@ defmodule Tycho.PCA do
       do: raise(ArgumentError, "the values are too large to measure: did the training diverge?")
 
     rank = Enum.min([k, d, max(n - 1, 1)])
+    spread = centered |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number()
+    top = x |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number()
 
+    moves =
+      Nx.reduce_max(x, axes: [0])
+      |> Nx.subtract(Nx.reduce_min(x, axes: [0]))
+      |> Nx.reduce_max()
+      |> Nx.to_number()
+
+    # What f32 leaves of values that are all the same is not a spread.
     {scores, explained} =
-      if total <= 1.0e-12 do
+      if spread == 0 or moves <= 3.0e-7 * top do
         {Nx.broadcast(0.0, {n, rank}), List.duplicate(0.0, rank)}
       else
-        components(centered, rank, total)
+        centered = Nx.divide(centered, spread)
+        total = centered |> Nx.pow(2) |> Nx.sum() |> Nx.to_number()
+        {scores, explained} = components(centered, rank, total)
+        {Nx.multiply(scores, spread), explained}
       end
 
     {pad(scores, k), pad_list(explained, k)}
@@ -50,11 +64,14 @@ defmodule Tycho.PCA do
     end
   end
 
+  defp width(rank, n, d),
+    do: if(d <= @exact, do: min(d, n), else: Enum.min([rank + @oversample, d, n]))
+
   # The same algorithm on lists of floats: on the binary backend each product with the
   # data would otherwise walk its binary again. Matrices are lists of columns.
   defp components_lists(centered, rank, total) do
     {n, d} = Nx.shape(centered)
-    q = Enum.min([rank + @oversample, d, n])
+    q = width(rank, n, d)
     rows = Nx.to_list(centered)
     cols = centered |> Nx.transpose() |> Nx.to_list()
     {omega, _} = Nx.Random.normal(Nx.Random.key(17), shape: {q, d}, type: :f32)
@@ -104,7 +121,7 @@ defmodule Tycho.PCA do
 
   defp components_nx(centered, rank, total) do
     {n, d} = Nx.shape(centered)
-    q = Enum.min([rank + @oversample, d, n])
+    q = width(rank, n, d)
     {omega, _} = Nx.Random.normal(Nx.Random.key(17), shape: {d, q}, type: :f32)
 
     basis =

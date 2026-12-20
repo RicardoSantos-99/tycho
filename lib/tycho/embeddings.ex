@@ -262,8 +262,15 @@ defmodule Tycho.Embeddings do
 
   defp standardize(a) do
     centered = Nx.subtract(a, Nx.mean(a, axes: [0]))
-    sd = centered |> Nx.pow(2) |> Nx.mean(axes: [0]) |> Nx.sqrt()
-    Nx.divide(centered, Nx.select(Nx.greater(sd, 1.0e-8), sd, 1.0))
+    # Each unit over its largest first: the squares of very small values would be zero. One
+    # whose values are all the same is left at zero, with no more than f32 leaves of them.
+    top = centered |> Nx.abs() |> Nx.reduce_max(axes: [0])
+    level = a |> Nx.abs() |> Nx.reduce_max(axes: [0]) |> Nx.multiply(3.0e-7)
+    spread = Nx.subtract(Nx.reduce_max(a, axes: [0]), Nx.reduce_min(a, axes: [0]))
+    moves = Nx.greater(spread, level)
+    unit = centered |> Nx.multiply(moves) |> Nx.divide(Nx.select(moves, top, 1.0))
+    sd = unit |> Nx.pow(2) |> Nx.mean(axes: [0]) |> Nx.sqrt()
+    Nx.divide(unit, Nx.select(moves, sd, 1.0))
   end
 
   defp narrow(a) do
@@ -283,35 +290,14 @@ defmodule Tycho.Embeddings do
         s = :math.sqrt(d)
         scale = :math.sqrt(s / d)
         state = :rand.seed_s(:exsss, {11, d, 2006})
-
-        {columns, _} =
-          Enum.map_reduce(1..@wide, state, fn _, state ->
-            {picked, state} =
-              Enum.reduce(0..(d - 1), {[], state}, fn i, {acc, state} ->
-                {u, state} = :rand.uniform_s(state)
-
-                cond do
-                  u < 0.5 / s -> {[{i, scale} | acc], state}
-                  u < 1 / s -> {[{i, -scale} | acc], state}
-                  true -> {acc, state}
-                end
-              end)
-
-            {Enum.reverse(picked), state}
-          end)
+        {columns, _} = Enum.map_reduce(1..@wide, state, &picked(&1, &2, d, s, scale))
 
         dense =
-          Nx.tensor(
-            for(
-              col <- columns,
-              do:
-                Enum.reduce(col, List.duplicate(0.0, d), fn {i, w}, l ->
-                  List.replace_at(l, i, w)
-                end)
-            ),
-            type: :f32
-          )
-          |> Nx.transpose()
+          columns
+          |> Enum.map(&row(&1, d))
+          |> IO.iodata_to_binary()
+          |> Nx.from_binary(:f32, backend: Nx.BinaryBackend)
+          |> Nx.reshape({@wide, d})
 
         projection = %{columns: columns, dense: dense}
         :persistent_term.put(key, projection)
@@ -322,12 +308,37 @@ defmodule Tycho.Embeddings do
     end
   end
 
-  defp project(a, %{columns: columns, dense: dense} = projection) do
+  # The inputs that one output sums, one in √d of them: from each to the next, a step drawn at
+  # once, so that of a layer of a hundred thousand units only those few are gone through.
+  defp picked(_output, state, d, s, scale), do: picked(-1, state, d, s, scale, [])
+
+  defp picked(i, state, d, s, scale, acc) do
+    {u, state} = :rand.uniform_s(state)
+    {sign, state} = :rand.uniform_s(state)
+    i = i + 1 + trunc(:math.log(max(u, 1.0e-300)) / :math.log(1 - 1 / s))
+
+    if i < d,
+      do: picked(i, state, d, s, scale, [{i, if(sign < 0.5, do: scale, else: -scale)} | acc]),
+      else: {Enum.reverse(acc), state}
+  end
+
+  defp row(column, d) do
+    {parts, next} =
+      Enum.map_reduce(column, 0, fn {i, w}, next ->
+        {[<<0::size((i - next) * 32)>>, <<w::float-native-32>>], i + 1}
+      end)
+
+    [parts, <<0::size((d - next) * 32)>>]
+  end
+
+  defp project(a, %{columns: columns, dense: dense}) do
     project(a, columns, dense, Linalg.binary?(a))
   rescue
     # Non-finite values come out of Nx.to_list/1 as atoms.
-    ArithmeticError -> Nx.dot(a, Nx.backend_copy(projection.dense, Nx.default_backend()))
+    ArithmeticError -> dense(a, dense)
   end
+
+  defp dense(a, dense), do: Nx.dot(a, [1], Nx.backend_copy(dense, Nx.default_backend()), [1])
 
   defp project(a, columns, dense, binary?) do
     if binary? do
@@ -341,7 +352,7 @@ defmodule Tycho.Embeddings do
       end)
       |> Nx.tensor(type: :f32)
     else
-      Nx.dot(a, Nx.backend_copy(dense, Nx.default_backend()))
+      dense(a, dense)
     end
   end
 
