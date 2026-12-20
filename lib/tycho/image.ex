@@ -24,10 +24,19 @@ defmodule Tycho.Image do
 
   def layout(x, nil) do
     case Nx.shape(x) do
-      {_, h, w} -> {h, w, 1, :last}
-      {_, h, w, c} when c in [1, 3] -> {h, w, c, :last}
-      {_, c, h, w} when c in [1, 3] -> {h, w, c, :first}
-      shape -> raise ArgumentError, "cannot read #{inspect(shape)} as images; pass image: {h, w}"
+      {_, h, w} ->
+        {h, w, 1, :last}
+
+      {_, h, w, c} when c in [1, 3] ->
+        {h, w, c, :last}
+
+      {_, c, h, w} when c in [1, 3] ->
+        {h, w, c, :first}
+
+      shape ->
+        raise ArgumentError,
+              "cannot read #{inspect(shape)} as images (1 or 3 channels, first or last); " <>
+                "pass image: {h, w} for rows of h · w values, or image: false"
     end
   end
 

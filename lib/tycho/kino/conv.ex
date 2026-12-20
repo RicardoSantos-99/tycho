@@ -8,16 +8,19 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     * **Filters**: one small picture per filter (blue positive weights, red negative), a
       row per convolution. The slider goes back through the epochs; *change since
-      start* shows what training added to the random initial filters. Click a filter to
-      see it larger, with the size of its weights over the epochs.
+      start* shows what training added to the random initial filters, computed from the
+      weights themselves. Click a filter to see it larger, with the size of its weights
+      over the epochs.
     * **Feature maps**: pick an example among a few rows of `x`; each spatial layer
       shows one map per channel, dark blue where that channel's filter found its pattern,
       with the model's prediction for the example at that epoch. A clicked filter is
       outlined in the maps it produces.
 
-    It needs the weights in the epoch events (the default of `Tycho.Axon.attach/2`).
-    A new run (`:start` event) starts over, so give it `run:` when several runs train in
-    the same notebook. See `Tycho.Conv` for the computation.
+    It needs the weights in the epoch events (the default of `Tycho.Axon.attach/2`), and
+    reads kernels with channels last (Axon's default) or first (`channels: :first`). It
+    follows one training at a time: another that trains meanwhile is left out (and said
+    so), and one that goes on from an epoch keeps the epochs before it. Give it `run:` to
+    pick which. See `Tycho.Conv` for the computation.
 
     Options:
       * `:examples`: how many rows of `x` can be picked (default 12, evenly spaced);
@@ -27,7 +30,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       * `:max_filters`: filters shown per layer (default 64), `:max_channels`: input
         channels shown per filter (default 16), `:max_maps`: maps per layer (default 64);
       * `:keep`: how many epochs are kept for the slider (default: as many as fit in
-        about 4 million weights; older epochs are thinned, never dropped all);
+        about 4 million weights, at least 3; older epochs are thinned, never dropped all);
       * `:run`: only follow this run;
       * `:id`: listener id (default `:tycho_conv`).
     """
@@ -37,8 +40,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "conv.js"
 
     alias Tycho.{Conv, History, Image, Predict}
+    alias Tycho.Kino.{Follow, Graph, Relay}
 
     @flush 200
+    @who "Tycho.Kino.Conv"
 
     def new(model, x, opts \\ []) do
       Tycho.Args.options!(
@@ -47,22 +52,41 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         "Tycho.Kino.Conv.new/3"
       )
 
+      for key <- ~w(examples max_filters max_channels max_maps keep)a,
+          Keyword.has_key?(opts, key),
+          do: positive!(key, opts[key])
+
       id = Keyword.get(opts, :id, :tycho_conv)
       x = Tycho.Args.tensor!(x, "x")
       y = opts[:y] && Tycho.Args.tensor!(opts[:y], "y:")
       Tycho.Args.same_rows!(x, y, {"x", "y:"})
       Predict.check_input!(model, x)
-      {[x, y], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :examples, 12))
-
       maps = Conv.map_layers(model, x)
-      if Conv.filter_layers(model) == [], do: raise(ArgumentError, "the model has no convolution")
+      convs = Conv.convolutions(model, x)
 
-      labels = if y, do: Tycho.Examples.labels!(y, "Tycho.Kino.Conv")
+      if convs == [] do
+        raise ArgumentError,
+              if(Conv.filter_layers(model) == [],
+                do: "the model has no convolution",
+                else:
+                  "#{@who} draws 2D convolutions (images), and those of this model are over " <>
+                    "one or three dimensions"
+              )
+      end
+
+      {[x, y], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :examples, 12))
+      outputs = Predict.outputs(model, x)
+      labels = if y, do: Tycho.Examples.labels!(y, @who)
+
+      if y do
+        Predict.check_classes!(labels, outputs, @who)
+        Predict.check_columns!(y, outputs, @who)
+      end
 
       client = %{
         indices: indices,
         labels: labels,
-        classes: opts[:classes] && Enum.map(opts[:classes], &to_string/1),
+        classes: Tycho.Args.class_names!(opts[:classes], outputs),
         images: Image.option(x, Keyword.get(opts, :image, true)),
         maps: Enum.map(maps, &Map.take(&1, [:name, :op, :h, :w, :channels, :source]))
       }
@@ -70,7 +94,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       widget =
         Kino.JS.Live.new(__MODULE__, %{
           client: client,
-          model: model,
+          convs: convs,
+          # Axon is optional: from_axon/1 is only there with it.
+          map: apply(Tycho.Architecture, :from_axon, [model]),
           x: x,
           maps: Conv.maps(model, maps, max_channels: Keyword.get(opts, :max_maps, 64)),
           predict: Predict.build(model),
@@ -81,25 +107,21 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           keep: opts[:keep]
         })
 
-      relay = Tycho.Kino.Relay.start(widget)
+      relay = Relay.start(widget)
 
       Tycho.listen(
         id,
-        fn _measurements, meta ->
-          case meta do
-            %{type: type, params: params} when type in [:start, :epoch] and params != %{} ->
-              Tycho.Kino.Relay.cast(
-                relay,
-                {type, Map.get(meta, :epoch), params},
-                if(type == :epoch, do: :epoch)
-              )
+        fn
+          _measurements, %{type: type} = meta when type in [:start, :epoch] ->
+            # A key per run: those of one do not take the place of another's.
+            key = if type == :epoch, do: {:epoch, Map.get(meta, :run)}
+            Relay.cast(relay, {:event, brief(meta), self(), meta[:params]}, key)
 
-            %{type: :start} ->
-              Tycho.Kino.Relay.cast(relay, {:start, nil, nil})
+          _measurements, %{type: :done} = meta ->
+            Relay.cast(relay, {:event, brief(meta), self(), nil})
 
-            _ ->
-              :ok
-          end
+          _, _ ->
+            :ok
         end,
         Tycho.Kino.Assets.listening(widget, opts)
       )
@@ -107,24 +129,34 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       widget
     end
 
+    defp positive!(_key, n) when is_integer(n) and n > 0, do: n
+
+    defp positive!(key, other),
+      do: raise(ArgumentError, "#{key}: must be a positive integer, got: #{inspect(other)}")
+
+    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])
+
     @impl true
     def init(opts, ctx) do
       {:ok,
        assign(ctx,
          client: opts.client,
-         model: opts.model,
+         convs: opts.convs,
+         map: opts.map,
          x: opts.x,
          maps: opts.maps,
          predict: opts.predict,
          filter_opts: opts.filters,
          keep: opts.keep,
-         max: opts.keep || 20,
-         layers: nil,
          snapshots: [],
+         origin: nil,
          pending: [],
          key: 0,
          scheduled: false,
-         error: nil
+         follow: Follow.new(),
+         nothing: nil,
+         error: nil,
+         left: nil
        )}
     end
 
@@ -133,66 +165,131 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       a = ctx.assigns
 
       {:ok,
-       Map.merge(a.client, %{
-         snapshots: a.snapshots |> Enum.reverse() |> Enum.map(&client_snapshot/1),
-         error: a.error
-       }), ctx}
+       a.client
+       |> Map.merge(notes(ctx))
+       |> Map.put(:snapshots, a.snapshots |> Enum.reverse() |> Enum.map(&client_snapshot/1)), ctx}
     end
 
     @impl true
-    def handle_cast({type, epoch, params}, ctx) do
-      ctx =
-        if type == :start do
-          broadcast_event(ctx, "reset", %{})
-          assign(ctx, snapshots: [], pending: [])
-        else
-          ctx
-        end
+    def handle_cast({:event, meta, pid, params}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
 
-      if params, do: {:noreply, snapshot(ctx, type, epoch, params)}, else: {:noreply, ctx}
+        {:leave, follow, name} ->
+          ctx = assign(ctx, follow: follow)
+          {:noreply, note(ctx, left: Follow.left_out(name, follow))}
+
+        {:clear, follow} ->
+          ctx = ctx |> assign(follow: follow, left: nil) |> restart(nil)
+          {:noreply, show(ctx, meta, params)}
+
+        # The same one, from an epoch: what it had until there stays.
+        {:goes_on, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> restart(meta.epoch)}
+
+        {:keep, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> show(meta, params)}
+      end
     end
 
-    defp snapshot(ctx, type, epoch, params) do
-      a = ctx.assigns
-      data = Predict.model_state(params).data
-      layers = a.layers || Conv.filter_layers(a.model, params)
+    defp notes(ctx), do: Map.take(ctx.assigns, [:nothing, :error, :left])
 
-      if layers == [] do
-        ctx
-      else
-        filters =
-          for name <- layers,
-              do: Map.put(Conv.filters(data[name]["kernel"], a.filter_opts), :name, name)
+    defp note(ctx, notes) do
+      next = assign(ctx, notes)
+      if notes(next) != notes(ctx), do: broadcast_event(next, "notes", notes(next))
+      next
+    end
 
-        snap = %{
-          key: a.key,
-          epoch: epoch,
-          start: type == :start,
-          filters: filters,
-          params: params
-        }
+    defp restart(ctx, before) do
+      kept =
+        if before,
+          do: Enum.filter(ctx.assigns.snapshots, &(&1.start or &1.epoch < before)),
+          else: []
 
-        max = a.keep || History.budget(count(data))
-
-        ctx
-        |> assign(
-          layers: layers,
-          key: a.key + 1,
-          max: max,
-          error: nil,
-          snapshots: History.push(a.snapshots, snap, max),
-          pending: [snap | a.pending]
+      ctx =
+        assign(ctx,
+          snapshots: kept,
+          origin: if(kept != [], do: ctx.assigns.origin),
+          pending: [],
+          nothing: nil,
+          error: nil
         )
-        |> schedule()
+
+      broadcast_event(ctx, "reset", Map.put(notes(ctx), :before, before))
+      ctx
+    end
+
+    # The start is the network before any training: a snapshot of its own.
+    defp show(ctx, %{type: type}, _params) when type not in [:start, :epoch], do: ctx
+
+    defp show(ctx, meta, params) do
+      params = if params == %{}, do: nil, else: params
+
+      cond do
+        params == nil and meta.type == :start ->
+          ctx
+
+        why = Graph.nothing(%{map: ctx.assigns.map}, params && Tycho.Landscape.data(params)) ->
+          note(ctx, nothing: why)
+
+        true ->
+          ctx |> note(nothing: nil) |> snapshot(meta, params)
       end
+    end
+
+    defp snapshot(ctx, meta, params) do
+      a = ctx.assigns
+      start = meta.type == :start
+      data = Predict.model_state(params).data
+      origin = a.origin || Map.new(a.convs, &{&1.name, data[&1.name]["kernel"]})
+
+      filters =
+        for c <- a.convs do
+          kernel = Tycho.Args.finite!(data[c.name]["kernel"], "the weights of #{c.name}")
+
+          try do
+            Conv.filters(
+              kernel,
+              a.filter_opts ++
+                [layout: c.layout, groups: groups(c, kernel), since: origin[c.name]]
+            )
+          rescue
+            e in ArgumentError ->
+              reraise ArgumentError, "#{c.name}: #{Exception.message(e)}", __STACKTRACE__
+          end
+          |> Map.merge(%{name: c.name, input: c.input})
+        end
+
+      snap = %{key: a.key, epoch: meta[:epoch], start: start, filters: filters, params: params}
+      max = a.keep || History.budget(count(data), 4_000_000, 3)
+
+      ctx
+      |> assign(
+        key: a.key + 1,
+        origin: origin,
+        snapshots: History.push(a.snapshots, snap, max),
+        pending: [snap | a.pending]
+      )
+      |> note(error: nil)
+      |> schedule()
     rescue
-      e -> fail(ctx, Exception.message(e))
+      e ->
+        at = if meta.type == :start, do: "At the start", else: "At epoch #{meta[:epoch] + 1}"
+        note(ctx, error: "#{at}, #{Exception.message(e)}")
+    end
+
+    # Into how many groups a convolution splits its input channels.
+    defp groups(%{in_channels: cin, layout: layout}, kernel) do
+      k_in = elem(Nx.shape(kernel), if(layout == :first, do: 1, else: 2))
+      if k_in > 0 and rem(cin, k_in) == 0, do: div(cin, k_in), else: 1
     end
 
     defp count(data) do
       data
       |> Map.values()
       |> Enum.flat_map(&Map.values/1)
+      |> Enum.filter(&is_struct(&1, Nx.Tensor))
       |> Enum.map(&Nx.size/1)
       |> Enum.sum()
     end
@@ -215,10 +312,31 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       snap = Enum.find(a.snapshots, &(&1.key == key)) || List.first(a.snapshots)
 
       if snap do
-        try do
-          example = a.x[i..i]
-          layers = a.maps.(snap.params, example)
+        send_event(ctx, ctx.origin, "maps", maps(a, snap, i))
+      end
 
+      {:noreply, ctx}
+    end
+
+    # The maps of an example at a snapshot, and the prediction; what cannot be computed is
+    # said in its place.
+    defp maps(a, snap, i) do
+      example = a.x[i..i]
+      at = if snap.start, do: "At the start", else: "At epoch #{snap.epoch + 1}"
+      answer = %{example: i, key: snap.key, layers: [], probs: nil, note: nil}
+
+      if Tycho.Args.whole([example]) == [] do
+        row = Enum.at(a.client.indices, i)
+        %{answer | note: "Row #{row} of x has a NaN or an infinite: it has no maps."}
+      else
+        answer =
+          try do
+            %{answer | layers: a.maps.(snap.params, example)}
+          rescue
+            e -> %{answer | note: "#{at}, #{Exception.message(e)}"}
+          end
+
+        try do
           probs =
             snap.params
             |> a.predict.(example)
@@ -226,18 +344,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             |> Nx.to_flat_list()
             |> Enum.map(&Float.round(&1, 4))
 
-          send_event(ctx, ctx.origin, "maps", %{
-            example: i,
-            key: snap.key,
-            layers: layers,
-            probs: probs
-          })
+          %{answer | probs: probs}
         rescue
-          e -> send_event(ctx, ctx.origin, "error", %{message: Exception.message(e)})
+          e -> %{answer | note: answer.note || "#{at}, #{Exception.message(e)}"}
         end
       end
-
-      {:noreply, ctx}
     end
 
     defp schedule(%{assigns: %{scheduled: true}} = ctx), do: ctx
@@ -245,11 +356,6 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp schedule(ctx) do
       Process.send_after(self(), :flush, @flush)
       assign(ctx, scheduled: true)
-    end
-
-    defp fail(ctx, message) do
-      broadcast_event(ctx, "error", %{message: message})
-      assign(ctx, error: message)
     end
 
     defp client_snapshot(snap), do: Map.take(snap, [:key, :epoch, :start, :filters])

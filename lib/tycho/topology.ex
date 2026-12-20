@@ -318,7 +318,7 @@ defmodule Tycho.Topology do
       |> Enum.reverse()
       |> Enum.map(fn id ->
         node = nodes[id]
-        %{id: id, name: names[id], op: node.op_name, parents: node.parent}
+        %{id: id, name: names[id], op: node.op_name, parents: node.parent, opts: node.opts}
       end)
     end
 

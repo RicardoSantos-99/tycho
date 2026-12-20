@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+* `Tycho.Kino.Conv`: kernels of `channels: :first` convolutions (`{out, in, h, w}`) were read
+  as channels last, without a word: wrong filters, and maps of the wrong shape. Both layouts
+  are read, and the maps of the same network written either way are the same. *change since
+  start* was computed in the browser from the pictures of the weights, rounded to 255 steps:
+  with a small learning rate (1e-5) the sign was wrong in over a third of the cells, and the
+  size of the change of a filter was off by up to 763%. It is computed from the weights,
+  and the size of the weights and of the change counts all of a filter, also the channels
+  not drawn. In grouped and depthwise convolutions the larger view numbers each filter's own
+  input channels. It follows one training at a time, says which it leaves out, and one that
+  goes on from a checkpoint keeps the epochs before it. With no weights in the events,
+  weights of another model, a 1D or 3D convolution, or dense weights where the convolution
+  is, it was empty forever or raised an obscure error: it says why. A NaN in a picked
+  example, or in the layers after the convolutions, blamed the training and left the maps
+  computing forever: it says which row, or from which epoch the prediction is not numbers,
+  and the maps still show. Labels beyond the outputs, too few class names, `classes:` that
+  is not a list and options that are not positive integers raise when the widget is made,
+  and not at the first epoch. It keeps at least 3 epochs of weights for the slider, no
+  longer 20, so large networks fit in memory. Epochs count from 1.
+* `Tycho.Image`: a shape it cannot read as images suggested `image: {h, w}` also where only
+  `image: false` works (2 channels): it says both.
 * `Tycho.Manifold`: t-SNE and UMAP lost the neighbors of values far from zero, or in groups
   far from each other, to the rounding of f32: with values around 2000 and 100,000 (years and
   prices), 4% of the true neighbors were left, and with groups 100 apart and 0.01 wide, 19%.
