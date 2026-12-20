@@ -888,6 +888,49 @@ defmodule Tycho.BrowserTest do
     end
   end
 
+  test "the confusion matrix of one wrong in many, of a row of NaN, and of a class with no rows",
+       %{tmp_dir: dir} do
+    # Class 1 where the input is above a half, and class 0 elsewhere.
+    fun = fn _params, x ->
+      one = Nx.as_type(Nx.greater(x, 0.5), :f32)
+      scores = Nx.concatenate([Nx.subtract(1, one), one, Nx.broadcast(-1, one)], axis: 1)
+      Nx.add(scores, Nx.multiply(x, 0))
+    end
+
+    x = Nx.tensor([[1.0], [0.0] | List.duplicate([0.0], 399)])
+    y = Nx.tensor([0 | List.duplicate(0, 400)])
+    with_nan = Nx.tensor([[:nan], [0.0], [1.0], [1.0]])
+
+    widgets = [
+      one:
+        K.Confusion.new(fun, x, y, classes: ~w(a b <i>), samples: 401, id: :one, run: "matrix"),
+      nan: K.Confusion.new(fun, with_nan, [0, 0, 1, 0], id: :nan, run: "matrix"),
+      part: K.Confusion.new(fun, x, y, samples: 100, id: :part, run: "matrix")
+    ]
+
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    Tycho.emit(%{}, %{run: "matrix", type: :epoch, epoch: 0, params: %{}})
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    for {kind, _} <- widgets, do: Tycho.stop(kind)
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = &result["widgets"]["#{&1}-#{variant}"]["content"]
+      assert said.(:one) =~ "epoch 1 "
+      assert said.(:one) =~ "accuracy 99.8% (400/401)"
+      # Neither 100% nor 0%, and nothing said of the classes with no rows.
+      assert said.(:one) =~ ~r/a\s*400\s*>99%\s*1\s*<1%\s*0\s*0%/
+      assert said.(:one) =~ ~r/<i>\s*0\s*-\s*0\s*-\s*0\s*-/
+      assert said.(:one) =~ ~r/<i>\s*-\s*-\s*-\s*0/
+      refute said.(:one) =~ "evenly spaced"
+      assert said.(:nan) =~ "1 of the 4 rows is left out: the model gives NaN for it"
+      assert said.(:nan) =~ "accuracy 66.7% (2/3)"
+      assert said.(:part) =~ "Over 100 of the 401 rows, evenly spaced"
+    end
+  end
+
   # The page, in Chrome, as many times as needed: the widgets that ask their server for
   # something when they open (the maps of an example, a projection's history) are
   # answered here, by the widget's own server, and the page is loaded again with the

@@ -49,6 +49,14 @@ defmodule Tycho.Image do
   def layout(_x, true),
     do: raise(ArgumentError, "image: true is only valid where the layout is guessed")
 
+  def layout(_x, other),
+    do:
+      raise(
+        ArgumentError,
+        "image: must be {height, width}, {height, width, channels} with 1 or 3 channels, true " <>
+          "or false, got: #{inspect(other)}"
+      )
+
   @doc false
   # The layout when `x` looks like images, or nil.
   def guess(x) do

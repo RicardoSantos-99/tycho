@@ -86,13 +86,18 @@ give when a handler halts the loop.)
 Tycho.Kino.Confusion.new(model, x_val, y_val, classes: ["cat", "dog", "bird"])
 ```
 
-![The confusion matrix of a small CNN on MNIST](images/confusion.png)
+![The confusion matrix of a small CNN on CIFAR-10, with the cats it took for dogs](images/confusion.png)
 
 Every epoch, over `x_val`: rows are the true class, columns what the network said,
 with precision, recall and F1 per class. Click a cell to see its examples, the most
 confident errors first; when the inputs are images, as a gallery of pictures. With more than
 12 classes the cells are small, and the pairs most often confused are listed beside them. Give it
 the validation set: on the training set it only tells how well the network memorized.
+
+A `-` is a number that does not exist: the precision of a class the network never answers, the
+recall of one that no row has. Of a large set it takes 2000 rows, evenly spaced, and says so:
+`samples: :all` takes them all. With few rows of a class its recall is rough: of 10 rows, one
+more error is 10 points.
 
 Notebook: [`overfitting.livemd`](https://github.com/RicardoSantos-99/tycho/blob/main/notebooks/overfitting.livemd) (a network memorizing noisy data, dropout and a smaller
 network compared, early stopping).

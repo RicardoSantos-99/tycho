@@ -54,8 +54,18 @@ defmodule Tycho.PredictTest do
   end
 
   test "the confusion snapshot rounds probabilities and picks the class" do
-    snap = Tycho.Kino.Confusion.snapshot(3, Nx.tensor([[0.12345, 0.87655], [0.9, 0.1]]))
-    assert snap == %{epoch: 3, pred: [1, 0], probs: [[0.123, 0.877], [0.9, 0.1]]}
+    probs = Nx.tensor([[0.12345, 0.87655], [0.9, 0.1], [:nan, :nan]])
+    snap = Tycho.Kino.Confusion.snapshot(3, probs, [1, 1, 0])
+    assert %{epoch: 3, k: 2, pred: [1, 0, nil]} = snap
+    assert snap.probs == [[0.123, 0.877], [0.9, 0.1], nil]
+  end
+
+  test "of many classes, the confusion snapshot has the highest and that of the label" do
+    row = for i <- 0..19, do: if(i in [4, 11, 17], do: 0.2 + i / 100, else: 0.01)
+    snap = Tycho.Kino.Confusion.snapshot(0, Nx.tensor([row, row]), [11, 2])
+    assert snap.pred == [17, 17]
+    highest = [[17, 0.37], [11, 0.31], [4, 0.24]]
+    assert snap.probs == [highest, highest ++ [[2, 0.01]]]
   end
 
   test "History thins the older half and keeps the first snapshot" do

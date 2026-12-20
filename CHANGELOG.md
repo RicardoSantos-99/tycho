@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+* `Tycho.Kino.Confusion`: one row for which the model gives NaN (a NaN among its inputs) left
+  no matrix at all, and the widget asked whether the training had diverged: that row is left
+  out, and counted. Two trainings at once took turns in the same matrix: it follows one, and
+  says which it leaves out; a training resumed from a checkpoint keeps the epochs it had until
+  there, and one that starts again no longer shows the matrix of the last one until its first
+  epoch. A training that sends no weights left it waiting: it says why. One error in 332 read
+  "0%", and 1999 of 2000 right "100.0%": they are `<1%` and `>99.9%`. Of many classes, all the
+  probabilities of every example went to the page (with 100 classes, 35 MB for 30 epochs, and
+  up to 500 epochs kept): now the highest three and that of the label (11 MB for 120). It says
+  when it is over a part of the rows (`samples:`). `classes:` or `features:` with more or
+  fewer names than the model has named the wrong ones: they raise, as does one-hot `y` for
+  another number of classes, and an `image:` that is no size; one name per feature of a series names each of its steps. Epochs
+  count from 1.
 * `Tycho.Kino.Graph`: the neurons ran some networks with another function than Axon's: the
   options of an activation were lost (`Axon.leaky_relu(x, alpha: 0.3)` drew with 0.01),
   and `hard_sigmoid` and `hard_silu` were wrong, so that the output shown, and the answer
