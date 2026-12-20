@@ -37,7 +37,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     each feature) to the example.
 
     It needs the weights in the epoch events (the default of `Tycho.Axon.attach/2`).
-    A new run (`:start` event) starts over.
+    A new run (`:start` event) starts over, and one that goes on from an epoch keeps the
+    epochs before it. It follows one training at a time: another that trains meanwhile is
+    left out (and said so), so give `:run` to pick one.
 
     Options:
       * `:examples`: how many rows of `x` can be picked (default 12, evenly spaced);
@@ -65,7 +67,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         same data (Embeddings, Confusion, Examples) is explained here, added to the
         examples if it was not one of them;
       * `:keep`: how many epochs are kept for the slider (default: as many as fit in
-        about 4 million weights);
+        about 4 million weights, at least 3);
       * `:run`: only follow this run;
       * `:id`: listener id (default `:tycho_attribution`).
     """
@@ -75,6 +77,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "attribution.js"
 
     alias Tycho.{Attribution, History, Image, Predict, Text}
+    alias Tycho.Kino.{Follow, Graph}
+
+    @who "Tycho.Kino.Attribution"
 
     @methods %{
       "integrated" => :integrated,
@@ -92,11 +97,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         "Tycho.Kino.Attribution.new/3"
       )
 
+      for key <- ~w(examples steps keep)a,
+          Keyword.has_key?(opts, key),
+          do: positive!(key, opts[key])
+
       id = Keyword.get(opts, :id, :tycho_attribution)
       x = Tycho.Args.tensor!(x, "x")
       y_all = opts[:y] && Tycho.Args.tensor!(opts[:y], "y:")
       Tycho.Args.same_rows!(x, y_all, {"x", "y:"})
       Predict.check_input!(model, x)
+      outputs = Predict.outputs(model, x)
       link = Tycho.Selection.link(x, opts)
       text = text(opts[:text], x)
       # Ids have no gradient. Of a function we cannot see what it does with them.
@@ -132,6 +142,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       baseline = Keyword.get(opts, :baseline, usual)
       task = task!(opts, model, all.x, y_all)
 
+      if task == :classification and y do
+        labels = truth(y_all, task)
+        Predict.check_classes!(labels, outputs, @who)
+        Predict.check_columns!(y, outputs, @who)
+      end
+
+      classes = if task == :classification, do: Tycho.Args.class_names!(opts[:classes], outputs)
+
       explain =
         Attribution.explainer(model, opts |> Keyword.take([:output]) |> Keyword.put(:task, task))
 
@@ -156,7 +174,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         texts: all.text && Enum.map(indices, &said(all, &1)),
         indices: indices,
         labels: if(y, do: truth(y, task)),
-        classes: opts[:classes] && Enum.map(opts[:classes], &to_string/1),
+        classes: classes,
         images: images,
         features: features,
         values: if(!images, do: x |> Nx.reshape({Nx.axis_size(x, 0), :auto}) |> Nx.to_list()),
@@ -174,6 +192,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           explain: explain,
           options:
             opts |> Keyword.take([:steps]) |> Keyword.put(:baseline, from(baseline, all.x)),
+          # Axon is optional: from_axon/1 is only there with it.
+          map: if(is_struct(model, Axon), do: apply(Tycho.Architecture, :from_axon, [model])),
           layout: layout,
           x: x,
           keep: opts[:keep],
@@ -185,20 +205,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       Tycho.listen(
         id,
-        fn _measurements, meta ->
-          case meta do
-            %{type: type, params: params} when type in [:start, :epoch] and params != nil ->
-              Kino.JS.Live.cast(widget, {type, Map.get(meta, :epoch), params})
+        fn
+          _measurements, %{type: type} = meta when type in [:start, :epoch, :done] ->
+            Kino.JS.Live.cast(widget, {:event, brief(meta), self(), meta[:params]})
 
-            _ ->
-              :ok
-          end
+          _, _ ->
+            :ok
         end,
         Tycho.Kino.Assets.listening(widget, opts)
       )
 
       widget
     end
+
+    defp positive!(_key, n) when is_integer(n) and n > 0, do: n
+
+    defp positive!(key, other),
+      do: raise(ArgumentError, "#{key}: must be a positive integer, got: #{inspect(other)}")
+
+    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])
 
     defp task!(opts, model, x, y) do
       case Keyword.get(opts, :task, :auto) do
@@ -256,8 +281,47 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       x |> Nx.take(Nx.tensor(rows)) |> Nx.backend_copy(Nx.BinaryBackend)
     end
 
-    defp from(:mean, x), do: x |> Nx.mean(axes: [0]) |> Nx.backend_copy(Nx.BinaryBackend)
-    defp from(given, _x), do: given
+    # Of the numbers only: a row with a NaN in it does not take the mean away.
+    defp from(:mean, x) do
+      x = Nx.as_type(x, :f32)
+      ok = x |> Nx.is_nan() |> Nx.logical_or(Nx.is_infinity(x)) |> Nx.logical_not()
+      count = Nx.sum(ok, axes: [0])
+
+      if count |> Nx.equal(0) |> Nx.any() |> Nx.to_number() == 1,
+        do: raise(ArgumentError, "baseline: an input of x is never a number, so it has no mean")
+
+      ok
+      |> Nx.select(x, 0.0)
+      |> Nx.sum(axes: [0])
+      |> Nx.divide(count)
+      |> Nx.backend_copy(Nx.BinaryBackend)
+    end
+
+    defp from(n, _x) when is_number(n) or n == :zeros, do: n
+
+    defp from(%Nx.Tensor{} = t, x) do
+      one = x |> Nx.shape() |> Tuple.delete_at(0)
+      shape = Nx.shape(t)
+
+      unless shape == one or Tuple.delete_at(shape, 0) == one do
+        raise ArgumentError,
+              "baseline: has the shape #{inspect(shape)}, and an example #{inspect(one)}: " <>
+                "give one of its shape, or rows of x"
+      end
+
+      t = Nx.backend_copy(t, Nx.BinaryBackend)
+
+      if Nx.type(t) |> Nx.Type.float?() and
+           t |> Nx.is_nan() |> Nx.logical_or(Nx.is_infinity(t)) |> Nx.any() |> Nx.to_number() == 1,
+         do: raise(ArgumentError, "baseline: is not all numbers (NaN or infinity)")
+
+      t
+    end
+
+    defp from(other, _x) do
+      raise ArgumentError,
+            "baseline: must be :zeros, :mean, :rows, a number or a tensor, got: #{inspect(other)}"
+    end
 
     defp id_text(:zeros, pad), do: id_text(0, pad)
     defp id_text(pad, pad), do: "#{pad}, the padding"
@@ -286,30 +350,102 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          all: opts.all,
          task: opts.task,
          image: opts.image,
+         map: opts.map,
          snapshots: [],
-         key: 0
+         key: 0,
+         follow: Follow.new(),
+         nothing: nil,
+         left: nil
        )}
     end
 
     @impl true
     def handle_connect(ctx) do
-      {:ok, Map.put(ctx.assigns.client, :epochs, epochs(ctx)), ctx}
+      {:ok, ctx.assigns.client |> Map.merge(notes(ctx)) |> Map.put(:epochs, epochs(ctx)), ctx}
     end
 
     @impl true
-    def handle_cast({type, epoch, params}, ctx) do
-      snaps = if type == :start, do: [], else: ctx.assigns.snapshots
+    def handle_cast({:event, meta, pid, params}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          ctx = assign(ctx, follow: follow)
+          {:noreply, note(ctx, left: Follow.left_out(name, follow))}
+
+        {:clear, follow} ->
+          ctx = ctx |> assign(follow: follow, left: nil) |> restart(nil)
+          {:noreply, show(ctx, meta, params)}
+
+        # The same one, from an epoch: what it had until there stays.
+        {:goes_on, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> restart(meta.epoch)}
+
+        {:keep, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> show(meta, params)}
+      end
+    end
+
+    defp notes(ctx), do: Map.take(ctx.assigns, [:nothing, :left])
+
+    defp note(ctx, notes) do
+      next = assign(ctx, notes)
+      if notes(next) != notes(ctx), do: broadcast_event(next, "notes", notes(next))
+      next
+    end
+
+    defp restart(ctx, before) do
+      kept =
+        if before,
+          do: Enum.filter(ctx.assigns.snapshots, &(&1.epoch == nil or &1.epoch < before)),
+          else: []
+
+      ctx = assign(ctx, snapshots: kept, nothing: nil)
+      broadcast_event(ctx, "epochs", %{reset: true, epochs: epochs(ctx)})
+      broadcast_event(ctx, "notes", notes(ctx))
+      ctx
+    end
+
+    defp show(ctx, %{type: type}, _params) when type not in [:start, :epoch], do: ctx
+
+    defp show(ctx, meta, params) do
+      params = if params == %{}, do: nil, else: params
+
+      cond do
+        params == nil and meta.type == :start ->
+          ctx
+
+        params == nil ->
+          note(ctx,
+            nothing:
+              "This training sends no weights, so there is nothing to explain: see params: of " <>
+                "Tycho.Axon.attach/2 or of Tycho.Loop."
+          )
+
+        why =
+            ctx.assigns.map &&
+              Graph.nothing(%{map: ctx.assigns.map}, Tycho.Landscape.data(params)) ->
+          note(ctx, nothing: why)
+
+        true ->
+          ctx |> note(nothing: nil) |> snapshot(meta, params)
+      end
+    end
+
+    defp snapshot(ctx, meta, params) do
       # The :start event's weights are the untrained ones, before any epoch.
       snap = %{
         key: ctx.assigns.key,
-        epoch: if(type == :start, do: nil, else: epoch),
+        epoch: if(meta.type == :start, do: nil, else: meta[:epoch]),
         params: params
       }
 
-      max = ctx.assigns.keep || History.budget(count(params))
-      ctx = assign(ctx, snapshots: History.push(snaps, snap, max), key: ctx.assigns.key + 1)
-      broadcast_event(ctx, "epochs", %{reset: type == :start, epochs: epochs(ctx)})
-      {:noreply, ctx}
+      max = ctx.assigns.keep || History.budget(count(params), 4_000_000, 3)
+      snaps = History.push(ctx.assigns.snapshots, snap, max)
+      ctx = assign(ctx, snapshots: snaps, key: ctx.assigns.key + 1)
+      broadcast_event(ctx, "epochs", %{reset: false, epochs: epochs(ctx)})
+      ctx
     end
 
     @impl true
@@ -319,6 +455,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       if snap do
         try do
+          unless is_integer(i) and i >= 0 and i < length(a.client.indices),
+            do: raise(ArgumentError, "there is no example #{inspect(i)}")
+
           method = method(request["method"], a.client.methods)
           row = Enum.at(a.client.indices, i)
           opts = Keyword.merge(a.options, method: method, class: request["class"], row: row)
@@ -338,7 +477,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             check: result.check
           })
         rescue
-          e -> send_event(ctx, ctx.origin, "error", %{message: Exception.message(e)})
+          e ->
+            at = if snap.epoch == nil, do: "At the start", else: "At epoch #{snap.epoch + 1}"
+            send_event(ctx, ctx.origin, "error", %{message: "#{at}, #{Exception.message(e)}"})
         end
       end
 

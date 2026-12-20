@@ -139,20 +139,24 @@ defmodule Tycho.Attribution do
       method = Keyword.get(opts, :method, if(ids?, do: :occlusion, else: :integrated))
       if ids?, do: differentiable!(method)
 
+      steps!(Keyword.get(opts, :steps, 32))
       params = prepare.(params)
+      finite!(example, "the example")
       # An id stays an id: only what is derived has to be a float.
       x = if method == :occlusion, do: example, else: Nx.as_type(example, :f32)
       {score, gradient, probabilities} = compiled.(opts[:row])
       probs = if !column, do: params |> probabilities.(x) |> Nx.to_flat_list()
+      if probs && Enum.any?(probs, &(not is_float(&1))), do: no_answer!(params)
 
       class =
         case Keyword.get(opts, :class) do
           _ when column != nil -> column
           nil -> probs |> Enum.with_index() |> Enum.max_by(&elem(&1, 0)) |> elem(1)
-          c -> c
+          c -> class!(c, length(probs))
         end
 
       base = baseline(x, Keyword.get(opts, :baseline, :zeros))
+      finite!(base, "the baseline")
 
       if method != :occlusion and Nx.axis_size(base, 0) > 1,
         do: raise(ArgumentError, "baseline: several rows are for method: :occlusion")
@@ -171,17 +175,66 @@ defmodule Tycho.Attribution do
         method: method,
         probabilities: probs
       })
-      |> answered!()
+      |> answered!(params)
     end
   end
 
-  defp answered!(%{score: score}) when score in [:nan, nil] do
-    raise ArgumentError,
-          "the model gives no number for this example (NaN): did the training diverge, or is " <>
-            "there one in x?"
+  # The example and the baseline are numbers, so where there is none the weights are to blame.
+  defp answered!(%{score: score} = result, params) do
+    cond do
+      not is_float(score) ->
+        no_answer!(params)
+
+      # nil: taking out every word leaves no answer, which is said so.
+      result.baseline_score != nil and not is_float(result.baseline_score) ->
+        raise ArgumentError, "the model gives no number for the baseline (NaN or infinity)"
+
+      result.check != nil and not is_float(result.check) ->
+        raise ArgumentError,
+              "the attributions are not all numbers: along the path from the baseline the " <>
+                "scores overflow (the weights are very large)"
+
+      true ->
+        result
+    end
   end
 
-  defp answered!(result), do: result
+  defp no_answer!(params) do
+    raise ArgumentError,
+          if(finite?(params),
+            do: "the model gives no number for this example (NaN or infinity)",
+            else: "the weights are not all numbers (NaN or infinity): the training diverged"
+          )
+  end
+
+  defp finite?(%Nx.Tensor{} = t) do
+    Nx.Type.integer?(Nx.type(t)) or
+      t |> Nx.is_nan() |> Nx.logical_or(Nx.is_infinity(t)) |> Nx.any() |> Nx.to_number() == 0
+  end
+
+  defp finite?(%{} = map) when not is_struct(map),
+    do: map |> Map.values() |> Enum.all?(&finite?/1)
+
+  defp finite?(%{data: data}), do: finite?(data)
+  defp finite?(_), do: true
+
+  defp finite!(t, what) do
+    unless finite?(t),
+      do: raise(ArgumentError, "#{what} is not all numbers (NaN or infinity)")
+  end
+
+  defp steps!(n) when is_integer(n) and n > 0, do: n
+
+  defp steps!(other),
+    do: raise(ArgumentError, "steps: must be a positive integer, got: #{inspect(other)}")
+
+  # A single output says one of two classes.
+  defp class!(c, k) when is_integer(c) and c >= 0 and c < max(k, 2), do: c
+
+  defp class!(c, k) do
+    raise ArgumentError,
+          "class: #{inspect(c)}, but the model has #{max(k, 2)} classes (0 to #{max(k, 2) - 1})"
+  end
 
   # What is explained, and the column of the output when it is a number.
   defp output!(:regression, nil), do: {:probabilities, 0}
@@ -478,11 +531,27 @@ defmodule Tycho.Attribution do
   defp baseline(x, %Nx.Tensor{} = t) do
     t = Nx.as_type(t, :f32)
     t = if Nx.rank(t) == Nx.rank(x) - 1, do: Nx.new_axis(t, 0), else: t
+    one = x |> Nx.shape() |> Tuple.delete_at(0)
 
-    # Several rows stay as they are.
-    if Nx.rank(t) == Nx.rank(x) and Nx.axis_size(t, 0) > 1,
-      do: t,
-      else: Nx.broadcast(t, Nx.shape(x))
+    cond do
+      Nx.rank(t) != Nx.rank(x) or Tuple.delete_at(Nx.shape(t), 0) != one ->
+        raise ArgumentError,
+              "baseline: has the shape #{inspect(Nx.shape(t))}, and an example " <>
+                "#{inspect(one)}: give one of its shape, or rows of x"
+
+      # Several rows stay as they are.
+      Nx.axis_size(t, 0) > 1 ->
+        t
+
+      true ->
+        Nx.broadcast(t, Nx.shape(x))
+    end
+  end
+
+  defp baseline(_x, other) do
+    raise ArgumentError,
+          "baseline: must be :zeros, a number, a tensor of the example's shape or rows of x, " <>
+            "got: #{inspect(other)}"
   end
 
   @doc false

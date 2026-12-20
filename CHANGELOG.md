@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+* `Tycho.Kino.Attribution`: two trainings at once were mixed in one slider, and one resumed
+  from a checkpoint erased the epochs before it: it follows one, says which it leaves out, and
+  keeps the epochs until the checkpoint. With no weights in the events it waited forever, and
+  weights of another model of the same layers were explained without a word: it says why it
+  has nothing. An error names the epoch, and the bars of the example before it go. A row of
+  `x` with a NaN made `:mean` NaN for every example: the mean leaves it out. Labels beyond
+  the outputs, a wrong number of class names, a baseline of another shape and options that
+  are not positive integers raise when the widget is made, and not at the first click. It
+  keeps at least 3 epochs of weights for the slider, no longer 20. Epochs count from 1.
+* `Tycho.Attribution`: a class the model does not have gave attributions of 0, and `steps:` of
+  0 or a baseline of another shape raised errors of Nx: they say what is wrong. A NaN asked
+  whether the training had diverged or `x` had one: it says which, and an example with an
+  infinity no longer raises an obscure error.
 * `Tycho.Kino.Conv`: kernels of `channels: :first` convolutions (`{out, in, h, w}`) were read
   as channels last, without a word: wrong filters, and maps of the wrong shape. Both layouts
   are read, and the maps of the same network written either way are the same. *change since

@@ -187,12 +187,8 @@ defmodule Tycho.Kino.AttributionTest do
 
     Tycho.emit(%{}, %{type: :start, params: s.data})
 
-    assert_broadcast_event(
-      widget,
-      "epochs",
-      %{reset: true, epochs: [%{key: 0, epoch: nil}]},
-      2000
-    )
+    assert_broadcast_event(widget, "epochs", %{reset: true, epochs: []}, 2000)
+    assert_broadcast_event(widget, "epochs", %{epochs: [%{key: 0, epoch: nil}]}, 2000)
 
     push_event(widget, "explain", %{
       "example" => 1,
@@ -296,5 +292,242 @@ defmodule Tycho.Kino.AttributionTest do
     refute number?.(linear, classes: ["no", "yes"])
     refute number?.(Axon.sigmoid(linear), [])
     refute number?.(linear, task: :classification)
+  end
+end
+
+defmodule Tycho.AttributionChecksTest do
+  use ExUnit.Case, async: true
+
+  alias Tycho.Attribution
+
+  setup do
+    m = Axon.input("x", shape: {nil, 3}) |> Axon.dense(3, activation: :softmax)
+    {init, _} = Axon.build(m, seed: 0)
+    params = init.(Nx.template({1, 3}, :f32), Axon.ModelState.empty()).data
+    %{explain: Attribution.explainer(m), params: params, x: Nx.tensor([[0.5, -1.0, 2.0]])}
+  end
+
+  test "a class the model does not have, and steps that are not a count", c do
+    for class <- [3, -1, 1.5] do
+      assert_raise ArgumentError, ~r/class: .*, but the model has 3 classes \(0 to 2\)/, fn ->
+        c.explain.(c.params, c.x, class: class)
+      end
+    end
+
+    for steps <- [0, -2, 2.5] do
+      assert_raise ArgumentError, ~r/steps: must be a positive integer/, fn ->
+        c.explain.(c.params, c.x, steps: steps)
+      end
+    end
+  end
+
+  test "a baseline of another shape, or that is not one", c do
+    assert_raise ArgumentError, ~r/baseline: has the shape \{1, 2\}, and an example \{3\}/, fn ->
+      c.explain.(c.params, c.x, baseline: Nx.tensor([1.0, 2.0]))
+    end
+
+    assert_raise ArgumentError, ~r/baseline: must be :zeros, a number/, fn ->
+      c.explain.(c.params, c.x, baseline: :mean)
+    end
+
+    assert_raise ArgumentError, ~r/the baseline is not all numbers/, fn ->
+      c.explain.(c.params, c.x, baseline: Nx.tensor([0.0, :nan, 0.0]))
+    end
+  end
+
+  test "says whether the example or the weights are not numbers", c do
+    for v <- [:nan, :infinity] do
+      assert_raise ArgumentError, ~r/the example is not all numbers/, fn ->
+        c.explain.(c.params, Nx.tensor([[0.5, v, 2.0]]), [])
+      end
+    end
+
+    nan = put_in(c.params, ["dense_0", "kernel"], Nx.broadcast(:nan, {3, 3}))
+
+    for method <- [:integrated, :gradient, :occlusion] do
+      assert_raise ArgumentError, ~r/the weights are not all numbers .*diverged/, fn ->
+        c.explain.(nan, c.x, method: method)
+      end
+    end
+
+    # Finite, but so large that their sum along the path overflows.
+    k = Nx.tensor([[3.0e37, 0, 0], [0, 0, 0], [0, 0, 0]])
+    huge = put_in(c.params, ["dense_0", "kernel"], k)
+
+    assert_raise ArgumentError, ~r/the scores overflow/, fn ->
+      c.explain.(huge, c.x, class: 0)
+    end
+  end
+end
+
+defmodule Tycho.Kino.AttributionStatesTest do
+  use ExUnit.Case, async: false
+
+  import Kino.Test
+
+  setup :configure_livebook_bridge
+
+  alias Tycho.Kino.Attribution
+
+  setup do
+    model =
+      Axon.input("x", shape: {nil, 6, 6, 1})
+      |> Axon.conv(2, kernel_size: 3, activation: :relu)
+      |> Axon.flatten()
+      |> Axon.dense(3, activation: :softmax)
+
+    {x, _} = Nx.Random.uniform(Nx.Random.key(9), shape: {12, 6, 6, 1})
+    on_exit(fn -> Tycho.stop(:attr_states) end)
+    %{model: model, x: x, params: params(model, {1, 6, 6, 1})}
+  end
+
+  defp params(model, shape) do
+    {init, _} = Axon.build(model, seed: 0)
+    init.(Nx.template(shape, :f32), Axon.ModelState.empty()).data
+  end
+
+  defp epoch(run, e, params),
+    do: Tycho.emit(%{}, %{type: :epoch, run: run, epoch: e, params: params})
+
+  defp new(c, opts \\ []),
+    do:
+      Attribution.new(
+        c.model,
+        Keyword.get(opts, :x, c.x),
+        [id: :attr_states] ++ Keyword.delete(opts, :x)
+      )
+
+  defp page(widget) do
+    Process.sleep(300)
+    :sys.get_state(widget.pid, 30_000)
+    connect(widget, nil, 30_000)
+  end
+
+  defp epochs(page), do: Enum.map(page.epochs, &(&1.epoch || :start))
+
+  defp explain(widget, example, key, more \\ %{}) do
+    request = Map.merge(%{"example" => example, "key" => key, "method" => "integrated"}, more)
+    push_event(widget, "explain", request)
+
+    receive do
+      {:event, "explained", r, _} -> {:ok, r}
+      {:event, "error", %{message: m}, _} -> {:error, m}
+    after
+      5000 -> flunk("no answer")
+    end
+  end
+
+  test "one training at a time, and one that goes on keeps the epochs before", c do
+    widget = new(c)
+    epoch("a", 0, c.params)
+    page(widget)
+    Task.await(Task.async(fn -> epoch("b", 0, c.params) end))
+    epoch("a", 1, c.params)
+    got = page(widget)
+    assert epochs(got) == [0, 1]
+    assert got.left =~ "b trains at the same time as a"
+
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+    Tycho.emit(%{}, %{type: :start, run: "a", epoch: 2, params: c.params})
+    epoch("a", 2, c.params)
+    assert epochs(page(widget)) == [0, 1, 2]
+
+    # Another, from its start.
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+    Tycho.emit(%{}, %{type: :start, run: "b", params: c.params})
+    epoch("b", 0, c.params)
+    got = page(widget)
+    assert epochs(got) == [:start, 0]
+    assert got.left == nil
+  end
+
+  test "no weights, and those of another model", c do
+    widget = new(c)
+    epoch("r", 0, nil)
+    got = page(widget)
+    assert got.epochs == [] and got.nothing =~ "sends no weights"
+
+    wide =
+      Axon.input("x", shape: {nil, 6, 6, 1})
+      |> Axon.conv(4, kernel_size: 3, activation: :relu)
+      |> Axon.flatten()
+      |> Axon.dense(3, activation: :softmax)
+
+    Tycho.emit(%{}, %{type: :start, run: "w", params: params(wide, {1, 6, 6, 1})})
+    got = page(widget)
+    assert got.epochs == [] and got.nothing =~ "not those of the model given here"
+
+    epoch("w", 0, c.params)
+    got = page(widget)
+    assert epochs(got) == [0] and got.nothing == nil
+  end
+
+  test "what cannot be explained says why, and at which epoch", c do
+    x = Nx.put_slice(c.x, [0, 0, 0, 0], Nx.tensor([[[[:nan]]]]))
+    widget = new(c, x: x)
+    epoch("r", 0, c.params)
+
+    nan =
+      put_in(c.params, ["dense_0", "kernel"], Nx.multiply(c.params["dense_0"]["kernel"], :nan))
+
+    epoch("r", 1, nan)
+    page(widget)
+
+    assert {:error, "At epoch 1, the example is not all numbers (NaN or infinity)"} =
+             explain(widget, 0, 0)
+
+    assert {:ok, %{example: 1}} = explain(widget, 1, 0)
+    assert {:error, "At epoch 2, the weights are not all numbers" <> _} = explain(widget, 1, 1)
+
+    assert {:error, "At epoch 1, class: 3, but the model has 3 classes (0 to 2)"} =
+             explain(widget, 1, 0, %{"class" => 3})
+
+    assert {:error, "At epoch 1, there is no example 12"} = explain(widget, 12, 0)
+  end
+
+  test "the mean of x leaves out what is not a number" do
+    m = Axon.input("x", shape: {nil, 2}) |> Axon.dense(2, activation: :softmax)
+    x = Nx.tensor([[1.0, 2.0], [:nan, 4.0], [3.0, 6.0]])
+    widget = Attribution.new(m, x, examples: 3, id: :attr_states)
+    epoch("r", 0, params(m, {1, 2}))
+    page(widget)
+    {:ok, r} = explain(widget, 0, 0)
+    # From (2, 4) to (1, 2): every input moved, and the check holds.
+    assert Enum.all?(r.values, &(&1 != 0.0))
+    assert_in_delta r.check, r.score - r.baseline_score, 1.0e-4
+
+    assert_raise ArgumentError, ~r/an input of x is never a number/, fn ->
+      Attribution.new(m, Nx.tensor([[1.0, :nan], [2.0, :nan]]), id: :attr_states)
+    end
+  end
+
+  test "options and labels", c do
+    for {key, v} <- [examples: 0, steps: -1, keep: 0, steps: 1.5] do
+      assert_raise ArgumentError, ~r/#{key}: must be a positive integer/, fn ->
+        new(c, [{key, v}])
+      end
+    end
+
+    assert_raise ArgumentError, ~r/baseline: must be :zeros, :mean, :rows/, fn ->
+      new(c, baseline: :black)
+    end
+
+    assert_raise ArgumentError,
+                 ~r/baseline: has the shape \{3\}, and an example \{6, 6, 1\}/,
+                 fn ->
+                   new(c, baseline: Nx.iota({3}))
+                 end
+
+    assert_raise ArgumentError, ~r/baseline: is not all numbers/, fn ->
+      new(c, baseline: Nx.broadcast(:nan, {6, 6, 1}))
+    end
+
+    assert_raise ArgumentError, ~r/classes: has 2 names, the model 3 classes/, fn ->
+      new(c, classes: ~w(a b))
+    end
+
+    assert_raise ArgumentError, ~r/a label is 7, but the model gives 3/, fn ->
+      new(c, y: Nx.tensor([7, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2]))
+    end
   end
 end

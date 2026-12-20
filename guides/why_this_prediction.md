@@ -31,9 +31,18 @@ The three methods, all computed with `Nx.Defn.grad` on the model's score for the
 * **Gradient**: the classic saliency map, how much the score would move if one input
   changed a little. Noisy, but it covers every input, including the black background.
 
+On pictures where a bright square, anywhere, makes the class, integrated gradients put half to
+three quarters of the map on the square, which is 6% of the pixels. Where a max pool holds two
+equal values, the gradient goes to one of them: the last in Nx, the first in PyTorch, so the
+two can draw a pixel apart there.
+
 `Tycho.Attribution.explainer/2` is the computation, without Kino: it works with
 Axon models (dense, convolutional, anything `Nx.Defn.grad` goes through) and
 `Tycho.Topology`. Its baseline is zeros unless you give another.
+
+Each step of the path is a gradient of the whole network, so it wants EXLA: for pictures of
+32×32 in a network of two convolutions, integrated gradients take 6 ms with it and two minutes
+without it, in Nx's own backend, where the plain gradient takes 5 seconds.
 
 ## A number
 
@@ -63,10 +72,21 @@ themselves with `method: :occlusion`.
 ## When the parts do not add up
 
 Integrated gradients should add up to how far the prediction is from that of the baseline, and
-the widget says in red when they are more than 10% off. More `steps:` may fix it. In a
+the widget says in red when they are more than 10% off. More `steps:` may fix it: in small
+convolutional networks trained on CIFAR-10 and DermaMNIST, 32 steps were more than 10% off in
+one explanation in twenty, mostly where the score hardly changed, and 64 to 512 steps brought
+each within 5%. The bars themselves had moved little, by at most 6% of the largest. In a
 network with an LSTM or a GRU and Nx before 1.0, only the last step gets any weight, and the
 training has the same problem:
 [see why](something_broken.md#lstm-and-gru-that-learn-from-the-last-step-alone).
+
+## One training at a time
+
+The widget follows one training: another that trains at the same time is left out, and it says
+which (`run:` picks the one to follow). A training that goes on from a checkpoint keeps the
+epochs before it, and a new one starts over. When the events carry no weights, or weights of
+another model, it says so instead of waiting. What cannot be explained says why, and at which
+epoch: an example with a NaN in it, or weights that are no longer numbers.
 
 ## Which words
 
