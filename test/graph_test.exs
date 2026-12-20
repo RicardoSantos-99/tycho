@@ -1,5 +1,6 @@
 defmodule Tycho.Kino.GraphTest do
-  use ExUnit.Case, async: true
+  # The widgets listen to any training, so to those of the other tests.
+  use ExUnit.Case, async: false
   import Kino.Test
   alias Tycho.Kino.Graph
 

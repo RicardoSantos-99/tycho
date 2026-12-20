@@ -11,6 +11,43 @@ defmodule Tycho.Args do
   def names!(names, what),
     do: raise(ArgumentError, "#{what}: must be the list of their names, got: #{inspect(names)}")
 
+  @doc false
+  # Those of the classes, as text, of a model of `k` outputs (`nil` when not known yet): one
+  # for each, or, without one per class, a name would be read as that of another.
+  def class_names!(names, k) do
+    names = names |> names!("classes") |> texts()
+
+    cond do
+      names == nil or k == nil or length(names) == max(k, 2) ->
+        names
+
+      k == 1 ->
+        raise ArgumentError,
+              "classes: has #{count(names)}, and a model with one output says one of two " <>
+                "classes: give both, the one of 0 first"
+
+      true ->
+        raise ArgumentError, "classes: has #{count(names)}, the model #{k} classes"
+    end
+  end
+
+  @doc false
+  # Those of the `n` inputs of each row of `x`, as text; a series can be given one per feature.
+  def feature_names!(nil, _x, _n), do: []
+
+  def feature_names!(names, x, n) do
+    names = names |> names!("features") |> features(x)
+
+    if length(names) != n,
+      do: raise(ArgumentError, "features: has #{count(names)}, x #{n} inputs per row")
+
+    texts(names)
+  end
+
+  defp texts(names), do: names && Enum.map(names, &to_string/1)
+  defp count([_]), do: "1 name"
+  defp count(names), do: "#{length(names)} names"
+
   @doc """
   Raises on an option that `where` does not know, suggesting the closest known one.
   Returns `opts`.
@@ -180,6 +217,24 @@ defmodule Tycho.Args do
         )
 
     t
+  end
+
+  @doc """
+  The rows of `x` (`{rows, inputs}`) that are all numbers, with those of `y`, and how many are
+  left out for a NaN or an infinite: `{[x, y], lost}`. A chart has no place for those.
+  """
+  def whole_rows!(x, y) do
+    odd = x |> Nx.is_nan() |> Nx.logical_or(Nx.is_infinity(x)) |> Nx.any(axes: [1])
+
+    case for {0, i} <- odd |> Nx.to_flat_list() |> Enum.with_index(), do: i do
+      [] ->
+        raise ArgumentError, "x has a NaN or an infinite in every row: there is nothing to draw"
+
+      whole ->
+        lost = Nx.axis_size(x, 0) - length(whole)
+        take = &Nx.take(&1, Nx.tensor(whole))
+        {if(lost == 0, do: [x, y], else: [take.(x), take.(y)]), lost}
+    end
   end
 
   defp rows(%Nx.Tensor{shape: {}}), do: 1

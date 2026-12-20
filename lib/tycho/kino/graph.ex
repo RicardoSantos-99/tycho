@@ -652,19 +652,20 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     # Why there is nothing to draw, or not of this model; nil when there is.
-    defp nothing(_opts, nil) do
+    @doc false
+    def nothing(_opts, nil) do
       "This training sends no weights, so there is nothing to draw of its epochs: see params: " <>
         "of Tycho.Axon.attach/2 or of Tycho.Loop."
     end
 
-    defp nothing(%{map: nil}, params) do
+    def nothing(%{map: nil}, params) do
       if layers(params) == [],
         do:
           "No dense layer in the weights of this training, so there are no neurons to draw. " <>
             "Give the model, Tycho.Kino.Graph.new(model), to see its layers."
     end
 
-    defp nothing(%{map: %{nodes: nodes}}, params) do
+    def nothing(%{map: %{nodes: nodes}}, params) do
       known = for %{layer: l} = n <- nodes, l, uniq: true, do: {l, n.params}
       sent = if is_map(params) and not is_struct(params), do: params, else: %{}
 

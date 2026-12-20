@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+* `Tycho.Kino.Decision`: where the network gives NaN, the map was black, and the samples
+  counted as of class 0 (a training that diverged read "accuracy 50.0%"): it is gray, it says
+  so, and they count as neither right nor wrong. One NaN among the inputs took every sample
+  off the map: that row is left out, and counted. Two trainings at once were mixed in one
+  history: it follows one, and says which it leaves out; a training resumed from a
+  checkpoint keeps the epochs it had until there. Weights that are not those of the model, or
+  none at all, left it waiting with no reason: it says why. A log-sigmoid output was cut at 0,
+  which it never passes, and not at a half. Past eight classes two had one color: the samples
+  of the ninth on are rings. It says when it draws a part of the rows (`samples:`), and with
+  hundreds of inputs a map takes milliseconds and not a second. Names with `<` or `&` are
+  shown as written. `classes:` and `features:` with more or fewer names than the model has,
+  labels it has no class for, one-hot `y` of another number of classes, `axes:` that is not a
+  pair and a `resolution:` that is not from 20 to 200 raise. Epochs count from 1.
+* `Tycho.Kino.Boundary`: one-hot `y` gave the points the classes of other points, silently:
+  it is read as everywhere else. Weights of another shape (several outputs, a network of more
+  layers) or none at all ended the widget with an error in the log, weights at 0 drew a line
+  that was not there, NaN kept the last line, and a layer without a bias drew nothing: it
+  draws the last one, and under the chart says why there is no line in the others. It follows
+  one training at a time, starts over with it, shows the epoch, and says when another widget
+  took its place. Labels of more than two classes, or between them, raise, as does `x` without
+  two columns. It draws 5000 rows at most, and says so.
 * `Tycho.Kino.Confusion`: one row for which the model gives NaN (a NaN among its inputs) left
   no matrix at all, and the widget asked whether the training had diverged: that row is left
   out, and counted. Two trainings at once took turns in the same matrix: it follows one, and
@@ -13,8 +34,8 @@
   up to 500 epochs kept): now the highest three and that of the label (11 MB for 120). It says
   when it is over a part of the rows (`samples:`). `classes:` or `features:` with more or
   fewer names than the model has named the wrong ones: they raise, as does one-hot `y` for
-  another number of classes, and an `image:` that is no size; one name per feature of a series names each of its steps. Epochs
-  count from 1.
+  another number of classes, and an `image:` that is no size; one name per feature of a
+  series names each of its steps. Epochs count from 1.
 * `Tycho.Kino.Graph`: the neurons ran some networks with another function than Axon's: the
   options of an activation were lost (`Axon.leaky_relu(x, alpha: 0.3)` drew with 0.01),
   and `hard_sigmoid` and `hard_silu` were wrong, so that the output shown, and the answer

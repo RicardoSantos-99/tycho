@@ -931,6 +931,62 @@ defmodule Tycho.BrowserTest do
     end
   end
 
+  test "the decision map of names with markup, of weights that became NaN, and of ten classes",
+       %{tmp_dir: dir} do
+    line = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1, activation: :sigmoid)
+    ten = Axon.input("x", shape: {nil, 30}) |> Axon.dense(10, activation: :softmax)
+    x = Nx.tensor([[-1.0, 0.0], [-2.0, 1.0], [1.0, 0.5], [2.0, -1.0]])
+    layer = &%{"dense_0" => %{"kernel" => Nx.tensor(&1), "bias" => Nx.tensor(&2)}}
+
+    widgets = [
+      names:
+        K.Decision.new(line, x, Nx.tensor([0, 0, 1, 0]),
+          classes: ["<i>no</i>", "yes"],
+          id: :names,
+          run: "map"
+        ),
+      ten:
+        K.Decision.new(ten, Nx.iota({200, 30}, type: :f32), Nx.remainder(Nx.iota({200}), 10),
+          samples: 100,
+          id: :ten,
+          run: "ten"
+        )
+    ]
+
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    emit = &Tycho.emit(%{}, %{run: &1, type: :epoch, epoch: &2, params: &3})
+    emit.("map", 0, layer.([[1.0], [0.0]], [0.0]))
+    emit.("ten", 0, layer.(List.duplicate(List.duplicate(0.1, 10), 30), List.duplicate(0.0, 10)))
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = &result["widgets"]["#{&1}-#{variant}"]["content"]
+      assert said.(:names) =~ "epoch 1"
+      assert said.(:names) =~ "accuracy on samples 75.0% (3/4)"
+      assert said.(:names) =~ "<i>no</i>"
+      assert said.(:ten) =~ "100 of the 200 rows are drawn, evenly spaced"
+      assert said.(:ten) =~ "From the ninth class on the colors come back"
+    end
+
+    # Weights at NaN are no class.
+    emit.("map", 1, layer.([[:nan], [0.0]], [0.0]))
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    for {kind, _} <- widgets, do: Tycho.stop(kind)
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = result["widgets"]["names-#{variant}"]["content"]
+      assert said =~ "epoch 2"
+      assert said =~ "gives NaN everywhere at this epoch"
+      refute said =~ "accuracy on samples"
+    end
+  end
+
   # The page, in Chrome, as many times as needed: the widgets that ask their server for
   # something when they open (the maps of an example, a projection's history) are
   # answered here, by the widget's own server, and the page is loaded again with the

@@ -44,9 +44,14 @@ defmodule Tycho.TrainedAgainTest do
   defp shown(tuple) when is_tuple(tuple), do: tuple |> Tuple.to_list() |> shown()
   defp shown(other), do: other
 
+  # What a page that opens now gets: a chart has its notes in a frame under it.
+  defp page(%Kino.Layout{items: items}), do: Enum.map(items, &page/1)
+  defp page(%Kino.Frame{} = frame), do: Kino.Frame.get_items(frame)
+  defp page(widget), do: connect(widget, nil, 30_000)
+
   # Some work in a process of their own.
   defp same?(widget, new, tries \\ 40) do
-    [a, b] = for w <- [widget, new], do: w |> connect(nil, 30_000) |> shown()
+    [a, b] = for w <- [widget, new], do: w |> page() |> shown()
 
     cond do
       a == b ->

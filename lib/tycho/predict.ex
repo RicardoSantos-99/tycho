@@ -135,6 +135,21 @@ defmodule Tycho.Predict do
   def check_classes!(_labels, nil, _who), do: :ok
 
   @doc false
+  # One-hot rows have a column per class of the model.
+  def check_columns!(y, k, who) do
+    columns = div(Nx.size(y), Nx.axis_size(y, 0))
+
+    if k != nil and columns > 1 and columns != max(k, 2),
+      do:
+        raise(
+          ArgumentError,
+          "#{who}: y has a column for each of #{columns} classes, the model #{max(k, 2)} classes"
+        )
+
+    :ok
+  end
+
+  @doc false
   def check_input!(%{input: %{units: n}}, x) do
     unless match?({_, ^n}, Nx.shape(x)),
       do: raise(ArgumentError, "x must have shape {samples, #{n}}, got: #{inspect(Nx.shape(x))}")

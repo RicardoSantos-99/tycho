@@ -87,7 +87,7 @@ end
 w = Nx.tensor([0.0, -1.0])
 b = Nx.tensor(0.5)
 
-Enum.reduce(1..30, {w, b, 0}, fn epoch, acc ->
+Enum.reduce(0..29, {w, b, 0}, fn epoch, acc ->
   {w, b, n} =
     Enum.reduce(data, acc, fn {xb, yb}, {w, b, n} ->
       {w, b, error} = HandPerceptron.step(w, b, xb, yb, 0.1)

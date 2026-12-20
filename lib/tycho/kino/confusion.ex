@@ -77,9 +77,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       labels = Tycho.Examples.labels!(y, "Tycho.Kino.Confusion")
       outputs = Tycho.Predict.outputs(model, x)
       Tycho.Predict.check_classes!(labels, outputs, "Tycho.Kino.Confusion")
-      classes = names(opts[:classes])
-      check_names!(classes, outputs)
-      check_columns!(y, outputs)
+      classes = Tycho.Args.class_names!(opts[:classes], outputs)
+      Tycho.Predict.check_columns!(y, outputs, "Tycho.Kino.Confusion")
       flat = Nx.reshape(x, {count, :auto})
       n_inputs = Nx.axis_size(flat, 1)
 
@@ -131,49 +130,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])
 
-    defp names(nil), do: nil
-    defp names(names), do: names |> Tycho.Args.names!("classes") |> Enum.map(&to_string/1)
-
-    defp count([_]), do: "1 name"
-    defp count(names), do: "#{length(names)} names"
-
-    # Without one per class, a name would be read as that of another.
-    defp check_names!(names, k) when names == nil or k == nil, do: :ok
-
-    defp check_names!(names, 1) when length(names) != 2,
-      do:
-        raise(
-          ArgumentError,
-          "classes: has #{count(names)}, and a model with one output says one of two " <>
-            "classes: give both, the one of 0 first"
-        )
-
-    defp check_names!(names, k) do
-      if length(names) != max(k, 2),
-        do: raise(ArgumentError, "classes: has #{count(names)}, the model #{k} classes")
-    end
-
-    defp check_columns!(y, k) do
-      columns = div(Nx.size(y), Nx.axis_size(y, 0))
-
-      if k != nil and columns > 1 and columns != max(k, 2),
-        do:
-          raise(
-            ArgumentError,
-            "Tycho.Kino.Confusion: y has a column for each of #{columns} classes, the model " <>
-              "#{max(k, 2)} classes"
-          )
-    end
-
-    defp features(nil, _x, _n), do: []
-
     defp features(names, x, n) do
-      names = names |> Tycho.Args.names!("features") |> Tycho.Args.features(x)
-
-      if length(names) != n,
-        do: raise(ArgumentError, "features: has #{count(names)}, x #{n} inputs per row")
-
-      names |> Enum.take(@shown_inputs) |> Enum.map(&to_string/1)
+      names |> Tycho.Args.feature_names!(x, n) |> Enum.take(@shown_inputs)
     end
 
     # The prediction of each row, `nil` for one the model gives NaN for, with its
@@ -300,7 +258,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       probs = ctx.assigns.predict.(params, ctx.assigns.x)
       k = Nx.axis_size(probs, 1)
       Tycho.Predict.check_classes!(labels, k, "Tycho.Kino.Confusion")
-      check_names!(classes, k)
+      Tycho.Args.class_names!(classes, k)
       snap = snapshot(meta[:epoch], probs, labels)
       # Of no row is there a prediction.
       if Enum.all?(snap.pred, &is_nil/1), do: Tycho.Args.finite!(probs, "the probabilities")

@@ -114,12 +114,15 @@ Tycho.Kino.Graph.new(conv_model, view: :map)
 Tycho.Kino.Decision.new(model, x, y, classes: ["no", "yes"])
 ```
 
-![The decision map of a network that learned XOR, with the samples on top](images/decision.png)
+![The decision map of a network at its seventh epoch on XOR: the samples on top, and the ten it still gets wrong outlined](images/decision.png)
 
 For two inputs (or two chosen with `axes:`, the others on sliders): the class the network
 picks at every point of the plane, stronger where it is sure, with the samples on top
-and the ones it gets wrong outlined. An epoch slider goes back in time. For a single
-perceptron, `Tycho.Kino.Boundary` draws just its line.
+and the ones it gets wrong outlined. An epoch slider goes back in time. With more than two
+inputs, each sample is right or wrong with its own values of all of them, and the map is
+drawn at those of the sliders: a sample can be right over the color of another class. Where
+the network gives NaN the map is gray. For a single perceptron, `Tycho.Kino.Boundary` draws
+just its line, and says why when there is none.
 
 Notebooks: [`milestone1_perceptron.livemd`](https://github.com/RicardoSantos-99/tycho/blob/main/notebooks/milestone1_perceptron.livemd), [`network_as_graph.livemd`](https://github.com/RicardoSantos-99/tycho/blob/main/notebooks/network_as_graph.livemd),
 [`game_agent.livemd`](https://github.com/RicardoSantos-99/tycho/blob/main/notebooks/game_agent.livemd), [`compare_runs.livemd`](https://github.com/RicardoSantos-99/tycho/blob/main/notebooks/compare_runs.livemd).

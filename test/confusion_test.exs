@@ -1,5 +1,6 @@
 defmodule Tycho.Kino.ConfusionTest do
-  use ExUnit.Case, async: true
+  # The widgets listen to any training, so to those of the other tests.
+  use ExUnit.Case, async: false
   alias Tycho.Kino.Confusion
 
   defp dense(i, o),
