@@ -1223,6 +1223,100 @@ defmodule Tycho.BrowserTest do
     end
   end
 
+  test "the spike shown first is the last one whose batch was kept", %{tmp_dir: dir} do
+    model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1, name: "out")
+    {init, _} = Axon.build(model, seed: 0)
+    state = init.(Nx.template({1, 2}, :f32), Axon.ModelState.empty())
+    w = K.Flight.new(run: "kept", model: model, loss: :mean_squared_error, id: {:kept, :flight})
+    first = %{kept: connect(w)}
+    batch = {Nx.tensor([[1.0, 2.0], [3.0, 4.0]]), Nx.tensor([[1.0], [900.0]])}
+
+    for k <- 1..3 do
+      Tycho.emit(%{"loss" => 9.0 + k}, %{
+        type: :spike,
+        run: "kept",
+        epoch: 0,
+        step: 10 * k,
+        median: 1.0,
+        ratio: 9.0 + k,
+        window: [1.0, 1.0, 1.0],
+        flight: if(k < 3, do: %{index: k, batch: batch, model_state: state})
+      })
+    end
+
+    Enum.find(1..500, fn _ ->
+      a = :sys.get_state(w.pid).ctx.assigns
+      if map_size(a.explained) == 3, do: true, else: Process.sleep(10) && false
+    end) || flunk("the widget never took the spikes apart")
+
+    events = collect(%{w.ref => :kept})
+    last = %{kept: connect(w)}
+    Tycho.stop({:kept, :flight})
+    result = browse(dir, [kept: w], first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = result["widgets"]["kept-#{variant}"]["content"]
+      assert said =~ "Who carried the step"
+      refute said =~ "No batch to take apart"
+    end
+  end
+
+  test "a run has the color of its place among the runs, as in Compare", %{tmp_dir: dir} do
+    model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1, activation: :sigmoid)
+    {init, _} = Axon.build(model, seed: 0)
+    start = init.(Nx.template({1, 2}, :f32), Axon.ModelState.empty()).data
+    moved = fn s -> Nx.Defn.Composite.traverse(start, &Nx.add(&1, Nx.multiply(s, Nx.cos(&1)))) end
+    x = Nx.tensor([[0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]])
+    y = Nx.tensor([[1.0], [1.0], [0.0], [0.0]])
+    loss = :binary_cross_entropy
+
+    widgets = [
+      land: K.Landscape.new(model, x, y, loss: loss, resolution: 5, id: :land_colors),
+      sharp: K.Sharpness.new(model, x, y, loss: loss, directions: 2, id: :sharp_colors)
+    ]
+
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+
+    # Not in the order of the alphabet.
+    for {run, s} <- [{"sgd", 0.0}, {"momentum", 1.0}, {"adam", 2.0}] do
+      Tycho.emit(%{}, %{type: :start, run: run, epoch: 0, params: moved.(s)})
+
+      for e <- 0..2,
+          do: Tycho.emit(%{}, %{type: :epoch, run: run, epoch: e, params: moved.(s + 0.3 * e)})
+
+      Tycho.emit(%{}, %{type: :done, run: run})
+    end
+
+    Enum.find(1..500, fn _ ->
+      sharp = :sys.get_state(widgets[:sharp].pid).ctx.assigns
+      land = :sys.get_state(widgets[:land].pid).ctx.assigns
+
+      if length(sharp.results) == 3 and land.computing == nil and
+           land.result != nil and length(land.result.runs) == 3,
+         do: true,
+         else: Process.sleep(10) && false
+    end) || flunk("the widgets never measured the three runs")
+
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    Enum.each([:land_colors, :sharp_colors], &Tycho.stop/1)
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    # Blue, orange and green, in the order the runs came.
+    wanted = %{
+      "sgd" => "rgb(37, 125, 224)",
+      "momentum" => "rgb(244, 114, 48)",
+      "adam" => "rgb(0, 184, 148)"
+    }
+
+    for kind <- ~w(land sharp), variant <- ~w(live last) do
+      marks = result["widgets"]["#{kind}-#{variant}"]["marks"]
+      assert Map.new(marks, fn [name, color] -> {hd(String.split(name)), color} end) == wanted
+    end
+  end
+
   test "sharpness counts epochs from 1, and says when a run trains twice at once or ends in NaN",
        %{tmp_dir: dir} do
     model =

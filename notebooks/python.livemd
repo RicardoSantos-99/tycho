@@ -63,8 +63,8 @@ rows =
 ## The widgets
 
 The process that receives the events of the Python runs, then the widgets: the progress
-of one run (with Pause, Stop and a slider for the learning rate), and every run
-compared.
+of one run (with Pause, Stop and a slider for the learning rate), and the two optimizers
+compared. Without `runs:` the comparison would also draw the branches trained further down.
 
 ```elixir
 tv = Tycho.Python.listen()
@@ -72,7 +72,7 @@ Tycho.Kino.Progress.new(run: "adam")
 ```
 
 ```elixir
-Tycho.Kino.Compare.new(metrics: ["loss"])
+Tycho.Kino.Compare.new(metrics: ["loss"], runs: ["adam", "sgd"])
 ```
 
 The runs are also recorded, as any run of Tycho: the runs table and the HTML report

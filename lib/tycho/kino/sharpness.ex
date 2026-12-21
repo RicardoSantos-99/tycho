@@ -137,6 +137,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          job: nil,
          progress: nil,
          results: [],
+         order: [],
          error: nil
        )}
     end
@@ -146,7 +147,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @impl true
     def handle_cast({:measure, run, epoch, params}, ctx),
-      do: {:noreply, enqueue(ctx, run, epoch, params)}
+      do: {:noreply, ctx |> seen(run) |> enqueue(run, epoch, params)}
 
     def handle_cast({{type, run, _, _} = event, pid}, ctx) do
       entry = ctx.assigns.last[run]
@@ -163,7 +164,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
         true ->
           ctx = assign(ctx, left: MapSet.delete(ctx.assigns.left, {run, pid}))
-          {:noreply, handle(event, pid, ctx)}
+          {:noreply, handle(event, pid, seen(ctx, run))}
       end
     end
 
@@ -198,6 +199,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           ctx = if entry, do: put_last(ctx, run, %{entry | done: true}), else: ctx
           failed(ctx, "#{run} ended without weights in its epoch events")
       end
+    end
+
+    # The order the runs came in gives each its color, as in Tycho.Kino.Compare.
+    defp seen(ctx, run) do
+      if run in ctx.assigns.order, do: ctx, else: assign(ctx, order: ctx.assigns.order ++ [run])
     end
 
     defp put_last(ctx, run, entry), do: assign(ctx, last: Map.put(ctx.assigns.last, run, entry))
@@ -304,6 +310,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       %{
         results: Enum.map(a.results, &client/1),
+        order: a.order,
         rise: a.rise,
         computing: a.job && a.job.run,
         progress: a.progress && Tuple.to_list(a.progress),

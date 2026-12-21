@@ -533,6 +533,8 @@ defmodule Tycho.Report do
             } catch (e) { return true; }
           }).length;
           w.svgs = el.querySelectorAll("svg").length;
+          // The colored marks beside names (legends, tables), as [name, color].
+          w.marks = [...el.querySelectorAll('i[style*="background"]')].map(i => [i.parentElement.innerText.trim(), i.style.background]);
           // A drawing or a button wider than its widget: its end is out of sight.
           const edge = el.getBoundingClientRect().right + 1;
           w.cut = [...canvases, ...el.querySelectorAll("button")].some(c => c.getBoundingClientRect().right > edge);

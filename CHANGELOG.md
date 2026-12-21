@@ -14,6 +14,12 @@
   events now also go to it by the way the state goes. The charts drawn by Kino.VegaLite
   (`Tycho.Kino.Curves`, `Boundary` and `Compare`) can still miss a point: opening the page
   again brings it.
+* `Tycho.Kino.Landscape` and `Sharpness` colored the runs in alphabetical order, and
+  `Compare` in the order they came: on one page the same run could be blue in one and
+  orange in the other. All three now go by the order the runs came.
+* `Tycho.Kino.Flight` opened on the last spike, and in a training with more spikes than
+  the recorder keeps (`keep:`) that one has no batch to take apart. It opens on the last
+  one that has.
 * Two trainings at once under the same name, or both without one, were taken for one in
   the widgets that follow one training: their epochs were mixed in the same charts. They
   are now told apart by the process that trains them: a widget follows one, leaves the
