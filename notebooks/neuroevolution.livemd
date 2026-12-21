@@ -142,7 +142,9 @@ xor_opts = %{population: 80, elite: 2, tournament: 3, mutation: 0.15, sigma: 0.5
 
 Notice: improvement comes in jumps. A good mutation shows up, the best climbs a step, and
 the mean follows a few generations later, once its children take over the population.
-Compared to gradients it is much slower: Adam solves this XOR in a few epochs.
+Compared to gradients it is much slower: here the best passes 95% accuracy around
+generation 50, after 4,000 networks were evaluated, while Adam (learning rate 0.03,
+batches of 32) gets there in about ten epochs of one network.
 
 ## Part 2: a runner that learns to jump
 
@@ -331,7 +333,7 @@ end
 
 To see the memorization problem, change `training_worlds` to `[1]` and run again. The
 champion still does well in world 1, but starts failing in some new worlds: in the run we
-tested, it reached the end in 8 of 10, against 10 of 10 when training in five worlds.
+tested, it reached the end in 7 of 10, against 10 of 10 when training in five worlds.
 
 ### What rule did it learn?
 

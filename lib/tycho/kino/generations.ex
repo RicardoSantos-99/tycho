@@ -19,6 +19,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         the population has become copies of one individual and evolution stops exploring;
       * at the top, how many generations the record has not improved (stagnation).
 
+    It follows one evolution: a generation that does not come after the last one shown
+    (the same cell run again), or another run's, starts the panel over; another evolution
+    running at the same time is left out, and the panel says so (`run:` picks which).
+
     Options:
       * `:title`: panel title (default "Evolution");
       * `:range`: a fixed `{min, max}` for the fitness axis (default: automatic);
@@ -29,6 +33,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS
     use Kino.JS.Live
     use Tycho.Kino.Assets, "generations.js"
+
+    alias Tycho.Kino.Follow
 
     @max_history 2000
     @max_points 200
@@ -54,7 +60,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         id,
         fn
           _measurements, %{type: :generation} = meta ->
-            Kino.JS.Live.cast(widget, {:generation, summary(meta)})
+            Kino.JS.Live.cast(widget, {:generation, summary(meta), Map.get(meta, :run), self()})
 
           _, _ ->
             :ok
@@ -91,15 +97,45 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     @impl true
-    def init(opts, ctx), do: {:ok, assign(ctx, opts: opts, history: [])}
+    def init(opts, ctx),
+      do: {:ok, assign(ctx, opts: opts, history: [], follow: Follow.new(), left: nil)}
 
     @impl true
     def handle_connect(ctx) do
-      {:ok, %{opts: ctx.assigns.opts, history: Enum.reverse(ctx.assigns.history)}, ctx}
+      a = ctx.assigns
+      {:ok, %{opts: a.opts, history: Enum.reverse(a.history), left: a.left}, ctx}
     end
 
     @impl true
-    def handle_cast({:generation, r}, ctx) do
+    def handle_cast({:generation, r, run, pid}, ctx) do
+      a = ctx.assigns
+      f = a.follow
+
+      # An evolution has no start event: one starts with the first generation, another
+      # run's, or one that does not come after the last shown.
+      fresh =
+        f.pid == nil or run != f.run or
+          match?([%{g: last} | _] when r.g <= last, a.history)
+
+      case Follow.event(f, %{run: run, type: if(fresh, do: :start, else: :step)}, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          left = Follow.left_out(name, follow)
+          broadcast_event(ctx, "left", left)
+          {:noreply, assign(ctx, follow: follow, left: left)}
+
+        {:clear, follow} ->
+          broadcast_event(ctx, "reset", nil)
+          ctx |> assign(follow: follow, history: [], left: nil) |> add(r)
+
+        {_, follow} ->
+          ctx |> assign(follow: follow) |> add(r)
+      end
+    end
+
+    defp add(ctx, r) do
       broadcast_event(ctx, "generation", r)
       {:noreply, update(ctx, :history, &Enum.take([r | &1], @max_history))}
     end

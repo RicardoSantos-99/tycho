@@ -140,7 +140,9 @@ The algorithm is yours; once per generation, `Tycho.Genetic.generation/3` emits 
 fitness of every individual (for `Tycho.Kino.Generations`: every individual, the
 quartiles, best, mean and worst, the record and the diversity of the genes), the best,
 mean and worst as a step event (for the curves and `Compare`) and the best individual's
-weights as an epoch event (for `Graph` and `Decision`). `Tycho.Genetic.size/1`,
+weights as an epoch event (for `Graph` and `Decision`). When an evolution starts, or
+starts again from a lower generation, it also emits a `:start` event, so the widgets do
+not mix two of them. `Tycho.Genetic.size/1`,
 `to_params/2` and `predict/3` treat a genome as a network's weights.
 
 ## Your own widget

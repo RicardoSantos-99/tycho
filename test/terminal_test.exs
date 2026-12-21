@@ -340,7 +340,8 @@ defmodule Tycho.TerminalTest do
             run: "ga"
           )
 
-    lines = output(device) |> String.split("\n", trim: true)
+    # The evolution's start, then one line per generation.
+    assert ["▶ ga" | lines] = output(device) |> String.split("\n", trim: true)
     assert length(lines) == 3
     assert Enum.all?(lines, &String.starts_with?(&1, "✓ generation"))
   end

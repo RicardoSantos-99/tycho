@@ -31,4 +31,62 @@ defmodule Tycho.Kino.GenerationsTest do
 
     assert_raise ArgumentError, ~r/:range/, fn -> Generations.new(id: :t, range: {1, 0}) end
   end
+
+  defp history(w) do
+    send(w.pid, {:connect, self(), %{ref: w.ref, origin: inspect(self())}})
+
+    receive do
+      {:connect_reply, data, %{ref: ref}} when ref == w.ref ->
+        {Enum.map(data.history, &{&1.g, &1.best}), data.left}
+    after
+      5000 -> flunk("no reply")
+    end
+  end
+
+  defp wait(w, n) do
+    Enum.reduce_while(1..100, nil, fn _, _ ->
+      {h, _} = got = history(w)
+      if length(h) >= n, do: {:halt, got}, else: Process.sleep(10) && {:cont, got}
+    end)
+  end
+
+  test "it follows one evolution: run again, it starts over" do
+    w = Generations.new(id: :test_generations_again)
+    for g <- 0..4, do: Tycho.Genetic.generation(g, [1.0 * g])
+    for g <- 0..1, do: Tycho.Genetic.generation(g, [10.0 + g])
+    for g <- 0..1, do: Tycho.Genetic.generation(g, [20.0 + g], run: "other")
+    _ = wait(w, 2)
+    Process.sleep(50)
+    assert history(w) == {[{0, 20.0}, {1, 21.0}], nil}
+    Tycho.stop(:test_generations_again)
+  end
+
+  test "another evolution at the same time is left out, and said so" do
+    w = Generations.new(id: :test_generations_two)
+    parent = self()
+
+    a =
+      spawn(fn ->
+        for g <- 0..2, do: Tycho.Genetic.generation(g, [1.0 * g], run: "a")
+        send(parent, :a)
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive :a
+    _ = wait(w, 3)
+    for g <- 0..1, do: Tycho.Genetic.generation(g, [9.0], run: "b")
+    Process.sleep(100)
+    {h, left} = history(w)
+    assert h == [{0, 0.0}, {1, 1.0}, {2, 2.0}]
+    assert left =~ "b trains at the same time as a"
+
+    # Once the first is gone, the next is shown.
+    Process.exit(a, :kill)
+    Process.sleep(20)
+    Tycho.Genetic.generation(2, [9.0], run: "b")
+    Tycho.Genetic.generation(3, [9.5], run: "b")
+    Process.sleep(100)
+    assert history(w) == {[{2, 9.0}, {3, 9.5}], nil}
+    Tycho.stop(:test_generations_two)
+  end
 end

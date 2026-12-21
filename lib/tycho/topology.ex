@@ -262,8 +262,11 @@ defmodule Tycho.Topology do
       %{input: input, layers: layers}
     end
 
-    defp add(%{op_name: :dense, meta: %{units: u}}, name, layers),
-      do: [%{name: name, units: u, activation: "linear"} | layers]
+    # A dense layer without a bias (`use_bias: false`) says so: it has no bias parameter.
+    defp add(%{op_name: :dense, meta: %{units: u} = meta}, name, layers) do
+      layer = %{name: name, units: u, activation: "linear"}
+      [if(meta[:use_bias] == false, do: Map.put(layer, :bias, false), else: layer) | layers]
+    end
 
     defp add(%{op_name: op}, _name, layers) when op in @ignored, do: layers
 

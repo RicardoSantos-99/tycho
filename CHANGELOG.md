@@ -22,6 +22,23 @@
   wrong arity, raise a clear error; `Tycho.Race.surface/2` checks its resolution.
 * `Tycho.Kino.Race`: two optimizers of the same name shared their learning-rate slider:
   moving one set both. Each slider now moves its own.
+* `Tycho.Genetic`: a dense layer made with `use_bias: false` was given a bias anyway:
+  `size/1` counted 4 genes too many for a 2-4-1 network, `to_params/2` made a bias the
+  model does not have and `predict/3` differed from Axon by up to 2.25. It now has none,
+  in `Tycho.Topology` and `Tycho.Architecture.from_topology/1` too.
+* `Tycho.Genetic.generation/3`: a fitness of NaN or an infinity crashed with an
+  `ArithmeticError`, an empty population with an Nx error, a generation that is not an
+  integer with a `FunctionClauseError`; unknown options were ignored, and a `:best` that
+  does not fit the network raised after the generation's first events were out. They now
+  raise a clear error before any event. `predict/3` takes lists, and says which shape it
+  wants for the population and `x`.
+* `Tycho.Genetic.generation/3` emits a `:start` event when an evolution starts, or starts
+  again (its numbering goes back): run again, a cell's evolution was added after the
+  last one, in `Tycho.Kino.Generations` and in the decision map's and graph's history.
+  The terminal marks it with a line, as it does a training. `Tycho.Kino.Generations` now
+  follows one evolution: another at the same time is left out, and the panel says so.
+* `Tycho.Kino.Generations`: on a narrow screen the chart was cut (at 380 pixels, after
+  half of the generations) and the histogram hidden: they now fit, the histogram below.
 
 * `flight:` (`Tycho.Axon.attach/2` and `run.start()` in Python): a step was a spike when
   its loss was 4 times the median of the steps before. The losses of a classifier's

@@ -306,10 +306,12 @@ defmodule Tycho.Architecture do
       layers
       |> Enum.with_index(1)
       |> Enum.map_reduce(input.units, fn {l, i}, fan_in ->
-        ps = [
-          %{name: "bias", shape: [l.units], size: l.units},
-          %{name: "kernel", shape: [fan_in, l.units], size: fan_in * l.units}
-        ]
+        ps =
+          [
+            %{name: "bias", shape: [l.units], size: l.units},
+            %{name: "kernel", shape: [fan_in, l.units], size: fan_in * l.units}
+          ]
+          |> Enum.reject(&(&1.name == "bias" and l[:bias] == false))
 
         node = %{
           id: Integer.to_string(i),
@@ -319,7 +321,7 @@ defmodule Tycho.Architecture do
           parents: [Integer.to_string(i - 1)],
           shape: [nil, l.units],
           params: ps,
-          size: fan_in * l.units + l.units,
+          size: Enum.sum(Enum.map(ps, & &1.size)),
           layer: l.name
         }
 

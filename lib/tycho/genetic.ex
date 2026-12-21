@@ -30,7 +30,8 @@ defmodule Tycho.Genetic do
   In neuroevolution an individual is a vector of weights. `size/1` tells how many genes
   the network needs, `to_params/2` turns a genome into the network parameters (with
   Axon's names) and `predict/3` runs the whole population at once. Genes are laid out
-  layer by layer: the `{inputs, units}` kernel row by row, then the bias.
+  layer by layer: the `{inputs, units}` kernel row by row, then the bias (none for a layer
+  made with `use_bias: false`).
 
   The topology can be an Axon model or `Tycho.Topology.new/2`.
   """
@@ -47,7 +48,7 @@ defmodule Tycho.Genetic do
     topology
     |> Topology.from()
     |> shapes()
-    |> Enum.reduce(0, fn {_, i, u, _}, acc -> acc + i * u + u end)
+    |> Enum.reduce(0, fn {_, i, u, _, b}, acc -> acc + i * u + b end)
   end
 
   @doc """
@@ -66,10 +67,15 @@ defmodule Tycho.Genetic do
 
     topology
     |> shapes()
-    |> Enum.map_reduce(0, fn {name, i, u, _}, start ->
+    |> Enum.map_reduce(0, fn {name, i, u, _, b}, start ->
       kernel = genome |> Nx.slice([start], [i * u]) |> Nx.reshape({i, u})
-      bias = Nx.slice(genome, [start + i * u], [u])
-      {{name, %{"kernel" => kernel, "bias" => bias}}, start + i * u + u}
+
+      params =
+        if b == 0,
+          do: %{"kernel" => kernel},
+          else: %{"kernel" => kernel, "bias" => Nx.slice(genome, [start + i * u], [u])}
+
+      {{name, params}, start + i * u + b}
     end)
     |> elem(0)
     |> Map.new()
@@ -81,23 +87,49 @@ defmodule Tycho.Genetic do
   """
   def predict(population, topology, x) do
     topology = Topology.from(topology)
-    {p, g} = Nx.shape(population)
+    population = Nx.tensor(population)
+    x = Nx.tensor(x)
     expected = size(topology)
+    inputs = topology.input.units
+
+    {p, g} =
+      case Nx.shape(population) do
+        {p, g} ->
+          {p, g}
+
+        other ->
+          raise ArgumentError,
+                "the population must be {individuals, genes}, got: #{inspect(other)}"
+      end
 
     if g != expected do
       raise ArgumentError, "the population must have #{expected} genes per individual, got: #{g}"
     end
 
-    {n, _} = Nx.shape(x)
-    h = Nx.broadcast(Nx.as_type(x, :f32), {p, n, topology.input.units})
+    n =
+      case Nx.shape(x) do
+        {n, ^inputs} -> n
+        other -> raise ArgumentError, "x must be {samples, #{inputs}}, got: #{inspect(other)}"
+      end
+
+    h = Nx.broadcast(Nx.as_type(x, :f32), {p, n, inputs})
 
     topology
     |> shapes()
-    |> Enum.reduce({h, 0}, fn {_, i, u, {activation, options}}, {h, start} ->
+    |> Enum.reduce({h, 0}, fn {_, i, u, {activation, options}, b}, {h, start} ->
       w = population |> Nx.slice_along_axis(start, i * u, axis: 1) |> Nx.reshape({p, i, u})
-      b = population |> Nx.slice_along_axis(start + i * u, u, axis: 1) |> Nx.reshape({p, 1, u})
-      z = h |> Nx.dot([2], [0], w, [1], [0]) |> Nx.add(b)
-      {Topology.activate(z, activation, options), start + i * u + u}
+      z = Nx.dot(h, [2], [0], w, [1], [0])
+
+      z =
+        if b == 0,
+          do: z,
+          else:
+            population
+            |> Nx.slice_along_axis(start + i * u, u, axis: 1)
+            |> Nx.reshape({p, 1, u})
+            |> Nx.add(z)
+
+      {Topology.activate(z, activation, options), start + i * u + b}
     end)
     |> elem(0)
   end
@@ -113,8 +145,25 @@ defmodule Tycho.Genetic do
     * `:topology`: an Axon model or `Tycho.Topology.new/2`;
     * `:metrics`: other metrics of the generation, e.g. `%{"best accuracy" => 0.9}`;
     * `:run`, `:hyperparams`: as in `Tycho.Axon.attach/2`.
+
+  Every fitness must be a finite number: give an individual that failed the lowest score
+  it can get.
+
+  The first generation a process reports for a run, and one numbered no higher than the
+  one before it (the same cell run again), also emit a `:start` event, so the widgets
+  start over instead of mixing two evolutions.
   """
-  def generation(n, fitness, opts \\ []) when is_integer(n) do
+  def generation(n, fitness, opts \\ [])
+
+  def generation(n, fitness, opts) when is_integer(n) do
+    Tycho.Args.options!(
+      opts,
+      ~w(population best topology metrics run hyperparams)a,
+      "Tycho.Genetic.generation/3"
+    )
+
+    if fitness == [], do: raise(ArgumentError, "the population is empty")
+
     fit =
       case fitness do
         %Nx.Tensor{} = t -> t |> Nx.as_type(:f64) |> Nx.flatten()
@@ -122,14 +171,49 @@ defmodule Tycho.Genetic do
       end
 
     list = Nx.to_flat_list(fit)
-    if list == [], do: raise(ArgumentError, "the population is empty")
 
-    population = opts[:population]
+    # NaN or an infinity has no mean, and no place on the chart: the fitness function
+    # says what a failed individual scores.
+    case Enum.find_index(list, &(not is_float(&1))) do
+      nil ->
+        :ok
 
-    if population && elem(Nx.shape(population), 0) != length(list) do
-      raise ArgumentError,
-            "the population has #{elem(Nx.shape(population), 0)} individuals but there are #{length(list)} fitness values"
+      i ->
+        raise ArgumentError,
+              "the fitness of individual #{i} is #{inspect(Enum.at(list, i))}: give every " <>
+                "individual a number (to one that failed, the lowest score it can get)"
     end
+
+    population = opts[:population] && Nx.tensor(opts[:population])
+
+    case population && Nx.shape(population) do
+      nil ->
+        :ok
+
+      {p, _} when p != length(list) ->
+        raise ArgumentError,
+              "the population has #{p} individuals but there are #{length(list)} fitness values"
+
+      {_, _} ->
+        :ok
+
+      other ->
+        raise ArgumentError,
+              "the population must be {individuals, genes}, got: #{inspect(other)}"
+    end
+
+    # The best's weights, before any event: a genome that does not fit the network raises
+    # with nothing emitted.
+    best =
+      Keyword.get_lazy(opts, :best, fn ->
+        population && population[Nx.to_number(Nx.argmax(fit))]
+      end)
+
+    params =
+      with %{} = topology <- opts[:topology] && Topology.from(opts[:topology]),
+           %Nx.Tensor{} = genome <- best && Nx.tensor(best) do
+        genome |> to_params(topology) |> copy()
+      end
 
     measurements =
       Map.merge(
@@ -146,6 +230,14 @@ defmodule Tycho.Genetic do
       hyperparams: Map.new(Keyword.get(opts, :hyperparams, %{}))
     }
 
+    # An evolution says when it starts: here, or when its numbering goes back.
+    key = {__MODULE__, :last, base.run}
+    last = Process.get(key)
+    Process.put(key, n)
+
+    if last == nil or n <= last,
+      do: Tycho.emit(%{}, Map.merge(base, %{type: :start, epoch: n}))
+
     Tycho.emit(
       measurements,
       Map.merge(base, %{
@@ -158,19 +250,14 @@ defmodule Tycho.Genetic do
 
     Tycho.emit(measurements, Map.merge(base, %{type: :step, step: n, epoch: n}))
 
-    best =
-      Keyword.get_lazy(opts, :best, fn ->
-        population && population[Nx.to_number(Nx.argmax(fit))]
-      end)
-
-    with %{} = topology <- opts[:topology] && Topology.from(opts[:topology]),
-         %Nx.Tensor{} = genome <- best && Nx.tensor(best) do
-      params = genome |> to_params(topology) |> copy()
-      Tycho.emit(measurements, Map.merge(base, %{type: :epoch, epoch: n, params: params}))
-    end
+    if params,
+      do: Tycho.emit(measurements, Map.merge(base, %{type: :epoch, epoch: n, params: params}))
 
     :ok
   end
+
+  def generation(n, _fitness, _opts),
+    do: raise(ArgumentError, "the generation must be an integer, got: #{inspect(n)}")
 
   @doc "Population diversity: the standard deviation of each gene, averaged."
   def diversity(population) do
@@ -184,7 +271,9 @@ defmodule Tycho.Genetic do
   defp shapes(%{input: %{units: n}, layers: layers}) do
     layers
     |> Enum.map_reduce(n, fn l, inputs ->
-      {{l.name, inputs, l.units, {l.activation, l[:options]}}, l.units}
+      # The bias genes of a layer: none when it has no bias.
+      bias = if l[:bias] == false, do: 0, else: l.units
+      {{l.name, inputs, l.units, {l.activation, l[:options]}, bias}, l.units}
     end)
     |> elem(0)
   end
