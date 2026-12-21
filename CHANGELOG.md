@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-21)
+
+Every widget and analysis was checked again on real trainings, in a real Livebook. Worth
+updating mainly for the widgets: two trainings at once were mixed in most of them, a page
+opened in the middle of a training could repeat epochs or miss some, and a training that
+became NaN left several panels wrong or stuck.
+
+Before updating: Tycho now needs Nx 0.13 and, for the Axon loops, Axon 0.8 or later.
+`Tycho.Axon.attach/2` raises on options it used to take silently (and on a loop it is
+already attached to), and `Tycho.Control.request/2` on an action it does not know.
 
 * Tycho now asks for Nx 0.13 or later (it accepted 0.9) and Axon 0.8 or later (it accepted
   0.7): the older versions were never tested. The CI runs Nx 0.13 with Axon 0.8 and the

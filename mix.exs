@@ -1,7 +1,7 @@
 defmodule Tycho.MixProject do
   use Mix.Project
 
-  @version "0.3.1"
+  @version "0.4.0"
   @source_url "https://github.com/RicardoSantos-99/tycho"
 
   def project do

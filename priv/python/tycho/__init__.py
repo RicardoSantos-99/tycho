@@ -23,4 +23,4 @@ from .run import Run, metric_name
 from .state import State, seed_all
 
 __all__ = ["Run", "State", "Atom", "metric_name", "seed_all"]
-__version__ = "0.3.1"
+__version__ = "0.4.0"

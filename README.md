@@ -17,7 +17,7 @@ emits events. It never takes over your training loop.
 ![A network learning XOR, each neuron painted with what it responds to](guides/images/graph.png)
 
 **It is young, and what it finds is a lead to check, not a verdict.** Several findings of 0.2
-were wrong on data they had not met, and 0.3 corrects those known (see the
+were wrong on data they had not met; 0.3 and 0.4 correct those known (see the
 [changelog](CHANGELOG.md)). There will be others. When one looks off, please
 [open an issue](https://github.com/RicardoSantos-99/tycho/issues) with the numbers it gave.
 
@@ -40,7 +40,7 @@ In Livebook:
 
 ```elixir
 Mix.install([
-  {:tycho, "~> 0.3"},
+  {:tycho, "~> 0.4"},
   {:axon, "~> 0.8"},
   {:kino_vega_lite, "~> 0.1"}
 ])
@@ -165,7 +165,7 @@ download MNIST through `scidata`).
 
 ## Stability
 
-Tycho is at 0.3. Meant to stay, with a deprecation first if it has to change: the core
+Tycho is at 0.4. Meant to stay, with a deprecation first if it has to change: the core
 (`Tycho.emit/2`, `Tycho.listen/3`, `Tycho.Axon.attach/2`, recording and replay,
 `Tycho.Runs`, `Tycho.Control`, `Tycho.Checkpoint`, `Tycho.diagnose/2`, `Tycho.Report`,
 `Tycho.Terminal`), the recording format (a newer Tycho reads older recordings), the
