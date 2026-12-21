@@ -39,15 +39,18 @@ def options(flight):
 
 def spike(f, step, loss):
     """`(median, before)` when `loss` is a spike: `factor` times the median of the
-    losses of the steps before (from the 21st step on, and 4 steps at least after the
-    previous spike, while that median is above 0: a multiple of a negative loss means
-    nothing); else None. Then counts the step."""
+    losses of the steps before, and `factor` times the usual change from one step to the
+    next (its 80th percentile) above that median, from the 21st step on, 4 steps at
+    least after the previous spike, while that median is above 0 (a multiple of a negative loss means nothing); else
+    None. Then counts the step."""
     losses = f["losses"]
     found = None
     if len(losses) >= 20:
-        median = _median(losses)
-        if median > 0 and loss > f["factor"] * median and (
-                f["last"] is None or step - f["last"] > 3):
+        median = _quantile(losses, 0.5)
+        changes = [abs(b - a) for a, b in zip(losses, losses[1:])]
+        far = (loss > f["factor"] * median
+               and loss - median > f["factor"] * _quantile(changes, 0.8))
+        if median > 0 and far and (f["last"] is None or step - f["last"] > 3):
             found = (median, list(losses))
     losses.append(loss)
     del losses[:-f["window"]]
@@ -211,6 +214,9 @@ def _input(x, i):
         return None
 
 
-def _median(xs):
-    s, n = sorted(xs), len(xs)
-    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+def _quantile(xs, p):
+    """Between the two nearest values (as NumPy's default): the median at 0.5."""
+    s = sorted(xs)
+    at = p * (len(s) - 1)
+    i = int(at)
+    return s[i] + (at - i) * (s[min(i + 1, len(s) - 1)] - s[i])

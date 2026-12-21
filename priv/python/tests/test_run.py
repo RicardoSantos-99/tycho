@@ -694,7 +694,7 @@ class RunTest(unittest.TestCase):
         run = Run("fl", path=self.path, git=False)
         run.start(epochs=2, steps_per_epoch=30, flight={"keep": 1, "window": 20})
         for i in range(1, 61):
-            loss = 10.0 if i in (25, 27, 31) else 1.0 + (i % 5) / 10
+            loss = 10.0 if i in (25, 27, 55) else 1.0 + (i % 5) / 10
             run.step(loss=loss)
             if i % 30 == 0:
                 run.epoch()
@@ -702,8 +702,8 @@ class RunTest(unittest.TestCase):
 
         evs = [(m, meta) for (_, m, meta) in events(self.path)[1:]]
         spikes = [(m, meta) for m, meta in evs if meta["type"] == "spike"]
-        # Step 27 is too close to 25; 31 is the second spike, beyond keep.
-        self.assertEqual([meta["step"] for _, meta in spikes], [25, 31])
+        # Step 27 is too close to 25; 55 is the second spike, beyond keep.
+        self.assertEqual([meta["step"] for _, meta in spikes], [25, 55])
         (m, first), (_, second) = spikes
         self.assertEqual((m["loss"], first["epoch"], first["median"]), (10.0, 0, 1.2))
         self.assertAlmostEqual(first["ratio"], 10.0 / 1.2)
@@ -715,8 +715,8 @@ class RunTest(unittest.TestCase):
         self.assertEqual([f["source"] for f in findings], ["flight", "flight"])
         self.assertTrue(all(f["wait"] for f in findings))
         self.assertEqual([f["findings"][0]["title"] for f in findings],
-                         ["Loss spike at step 25", "2 loss spikes, the last at step 31"])
-        self.assertIn("spikes at steps 25, 31.", findings[1]["findings"][0]["detail"])
+                         ["Loss spike at step 25", "2 loss spikes, the last at step 55"])
+        self.assertIn("spikes at steps 25, 55.", findings[1]["findings"][0]["detail"])
         # The events Tycho decides on, numbered in order: the start, the spike, the
         # end of the epoch, the second spike, the end of the next.
         self.assertEqual([meta["decide"] for _, meta in evs if "decide" in meta],
@@ -731,6 +731,17 @@ class RunTest(unittest.TestCase):
                               ({"windo": 50}, ValueError)]:
             with self.assertRaises(error, msg=repr(flight)):
                 Run("x", path=self.path, git=False).start(flight=flight)
+
+    def test_a_hard_batch_now_and_then_is_not_a_spike(self):
+        # A classifier late in training: most batches 0.02, one in seven 0.1 (5 times
+        # the median, the usual), and one step at 2.
+        run = Run("skew", path=self.path, git=False)
+        run.start(flight=True)
+        for i in range(1, 201):
+            run.step(loss=2.0 if i == 150 else 0.1 if i % 7 == 0 else 0.02)
+        run.done()
+        spikes = [meta for (_, _, meta) in events(self.path)[1:] if meta["type"] == "spike"]
+        self.assertEqual([meta["step"] for meta in spikes], [150])
 
     @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
     def test_answers_of_several_columns(self):

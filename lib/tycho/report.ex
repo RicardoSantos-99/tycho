@@ -533,9 +533,9 @@ defmodule Tycho.Report do
             } catch (e) { return true; }
           }).length;
           w.svgs = el.querySelectorAll("svg").length;
-          // A drawing wider than its widget: its end is out of sight.
+          // A drawing or a button wider than its widget: its end is out of sight.
           const edge = el.getBoundingClientRect().right + 1;
-          w.cut = canvases.some(c => c.getBoundingClientRect().right > edge);
+          w.cut = [...canvases, ...el.querySelectorAll("button")].some(c => c.getBoundingClientRect().right > edge);
         }
         // Then each tab of each widget: an error in one shows in no other way.
         for (const el of document.querySelectorAll(".tv-widget")) {

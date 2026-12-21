@@ -152,7 +152,8 @@ class Run:
         one starts.
 
         `flight=True` is the flight recorder for loss spikes: a step whose loss is
-        `factor` (4) times the median of the `window` (50) steps before it is a spike
+        `factor` (4) times the median of the `window` (50) steps before it, and above
+        it by `factor` times their usual change from one step to the next, is a spike
         event and a finding of the diagnosis, decided before the next step (a
         breakpoint pauses right there). With `flight={"model": model, "loss":
         loss_fn}` and `run.step(loss=loss, batch=(x, y))`, the first `keep` (5) spikes

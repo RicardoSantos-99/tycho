@@ -184,8 +184,9 @@ Tycho.Kino.Flight.new(run: "r", model: model, loss: :mean_squared_error)
 ![A loss spike taken apart: one example of the batch carries 75% of the gradient of the step](images/flight.png)
 
 Health tells that the loss spiked; the flight recorder tells why. It measures the loss
-of every step, and when one is 4 times the median of the 50 before it (`factor:`,
-`window:`; a loss below zero is not watched), it keeps the batch of that step and the weights it started from (the first
+of every step, and when one is 4 times the median of the 50 before it, and above it by
+4 times their usual change from one step to the next (`factor:`, `window:`; a loss
+below zero is not watched), it keeps the batch of that step and the weights it started from (the first
 5 spikes: `keep:`). `Tycho.Flight.batches/1` is what lets it see the batch: it passes
 the data through unchanged, telling the training process which batch comes next.
 

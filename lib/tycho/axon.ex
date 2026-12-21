@@ -57,8 +57,9 @@ if Code.ensure_loaded?(Axon) do
         keeps. See `Tycho.Checkpoint`.
       * `:flight`: the flight recorder for loss spikes: `true`, or
         `[factor: 4.0, window: 50, keep: 5]`. A step whose loss is `factor` times the
-        median of the `window` steps before it is a `:spike` event and a finding; the
-        first `keep` keep their batch and the weights before the step. See
+        median of the `window` steps before it (20 at least), and above it by `factor`
+        times their usual change from one step to the next, is a `:spike` event and a
+        finding; the first `keep` keep their batch and the weights before the step. See
         `Tycho.Flight`.
 
     The options are checked when it is called, and the validation rows and the gradient
@@ -1380,10 +1381,15 @@ if Code.ensure_loaded?(Axon) do
             "flight: factor: must be a number above 1, got: #{inspect(flight.factor)}"
           )
 
-      for k <- [:window, :keep],
+      # The rule needs 20 steps before it: a shorter window never found a spike.
+      for {k, least} <- [window: 20, keep: 0],
           v = flight[k],
-          not (is_integer(v) and v > 0),
-          do: raise(ArgumentError, "flight: #{k}: must be a positive integer, got: #{inspect(v)}")
+          not (is_integer(v) and v >= least),
+          do:
+            raise(
+              ArgumentError,
+              "flight: #{k}: must be an integer of #{least} or more, got: #{inspect(v)}"
+            )
 
       flight
     end
@@ -1444,10 +1450,22 @@ if Code.ensure_loaded?(Axon) do
 
         f =
           if is_number(loss) do
-            median = median(f.losses)
+            median = quantile(f.losses, 0.5)
+
+            # Far above the steps before: `factor` times their median, and `factor` times
+            # the usual change from one step to the next (its 80th percentile). The losses
+            # of a classifier's batches are skewed (a batch with a hard example costs
+            # several times the median one): the median alone called one step in twenty a
+            # spike. Changes, not the spread of the losses, so that the fall of the loss
+            # early on does not hide a spike.
+            changes =
+              f.losses
+              |> Enum.chunk_every(2, 1, :discard)
+              |> Enum.map(fn [a, b] -> abs(a - b) end)
 
             spike? =
               length(f.losses) >= 20 and median > 0 and loss > flight.factor * median and
+                loss - median > flight.factor * quantile(changes, 0.8) and
                 (f.last == nil or step - f.last > 3)
 
             f = if spike?, do: spike(f, state, flight, loss, median, step, name, run), else: f
@@ -1551,6 +1569,12 @@ if Code.ensure_loaded?(Axon) do
     # the spike then says so, and the training goes on.
     def weights_before(nil), do: {:ok, nil}
 
+    def weights_before(step_state) when not is_map_key(step_state, :model_state),
+      do:
+        {:error,
+         "the loop keeps no weights in its state (a loop of its own rather than " <>
+           "Axon.Loop.trainer/3)"}
+
     def weights_before(step_state) do
       {:ok, Tycho.Checkpoint.copy(step_weights(step_state))}
     rescue
@@ -1560,16 +1584,15 @@ if Code.ensure_loaded?(Axon) do
            "donate_state?: true; run without it to see the examples (#{e.message})"}
     end
 
-    defp median([]), do: 0.0
+    # Between the two nearest values (as NumPy's default): the median at 0.5.
+    defp quantile([], _p), do: 0.0
 
-    defp median(xs) do
+    defp quantile(xs, p) do
       sorted = Enum.sort(xs)
-      n = length(sorted)
-      mid = div(n, 2)
-
-      if rem(n, 2) == 1,
-        do: Enum.at(sorted, mid),
-        else: (Enum.at(sorted, mid - 1) + Enum.at(sorted, mid)) / 2
+      at = p * (length(sorted) - 1)
+      i = trunc(at)
+      low = Enum.at(sorted, i)
+      low + (at - i) * (Enum.at(sorted, min(i + 1, length(sorted) - 1)) - low)
     end
 
     defp prepare_gradients(opts) do

@@ -18,7 +18,8 @@ started from.
 `flight: true` in `Tycho.Axon.attach/2` is a flight recorder. At every step it holds
 on to the batch about to be trained on and the state the step starts from (references,
 not copies); when the loss of a step is four times the median of the fifty steps before
-it, it keeps them. `Tycho.Flight.explain/4` then takes that step apart, example by
+it, and above that median by four times their usual change from one step to the next,
+it keeps them. `Tycho.Flight.explain/4` then takes that step apart, example by
 example: the gradient of a step is the sum of its examples' gradients, and each
 example's **share** is how much of that sum goes its way.
 

@@ -683,6 +683,39 @@ defmodule Tycho.BrowserTest do
     end
   end
 
+  test "twenty spikes fit the page, each a tab", %{tmp_dir: dir} do
+    w = K.Flight.new(run: "many", id: {:many, :flight})
+    first = %{many: connect(w)}
+
+    for k <- 1..20 do
+      Tycho.emit(%{"loss" => 9.0 + k}, %{
+        type: :spike,
+        run: "many",
+        epoch: div(k, 4),
+        step: 50 * k + 31,
+        median: 1.0,
+        ratio: 9.0 + k,
+        window: for(i <- 1..50, do: 1.0 + rem(i, 5) / 10),
+        flight: nil
+      })
+    end
+
+    events = collect(%{w.ref => :many})
+    last = %{many: connect(w, nil, 30_000)}
+    Tycho.stop({:many, :flight})
+    result = browse(dir, [many: w], first, last, events)
+
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      many = result["widgets"]["many-#{variant}"]
+      assert many["content"] =~ "many · 20 spikes"
+      assert many["content"] =~ "step 1031 · ×29"
+      # The tabs wrap: the last is in sight.
+      refute many["cut"]
+    end
+  end
+
   test "a report draws every part, offline", %{tmp_dir: dir} do
     model =
       Axon.input("x", shape: {nil, 2})

@@ -257,6 +257,34 @@ defmodule Tycho.FlightTest do
     assert [%{row: 1}, %{row: 0, share: +0.0}] = r.examples
   end
 
+  # A loop whose step loss is given: Axon's running mean of it, as a trainer keeps.
+  defp replay(losses, run) do
+    step = fn b, %{i: i, loss: l} = s ->
+      %{s | i: Nx.add(i, 1), loss: Nx.divide(Nx.add(Nx.multiply(l, i), b), Nx.add(i, 1))}
+    end
+
+    collector = Flight.collect(run: run, id: {:flight_replay, run})
+
+    Axon.Loop.loop(step, fn _, _ -> %{i: Nx.tensor(0), loss: Nx.tensor(0.0)} end)
+    |> Tycho.Axon.attach(run: run, flight: true)
+    |> Axon.Loop.run(Enum.map(losses, &Nx.tensor/1), %{}, epochs: 1)
+
+    Flight.spikes(collector)
+  end
+
+  test "a batch with a hard example now and then is not a spike; a step far above them is" do
+    # A classifier late in training: most batches 0.02, one in seven 0.1 (5 times the
+    # median, the usual), and one step at 2.
+    losses =
+      for k <- 1..200, do: if(k == 150, do: 2.0, else: if(rem(k, 7) == 0, do: 0.1, else: 0.02))
+
+    assert [spike] = replay(losses, "skewed")
+    assert spike.step == 150
+    assert_in_delta spike.ratio, 100.0, 1.0e-3
+    # A loop without weights in its state: the spike says so, and the training goes on.
+    assert spike.flight.error =~ "the loop keeps no weights in its state"
+  end
+
   test "the options it refuses" do
     loop =
       Axon.Loop.trainer(model(), :mean_squared_error, :adam, log: 0, seed: 0)
@@ -265,7 +293,16 @@ defmodule Tycho.FlightTest do
       Tycho.Axon.attach(loop, flight: [factor: 0.5])
     end
 
-    assert_raise ArgumentError, ~r/keep/, fn -> Tycho.Axon.attach(loop, flight: [keep: 0]) end
+    assert_raise ArgumentError, ~r/keep: must be an integer of 0 or more/, fn ->
+      Tycho.Axon.attach(loop, flight: [keep: -1])
+    end
+
+    # The rule needs 20 steps before it: a shorter window would never find a spike.
+    assert_raise ArgumentError, ~r/window: must be an integer of 20 or more, got: 19/, fn ->
+      Tycho.Axon.attach(loop, flight: [window: 19])
+    end
+
+    assert %Axon.Loop{} = Tycho.Axon.attach(loop, flight: [keep: 0, window: 20])
 
     assert_raise ArgumentError, ~r/flight: expects/, fn ->
       Tycho.Axon.attach(loop, flight: 3)
@@ -466,6 +503,33 @@ defmodule Tycho.Kino.FlightTest do
              connect(axon)
 
     Tycho.stop(:kino_flight_axon)
+  end
+
+  test "a few examples of a large batch carry the step, many of a small one spread it" do
+    spike = fn n, shares ->
+      examples =
+        for {share, row} <- Enum.with_index(shares ++ List.duplicate(0.0, n - length(shares))),
+            do: %{row: row, index: nil, loss: 1.0 + share, share: share, norm: 1.0}
+
+      Tycho.Flight.explain(%{
+        step: 9,
+        epoch: 0,
+        loss: 5.0,
+        median: 1.0,
+        ratio: 5.0,
+        flight: %{index: 3, explained: %{n: n, examples: examples, median_loss: 1.0, layers: []}}
+      })
+    end
+
+    # 3 of 128 carry half: few, though more than 2.
+    assert spike.(128, [0.2, 0.18, 0.15, 0.1]).text =~
+             "It takes 3 of its 128 examples to carry half of that step's gradient (53%): " <>
+               "row 0, the largest share, 20%, with a loss of 1.2"
+
+    assert spike.(8, [0.2, 0.2, 0.2, 0.2, 0.2]).text =~
+             "No few examples explain it: it takes 3 of the 8"
+
+    assert spike.(32, [0.4, 0.3]).text =~ "2 of its 32 examples carry 70%"
   end
 
   test "targets given as class indices are shown by their names" do

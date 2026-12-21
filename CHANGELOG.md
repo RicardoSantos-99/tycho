@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+* `flight:` (`Tycho.Axon.attach/2` and `run.start()` in Python): a step was a spike when
+  its loss was 4 times the median of the steps before. The losses of a classifier's
+  batches are skewed (one with a hard example costs several times the median one), so on
+  MNIST and on a two-class toy one step in 8 to 20 was called a spike, and the batches
+  kept and the findings were those. A spike must now also be above the median by 4 times
+  the usual change from one step to the next (`factor` times their 80th percentile): one
+  step in 60 to 300 there, while planted wrong targets are still found each time their
+  batch comes round. A `window:` below 20 never found a spike and now raises; `keep: 0`
+  (find spikes, keep none) is accepted, as in Python. A loop of its own, whose state
+  has no `model_state`, crashed the training at its first spike: the spike now says that
+  there are no weights to take it apart from.
+* `Tycho.Flight.explain/4`: a spike carried by 3 to a quarter of a large batch's
+  examples (3 of 128) was said to point at the step as a whole; it now names the
+  examples that carry it, as for 1 or 2.
+* `Tycho.Kino.Flight`: the tabs of the spikes ran in one row past the widget, so from
+  about the eighth spike on they were out of sight: they wrap.
+* Docs: `Tycho.Flight` says how far off the loss of a step read from Axon's running mean
+  can be (about `1e-7 × step × mean`, in 32-bit floats).
+
 * `Tycho.Sharpness`: the reach interpolated the loss in a straight line between two
   radii, where it grows as a power of the radius: it came out about 6% short (up to 10%)
   of the radius where the median loss rises by `:rise`; it is now within 0.4% (up to

@@ -206,7 +206,8 @@ its own predictions sends the same with `Tycho.Examples.emit/3`.
 ## Loss spikes: which examples?
 
 `flight=` in `run.start()` is the flight recorder of `Tycho.Flight`: a step whose
-loss is 4 times the median of the 50 steps before it is a spike, an event and a finding
+loss is 4 times the median of the 50 steps before it, and above it by 4 times their
+usual change from one step to the next, is a spike, an event and a finding
 of the diagnosis (`"loss_spike"`, source `flight`), decided before the next step. Given
 the model and the loss function, the training takes the step apart itself, in Python,
 with the weights the step started from: the gradient of the step is the sum of its

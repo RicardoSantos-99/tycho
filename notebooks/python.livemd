@@ -285,7 +285,8 @@ where the loss jumps.
 
 `flight=` in `run.start()` is the flight recorder (as `flight: true` is for Axon, in
 `notebooks/loss_spikes.livemd`): a step whose loss is four times the median of the 50
-steps before it is a spike, an event and a finding of the diagnosis. Given the model
+steps before it, and above it by four times their usual change from one step to the
+next, is a spike, an event and a finding of the diagnosis. Given the model
 and the loss function, the training also takes the step apart, example by example: the
 gradient of a step is the sum of its examples' gradients, and each example's **share**
 is how much of that sum goes its way (the shares add up to 1). The batch goes to
@@ -355,8 +356,8 @@ one district in 3,200 and 0 for the others; standardized, it is 56.6 for an isla
 the weights that read it get a gradient 56 times what a 1 would give them. At step 370
 it is another island, 13995, that carries 90% of the step's gradient with a loss of
 2.17, while the typo of row 1430 carries 5%: the loss jumped for one example and the
-weights for another. At step 1254 the gradient is spread over the batch: it takes 4 of
-its 32 examples to carry half of it. At step 1449, two districts valued at 5.00001, the
+weights for another. At step 1254 no example carries it alone: it takes 4 of its 32
+examples to carry half of its gradient, district 11931 the most, 28%. At step 1449, two districts valued at 5.00001, the
 cap of the census (a house above 500,000 is 500,001), carry 74%.
 
 Without the typos, the same training spikes twice: at step 196 for the island, and at

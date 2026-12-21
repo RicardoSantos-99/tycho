@@ -20,16 +20,26 @@ defmodule Tycho.Flight do
 
   `flight: true` in `Tycho.Axon.attach/2` measures the loss of each step (from
   Axon's running mean: a read of the loss at every step) and calls a step a **spike**
-  when its loss is `factor` times (4) the median of the last `window` (50) steps
-  (from the 21st step of a training on, and 4 steps at least after the previous one; while
-  that median is above 0: 4 times a negative loss, such as a log-likelihood's, means nothing,
-  and it is not watched). A
+  when its loss is far above the last `window` (50) steps: `factor` (4) times their
+  median, and above that median by `factor` times the usual change from one step to the
+  next (the 80th percentile of those changes). The second part is what keeps a
+  classifier quiet: late in training most of its batches cost little and one with a hard
+  example costs several times the median, as usual; measured on MNIST and on a
+  two-class toy, the median alone called one step in 8 to 20 a spike, where both call
+  one in 60 to 300. A spike is looked for from the 21st step of a training on, 4 steps
+  at least after the previous one, and while the median is above 0 (4 times a negative
+  loss, such as a log-likelihood's, means nothing). A
   spike is a `:spike` event (its step, its loss, the median, the losses before it)
   and a finding of the diagnosis (`"loss_spike"`, source `flight`), so that
   `Tycho.Diagnosis.act(%{"loss_spike" => :break})` stops the training right after
   it. The first `keep`
   (5) spikes of a training also keep their batch and the weights before the step, as
   a checkpoint does: in the event, and in the recording.
+
+  The loss of a step is the running mean Axon keeps, taken apart: `mean × i - before ×
+  (i - 1)`, in 32-bit floats as Axon keeps it. It is off by about `1e-7 × step × mean`
+  (measured: up to 2.6e-4 at step 22,500 of an MNIST training): a spike is far larger, but
+  late in a long training a step's loss can read as slightly negative.
 
   The batch is only known when the data goes through `batches/1`, which tells the
   training process which batch it is about to train on.
@@ -415,10 +425,17 @@ defmodule Tycho.Flight do
             "#{Tycho.WhatIf.num(top.loss)} where the median example of the batch has " <>
             "#{Tycho.WhatIf.num(r.median_loss)}."
 
-        true ->
+        # More than a quarter of the batch to carry half: spread over it.
+        k * 4 > r.n ->
           "No few examples explain it: it takes #{k} of the #{r.n} to carry half of the " <>
             "step's gradient, which points at the step as a whole (the learning rate, " <>
             "the batch's mix) rather than at its examples."
+
+        true ->
+          "It takes #{k} of its #{r.n} examples to carry half of that step's gradient " <>
+            "(#{pct(share)}): #{who(top)}, the largest share, #{pct(top.share)}, with a loss " <>
+            "of #{Tycho.WhatIf.num(top.loss)} where the median example of the batch has " <>
+            "#{Tycho.WhatIf.num(r.median_loss)}."
       end
 
     # The loss of an example and its pull on the weights can differ: an outlier of the
