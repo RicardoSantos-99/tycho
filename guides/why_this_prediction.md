@@ -164,6 +164,23 @@ its inputs map). `Tycho.Attention.normalize/2` accepts the usual layouts (one
 tensor per layer, with or without a batch axis; Bumblebee's outputs), and
 `Tycho.Attention.rollout/1` is the rollout, usable without Kino.
 
+* Maps named by layer (`layer_2`, `layer_10`) are taken in the order of their numbers.
+* `tokens:` cuts each example to its real length: the queries, and the keys too when they
+  are the same positions. In cross-attention, `keys:` names the keys (a list, or one per
+  row), and keys beyond them are cut off.
+* Rows add up to 1 when they are the weights after the softmax and nothing is cut off.
+  When they do not, such as scores before the softmax or weight left on the padding, the
+  note says how far they are. Negative weights are drawn as 0, and the note says so.
+* The weights travel in 8 bits: a cell is within 0.2% of its map's largest weight, and the
+  tooltips give two decimals. On five small transformers checked against PyTorch (masks,
+  causal, cross-attention, 11 layers) and the tiny BERT of Bumblebee checked against
+  transformers, no cell was further off.
+* Weights that are not numbers are said in words: NaN in the weights you give raises, and in
+  the live form the epoch is named where the training diverged.
+* The live form follows one training at a time and says which it leaves out. One that goes
+  on from a checkpoint keeps the epochs before it, and a new one starts over. With no
+  weights in the epoch events, or weights of another model, it says why the maps are empty.
+
 Attention weights say where a head read from, not why, nor what it did with it: the
 values and the layers after it decide that. They are one of the few places a
 transformer's working can be read directly, not an explanation of the output.

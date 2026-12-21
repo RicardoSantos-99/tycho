@@ -133,12 +133,194 @@ defmodule Tycho.Kino.AttentionTest do
     assert data.live and data.epochs == []
 
     Tycho.emit(%{}, %{type: :start, params: params})
-    assert_broadcast_event(widget, "epochs", %{reset: true, epochs: [%{key: key}]})
+    assert_broadcast_event(widget, "epochs", %{reset: true, epochs: []})
+    assert_broadcast_event(widget, "epochs", %{reset: false, epochs: [%{key: key}]})
 
     push_event(widget, "view", %{"example" => 2, "key" => key})
     assert_receive {:event, "maps", %{example: 2, layers: 1, heads: 1, q: 4} = maps, _}, 5_000
 
     rows = maps.maps |> hd() |> hd() |> decode() |> Enum.chunk_every(4)
     for r <- rows, do: assert_in_delta(Enum.sum(r), 1.0, 0.02)
+  end
+end
+
+defmodule Tycho.AttentionChecksTest do
+  use ExUnit.Case, async: true
+
+  alias Tycho.Attention
+
+  test "layers by name in the order of their numbers; a batch of layers; options and shapes" do
+    a = Nx.broadcast(0.25, {1, 1, 4, 4})
+    layers = for i <- [1, 2, 10, 11], into: %{}, do: {"layer_#{i}", Nx.multiply(a, i)}
+
+    assert Attention.normalize(layers)[[.., 0, 0, 0]] |> Nx.to_flat_list() == [
+             0.25,
+             0.5,
+             2.5,
+             2.75
+           ]
+
+    # {layers, batch, heads, q, k}
+    t = Nx.iota({2, 3, 1, 2, 2}, type: :f32)
+    assert Attention.normalize(t, example: 2)[[.., 0, 0, 0]] |> Nx.to_flat_list() == [8.0, 20.0]
+
+    assert_raise ArgumentError, ~r/out of range: the batch has 3/, fn ->
+      Attention.normalize(t, example: 3)
+    end
+
+    for {opts, message} <- [
+          {[example: -1], ~r/example: must be a non-negative integer/},
+          {[example: 1.5], ~r/example: must be a non-negative integer/},
+          {[length: 0], ~r/length: must be a positive integer/}
+        ] do
+      assert_raise ArgumentError, message, fn -> Attention.normalize(a, opts) end
+    end
+
+    assert_raise ArgumentError, ~r/layer 1 has \{1, 4, 4\} and layer 2 \{1, 3, 3\}/, fn ->
+      Attention.normalize([a[0], Nx.broadcast(0.3, {1, 3, 3})])
+    end
+  end
+end
+
+defmodule Tycho.Kino.AttentionStatesTest do
+  use ExUnit.Case, async: false
+
+  import Kino.Test
+
+  setup :configure_livebook_bridge
+
+  alias Tycho.Kino.Attention
+
+  # Two queries (the first positions) over four keys.
+  setup do
+    x = Axon.input("x", shape: {nil, 4, 3})
+    q = x |> Axon.nx(& &1[[.., 0..1, ..]]) |> Axon.dense(3, name: "q")
+    k = Axon.dense(x, 3, name: "k")
+
+    model =
+      Axon.layer(
+        fn q, k, _ ->
+          s = Nx.dot(q, [2], [0], k, [2], [0])
+          e = Nx.exp(Nx.subtract(s, Nx.reduce_max(s, axes: [-1], keep_axes: true)))
+          e |> Nx.divide(Nx.sum(e, axes: [-1], keep_axes: true)) |> Nx.new_axis(1)
+        end,
+        [q, k],
+        name: "weights"
+      )
+
+    {input, _} = Nx.Random.normal(Nx.Random.key(2), shape: {3, 4, 3})
+    on_exit(fn -> Tycho.stop(:attn_states) end)
+    %{model: model, x: input, params: params(model, 3)}
+  end
+
+  defp params(model, width) do
+    {init, _} = Axon.build(model, seed: 0)
+    init.(Nx.template({1, 4, width}, :f32), Axon.ModelState.empty()).data
+  end
+
+  defp epoch(run, e, params),
+    do: Tycho.emit(%{}, %{type: :epoch, run: run, epoch: e, params: params})
+
+  defp new(c, opts \\ []), do: Attention.new(c.model, c.x, [id: :attn_states] ++ opts)
+
+  defp page(widget) do
+    Process.sleep(300)
+    :sys.get_state(widget.pid, 30_000)
+    connect(widget, nil, 30_000)
+  end
+
+  defp epochs(page), do: Enum.map(page.epochs, &(&1.epoch || :start))
+
+  defp view(widget, example, key) do
+    push_event(widget, "view", %{"example" => example, "key" => key})
+
+    receive do
+      {:event, "maps", r, _} -> {:ok, r}
+      {:event, "error", %{message: m}, _} -> {:error, m}
+    after
+      5000 -> flunk("no answer")
+    end
+  end
+
+  test "one training at a time, and one that goes on keeps the epochs before", c do
+    widget = new(c)
+    epoch("a", 0, c.params)
+    page(widget)
+    Task.await(Task.async(fn -> epoch("b", 0, c.params) end))
+    epoch("a", 1, c.params)
+    got = page(widget)
+    assert epochs(got) == [0, 1]
+    assert got.left =~ "b trains at the same time as a"
+
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+    Tycho.emit(%{}, %{type: :start, run: "a", epoch: 2, params: c.params})
+    epoch("a", 2, c.params)
+    assert epochs(page(widget)) == [0, 1, 2]
+
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+    Tycho.emit(%{}, %{type: :start, run: "b", params: c.params})
+    got = page(widget)
+    assert epochs(got) == [:start] and got.left == nil
+  end
+
+  test "no weights, and those of another model", c do
+    widget = new(c)
+    epoch("r", 0, nil)
+    got = page(widget)
+    assert got.epochs == [] and got.nothing =~ "sends no weights"
+
+    Tycho.emit(%{}, %{type: :start, run: "w", params: params(c.model, 5)})
+    got = page(widget)
+    assert got.epochs == [] and got.nothing =~ "not those of the model given here"
+
+    epoch("w", 0, c.params)
+    got = page(widget)
+    assert epochs(got) == [0] and got.nothing == nil
+  end
+
+  test "keys beyond the query tokens stay; what cannot be shown says why and when", c do
+    widget = new(c, tokens: [~w(a b), ~w(c d), ~w(e f)], keys: [~w(k0 k1 k2 k3), ~w(l0 l1 l2)])
+    epoch("r", 0, c.params)
+    nan = put_in(c.params, ["q", "kernel"], Nx.multiply(c.params["q"]["kernel"], :nan))
+    epoch("r", 1, nan)
+    [k0, k1] = widget |> page() |> Map.get(:epochs) |> Enum.map(& &1.key)
+
+    assert {:ok, %{q: 2, k: 4, sums: [lo, hi], negative: false}} = view(widget, 0, k0)
+    assert_in_delta lo, 1.0, 1.0e-5
+    assert_in_delta hi, 1.0, 1.0e-5
+
+    # Keys cut to three: the rows no longer add up to 1.
+    assert {:ok, %{q: 2, k: 3, sums: [_, hi]}} = view(widget, 1, k0)
+    assert hi < 0.999
+
+    assert {:error, "At epoch 2: the weights are not all numbers" <> _} = view(widget, 0, k1)
+    assert {:error, "At epoch 1: there is no example 3"} = view(widget, 3, k0)
+  end
+
+  test "labels, rows, options and NaN said when the widget is made", c do
+    a = Nx.broadcast(0.25, {1, 1, 4, 4})
+
+    for {opts, message} <- [
+          {[tokens: ~w(a b c d e)], ~r/tokens: 5 for 4 positions/},
+          {[keys: ~w(a b c d e)], ~r/keys: 5 for 4 keys/},
+          {[tokens: "a b c d"], ~r/tokens: must be a list of labels/},
+          {[keep: 0], ~r/keep: must be a positive integer/}
+        ] do
+      assert_raise ArgumentError, message, fn -> Attention.new(a, opts) end
+    end
+
+    assert_raise ArgumentError, ~r/attention weights are not all numbers/, fn ->
+      Attention.new(Nx.put_slice(a, [0, 0, 0, 0], Nx.tensor([[[[:nan]]]])))
+    end
+
+    assert_raise ArgumentError, ~r/tokens: 4 lists, and x has 3 rows/, fn ->
+      new(c, tokens: List.duplicate(~w(a b), 4))
+    end
+
+    # Self-attention: the padding goes from the keys too.
+    widget = Attention.new(a, tokens: ~w(a b c))
+    connect(widget)
+    assert {:ok, %{q: 3, k: 3, sums: [s, s]}} = view(widget, 0, 0)
+    assert_in_delta s, 0.75, 1.0e-6
   end
 end

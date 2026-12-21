@@ -167,8 +167,9 @@ the positions writing the output, its columns the positions they read from. Drag
 slider to *start*, the untrained network: every map is noise, each row spread over all
 eight positions. Around epoch 4 a diagonal starts to show in the second layer, from the
 bottom left to the top right. By the end, in one head of the second layer (in some
-runs both), each row puts over 0.95 of its weight on one cell: position 0 reads
-position 7, position 1 reads position 6, and so on. That is the reversal itself,
+runs both), the rows put about 0.95 of their weight on one cell on average, most of them
+more and a few as little as 0.7: position 0 reads position 7, position 1 reads position 6,
+and so on. That is the reversal itself,
 learned from examples. Click that map and choose *Lines*: each digit on the left joined
 to the one it copies on the right, the lines crossing in the middle. Hover a digit for
 its weights.
@@ -191,10 +192,11 @@ many heads; on a model this small the heads themselves say more.
 
 * Sorting instead of reversing: `y = Nx.sort(x, axis: 1)`. Where a position should look
   now depends on the digits, so the maps differ from one sequence to the next (two to
-  three times more in our runs), and no single diagonal appears. It is a harder task:
-  about 84% after 12 epochs.
+  four times more in our runs), and no single diagonal appears. It is a harder task:
+  about 88% after 12 epochs.
 * One layer: drop the second `Tiny.layer` and read the attention from the first. It still
-  reaches 100%, and its two heads share the anti-diagonal between them.
+  reaches 100%, at the last epoch, and its two heads share the anti-diagonal: each puts
+  about half of every row on the reversed position.
 * No positions: take out the `position` layer. Self-attention cannot tell positions
   apart without them: the maps depend only on the digits, and the accuracy stops
   around 30% (better than 10% only because the answer is always one of the eight digits

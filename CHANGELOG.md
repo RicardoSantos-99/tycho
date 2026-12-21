@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+* `Tycho.Kino.Attention`: in cross-attention, `tokens:` cut the keys too, to the number of
+  queries: a map of 5 queries over 9 keys was drawn 5 by 5, without a word. The keys are cut
+  only when they are the queries' positions, and `keys:` takes a list per row. Two trainings
+  at once were mixed in one slider, one resumed from a checkpoint erased the epochs before
+  it, with no weights in the events it waited forever, and weights of another model of the
+  same layers were drawn: it follows one, keeps the epochs until the checkpoint, and says
+  why it has nothing. NaN weights were drawn as a map with a largest weight of 1: they raise,
+  or, live, the error names the epoch. The note said that every row adds up to 1 also for
+  scores before the softmax and for negative weights: it says what the rows add up to, and
+  that negative weights are drawn as 0. More tokens than positions, more keys than keys, a
+  label that is not text, token lists beyond the rows of `x` and `keep:` of 0 were ignored or
+  raised obscure errors, some at the first click: they raise when the widget is made. It
+  keeps at least 3 epochs of weights for the slider, no longer 20. Epochs count from 1.
+* `Tycho.Attention`: maps of layers by name were taken in the order of their text,
+  `layer_10` before `layer_2`: they are taken by number. A negative `example:` took the last
+  row and one beyond the batch of a 5-axis tensor took the last one too, `length:` of 0 or
+  less cut nothing or the wrong rows, and layers of different shapes raised an error of Nx:
+  they raise and say what is wrong.
+
 * `Tycho.Kino.Attribution`: two trainings at once were mixed in one slider, and one resumed
   from a checkpoint erased the epochs before it: it follows one, says which it leaves out, and
   keeps the epochs until the checkpoint. With no weights in the events it waited forever, and
