@@ -15,7 +15,9 @@ if Code.ensure_loaded?(Kino.VegaLite) do
 
     Listens to **every** run (that is the point of the widget). Each one is identified by
     the `run:` given to `Tycho.Axon.attach/2`; the `hyperparams:` show up in the table
-    and in the tooltip. Trained again under the same name, a run replaces what it had.
+    and in the tooltip. Trained again under the same name, a run replaces what it had;
+    two trainings at once under the same name (or none) get a line each, the second as
+    `"a (2)"`.
     Each run keeps its color in every chart, in the order the runs came (twenty colors,
     the last ten lighter ones of the first ten), and a click on a run in the legend picks
     it out of the others. For runs already recorded, `Tycho.Kino.Runs` lists them to pick
@@ -62,6 +64,8 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       table = Kino.Frame.new(placeholder: false)
 
       {:ok, state} = Kino.start_child({Agent, fn -> %{} end})
+      # The line each training process holds, to tell apart two at once under one name.
+      {:ok, claims} = Kino.start_child({Agent, fn -> %{} end})
 
       # What each chart holds, to draw it again: when a run comes in (its color joins the
       # chart's), goes (trained again) or the points pass the window. Drawing from one
@@ -90,30 +94,40 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       Tycho.listen(
         id,
         fn measurements, meta ->
-          name = run_name(Map.get(meta, :run))
+          # The training's process (inside an Agent, self() is the Agent).
+          me = self()
+          asked_name = run_name(Map.get(meta, :run))
           hyper = Map.get(meta, :hyperparams, %{})
           modes = Map.merge(Tycho.Metric.of_event(meta), asked)
           meta = Map.put(meta, :modes, modes)
 
-          case if(only == nil or MapSet.member?(only, name), do: meta, else: :skip) do
+          case if(only == nil or MapSet.member?(only, asked_name), do: meta, else: :skip) do
             :skip ->
               :ok
 
+            %{type: type} when type not in [:start, :step, :epoch, :done] ->
+              :ok
+
+            %{type: :done} ->
+              Agent.update(claims, &release(&1, me, asked_name))
+
             %{type: :start} ->
+              name = Agent.get_and_update(claims, &claim(&1, me, asked_name, true))
               known = Agent.get(state, &Map.has_key?(&1, name))
 
               if known and not Tycho.Kino.Follow.goes_on?(meta) do
-                {rows, columns} =
-                  Agent.get_and_update(state, fn s ->
-                    s = Map.delete(s, name)
-                    {{summary(s, metrics), columns(s, metrics)}, s}
-                  end)
+                Agent.update(state, fn s ->
+                  s = Map.delete(s, name)
+                  show_table.(summary(s, metrics), columns(s, metrics))
+                  s
+                end)
 
                 Agent.update(drawn, &without(&1, name, frames))
-                show_table.(rows, columns)
               end
 
             %{type: :step, step: step} ->
+              name = Agent.get_and_update(claims, &claim(&1, me, asked_name, false))
+
               points =
                 Agent.get_and_update(
                   state,
@@ -123,15 +137,19 @@ if Code.ensure_loaded?(Kino.VegaLite) do
               draw.(points)
 
             %{type: :epoch} ->
-              {points, rows, columns} =
+              name = Agent.get_and_update(claims, &claim(&1, me, asked_name, false))
+
+              # The table is drawn where it is reckoned: two runs at once would otherwise
+              # each draw theirs, and the one reckoned first could be drawn last.
+              points =
                 Agent.get_and_update(state, fn s ->
                   {points, s} = validation(s, name, hyper, measurements, meta, metrics)
                   s = Map.update!(s, name, &%{&1 | epochs: &1.epochs + 1})
-                  {{points, summary(s, metrics), columns(s, metrics)}, s}
+                  show_table.(summary(s, metrics), columns(s, metrics))
+                  {points, s}
                 end)
 
               draw.(points)
-              show_table.(rows, columns)
 
             _ ->
               :ok
@@ -302,6 +320,42 @@ if Code.ensure_loaded?(Kino.VegaLite) do
 
       %{held | charts: charts}
     end
+
+    @doc false
+    # The line of a training: its name, or, while another process trains under that name,
+    # the name and a number ("a (2)"), so that two trainings at once are not drawn as one.
+    # A process holds its line until its run ends; a new start takes one afresh.
+    def claim(claims, pid, name, start?) do
+      claims =
+        claims
+        |> Map.filter(fn {{p, _}, _} -> p == pid or alive?(p) end)
+        |> then(&if(start?, do: Map.delete(&1, {pid, name}), else: &1))
+
+      case claims do
+        %{{^pid, ^name} => line} ->
+          {line, claims}
+
+        _ ->
+          taken = for {{p, _}, line} <- claims, p != pid, into: MapSet.new(), do: line
+
+          line =
+            if MapSet.member?(taken, name),
+              do:
+                Stream.iterate(2, &(&1 + 1))
+                |> Stream.map(&"#{name} (#{&1})")
+                |> Enum.find(&(not MapSet.member?(taken, &1))),
+              else: name
+
+          {line, Map.put(claims, {pid, name}, line)}
+      end
+    end
+
+    @doc false
+    def release(claims, pid, name), do: Map.delete(claims, {pid, name})
+
+    # A process in another node is taken as alive: its run says when it ends.
+    defp alive?(pid) when node(pid) == node(), do: Process.alive?(pid)
+    defp alive?(_), do: true
 
     defp entry(state, name, hyper, modes) do
       state

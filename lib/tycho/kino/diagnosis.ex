@@ -18,9 +18,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
         Tycho.Kino.Diagnosis.new(run: "adam", on: %{"overfitting" => :break, "nan" => :stop})
 
-    The widget is one diagnosis: give it `run:` when several runs train at once (a base
-    and its forks), or act on all of them with `Tycho.Diagnosis.act/2`, which
-    diagnoses each on its own.
+    The widget is one diagnosis: it follows one training at a time, and says which one it
+    leaves out. Give it `run:` to pick one when several train at once (a base and its
+    forks), or act on all of them with `Tycho.Diagnosis.act/2`, which diagnoses each on its
+    own.
 
     Options: `:run` (only follow this run), `:on`, `:id` (listener id, default
     `:tycho_diagnosis`), and `:loss`, `:batch_size` as in `Tycho.Diagnosis.new/1`.
@@ -31,6 +32,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "diagnosis.js"
 
     alias Tycho.Diagnosis
+    alias Tycho.Kino.Follow
 
     @flush 300
 
@@ -62,13 +64,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           cond do
             wait? ->
               try do
-                Kino.JS.Live.call(widget, {:event, measurements, meta}, 5_000)
+                Kino.JS.Live.call(widget, {:event, measurements, meta, self()}, 5_000)
               catch
                 :exit, _ -> :ok
               end
 
-            type in [:start, :step, :epoch, :findings] ->
-              Kino.JS.Live.cast(widget, {:event, measurements, meta})
+            type in [:start, :step, :epoch, :findings, :done] ->
+              Kino.JS.Live.cast(widget, {:event, measurements, meta, self()})
 
             true ->
               :ok
@@ -85,6 +87,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       {:ok,
        assign(ctx,
          state: opts.state,
+         fresh: opts.state,
+         follow: Follow.new(),
+         left: nil,
          run: opts.run,
          on: opts.on,
          acted: MapSet.new(),
@@ -98,14 +103,47 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     @impl true
-    def handle_cast({:event, measurements, meta}, ctx) do
-      {:noreply, act(ctx, measurements, meta)}
+    def handle_cast({:event, measurements, meta, pid}, ctx) do
+      {:noreply, follow(ctx, measurements, meta, pid)}
     end
 
     @impl true
-    def handle_call({:event, measurements, meta}, _from, ctx) do
-      {:reply, :ok, act(ctx, measurements, meta)}
+    def handle_call({:event, measurements, meta, pid}, _from, ctx) do
+      {:reply, :ok, follow(ctx, measurements, meta, pid)}
     end
+
+    # What another analysis reports before any training is followed (a report of one's own)
+    # is taken as it is.
+    defp follow(
+           %{assigns: %{follow: %{pid: nil}}} = ctx,
+           measurements,
+           %{type: :findings} = meta,
+           _
+         ),
+         do: act(ctx, measurements, meta)
+
+    defp follow(ctx, measurements, meta, pid) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          assign(ctx, follow: follow)
+
+        {:leave, follow, name} ->
+          ctx
+          |> assign(follow: follow, left: Follow.left_out(name, follow))
+          |> schedule()
+
+        {:keep, follow} ->
+          ctx |> assign(follow: follow) |> act(measurements, meta)
+
+        # Another training, or the same one going on from an epoch: it starts over.
+        {_clear_or_goes_on, follow} ->
+          ctx
+          |> assign(follow: follow, left: nil, state: ctx.assigns.fresh, acted: MapSet.new())
+          |> act(measurements, meta)
+      end
+    end
+
+    defp act(ctx, _measurements, %{type: :done}), do: ctx
 
     defp act(ctx, measurements, meta) do
       a = ctx.assigns
@@ -136,6 +174,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       %{
         run: a.run && to_string(a.run),
+        left: a.left,
         headline: summary.headline,
         counts: summary.counts,
         epoch: summary.epoch,

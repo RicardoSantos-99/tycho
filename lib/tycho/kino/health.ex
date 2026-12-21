@@ -22,13 +22,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         block beyond 16 layers), `false` or a function (see `Tycho.Blocks`);
       * `:halt_on`: alert ids that stop the training (through `Tycho.Control`) as
         soon as they appear, e.g. `[:nan, :diverging, :exploding]`;
-      * `:run`: only watch the run with this name;
+      * `:run`: only watch the run with this name. Without it, the panel follows one
+        training at a time, and says which one it leaves out;
       * `:id`: listener id (default `:tycho_health`).
     """
 
     use Kino.JS
     use Kino.JS.Live
     use Tycho.Kino.Assets, "health.js"
+
+    alias Tycho.Kino.Follow
 
     def new(opts \\ []) do
       Tycho.Args.options!(
@@ -49,8 +52,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Tycho.listen(
         id,
         fn measurements, meta ->
-          if Map.get(meta, :type) in [:start, :step, :epoch] do
-            Kino.JS.Live.cast(widget, {:event, measurements, meta})
+          if Map.get(meta, :type) in [:start, :step, :epoch, :done] do
+            Kino.JS.Live.cast(widget, {:event, measurements, meta, self()})
           end
 
           :ok
@@ -80,19 +83,43 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def init(opts, ctx),
       do:
         {:ok,
-         assign(ctx, health: opts.health, fresh: opts.health, halt_on: opts.halt_on, halted: nil)}
+         assign(ctx,
+           health: opts.health,
+           fresh: opts.health,
+           halt_on: opts.halt_on,
+           halted: nil,
+           follow: Follow.new(),
+           left: nil
+         )}
 
     @impl true
     def handle_connect(ctx), do: {:ok, view(ctx.assigns), ctx}
 
     @impl true
-    def handle_cast({:event, _m, %{type: :start}}, ctx) do
-      ctx = assign(ctx, health: ctx.assigns.fresh, halted: nil)
-      broadcast_event(ctx, "state", view(ctx.assigns))
-      {:noreply, ctx}
+    def handle_cast({:event, measurements, meta, pid}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          ctx = assign(ctx, follow: follow, left: Follow.left_out(name, follow))
+          broadcast_event(ctx, "state", view(ctx.assigns))
+          {:noreply, ctx}
+
+        {:keep, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> observe(measurements, meta)}
+
+        # Another training, or the same one going on from an epoch: it starts over.
+        {_clear_or_goes_on, follow} ->
+          ctx = assign(ctx, follow: follow, left: nil, health: ctx.assigns.fresh, halted: nil)
+          broadcast_event(ctx, "state", view(ctx.assigns))
+          {:noreply, observe(ctx, measurements, meta)}
+      end
     end
 
-    def handle_cast({:event, measurements, meta}, ctx) do
+    defp observe(ctx, _measurements, %{type: type}) when type in [:start, :done], do: ctx
+
+    defp observe(ctx, measurements, meta) do
       before = ctx.assigns.health.alerts
       health = Tycho.Health.observe(ctx.assigns.health, measurements, meta)
       ctx = assign(ctx, health: health) |> maybe_halt(meta)
@@ -104,7 +131,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         broadcast_event(ctx, "state", view(ctx.assigns))
       end
 
-      {:noreply, ctx}
+      ctx
     end
 
     defp maybe_halt(%{assigns: %{halted: nil, halt_on: [_ | _] = ids}} = ctx, meta) do
@@ -128,7 +155,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             &Map.take(&1, [:id, :level, :title, :detail, :hint, :since, :last, :count, :active])
           ),
         checks: assigns.health.checks,
-        halted: assigns.halted
+        halted: assigns.halted,
+        left: assigns.left
       }
     end
   end

@@ -22,7 +22,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       every chart.
 
     An epoch slider and ▶ replay the training. It needs the weights in the epoch events
-    (the default of `Tycho.Axon.attach/2`); a new run (`:start` event) starts over.
+    (the default of `Tycho.Axon.attach/2`); a new run (`:start` event) starts over. It
+    follows one training at a time, and says which one it leaves out.
 
     Options: `:samples`, `:output`, `:inverse` (see `Tycho.Regression`), and:
       * `:features`: names for the input columns;
@@ -41,6 +42,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "regression.js"
 
     alias Tycho.{Regression, Text}
+    alias Tycho.Kino.Follow
 
     @flush 200
     @max_features 24
@@ -87,13 +89,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         fn _measurements, meta ->
           case meta do
             %{type: :start} ->
-              Tycho.Kino.Relay.cast(relay, :start)
+              Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
 
             %{type: :epoch, params: params} ->
-              message = {:epoch, meta[:epoch], params, meta[:run]}
-              Tycho.Kino.Relay.cast(relay, message, {:epoch, meta[:run]})
+              message = {:event, brief(meta), self(), params}
+              Tycho.Kino.Relay.cast(relay, message, {:epoch, meta[:run], self()})
 
             %{type: :done} ->
+              Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
               Tycho.Kino.Relay.finish(relay)
 
             _ ->
@@ -147,6 +150,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          setup: opts.setup,
          id: opts.id,
          run: nil,
+         follow: Follow.new(),
+         left: nil,
          link: opts.link,
          observations: [],
          pending: [],
@@ -164,17 +169,52 @@ if Code.ensure_loaded?(Kino.JS.Live) do
        Map.merge(a.client, %{
          epochs: a.observations |> Enum.reverse() |> Enum.map(&epoch/1),
          analysis: a.analysis,
-         error: a.error
+         error: a.error,
+         left: a.left
        }), ctx}
     end
 
     @impl true
-    def handle_cast(:start, ctx) do
-      broadcast_event(ctx, "reset", %{})
-      {:noreply, assign(ctx, observations: [], pending: [], analysis: nil, error: nil)}
+    def handle_cast({:event, meta, pid, params}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          left = Follow.left_out(name, follow)
+          broadcast_event(ctx, "left", %{text: left})
+          {:noreply, assign(ctx, follow: follow, left: left)}
+
+        {:keep, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> take(meta, params)}
+
+        # Another training, or the same one going on from an epoch: it starts over.
+        {_clear_or_goes_on, follow} ->
+          broadcast_event(ctx, "reset", %{})
+
+          ctx =
+            assign(ctx,
+              follow: follow,
+              left: nil,
+              observations: [],
+              pending: [],
+              analysis: nil,
+              error: nil
+            )
+
+          {:noreply, take(ctx, meta, params)}
+      end
     end
 
-    def handle_cast({:epoch, epoch, params, run}, ctx) do
+    # The run ended: what is not out yet goes now.
+    def handle_cast({:finish, ref}, ctx) do
+      ctx = flush(ctx)
+      Tycho.Kino.Relay.finished(ref)
+      {:noreply, ctx}
+    end
+
+    defp take(ctx, %{type: :epoch} = meta, params) when params != nil do
+      {epoch, run} = {meta[:epoch], meta[:run]}
       obs = params |> ctx.assigns.observe.(ctx.assigns.x) |> Map.put(:epoch, epoch)
 
       ctx =
@@ -185,20 +225,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           run: run
         )
 
-      {:noreply, schedule(ctx)}
+      schedule(ctx)
     rescue
       e ->
         message = Exception.message(e)
         broadcast_event(ctx, "error", %{message: message})
-        {:noreply, assign(ctx, error: message)}
+        assign(ctx, error: message)
     end
 
-    # The run ended: what is not out yet goes now.
-    def handle_cast({:finish, ref}, ctx) do
-      ctx = flush(ctx)
-      Tycho.Kino.Relay.finished(ref)
-      {:noreply, ctx}
-    end
+    defp take(ctx, _meta, _params), do: ctx
+
+    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])
 
     @impl true
     def handle_info(:flush, ctx), do: {:noreply, ctx |> flush() |> assign(scheduled: false)}

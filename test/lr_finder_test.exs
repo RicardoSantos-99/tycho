@@ -139,6 +139,43 @@ defmodule Tycho.LRFinderTest do
     Tycho.stop(:test_lr_replaced)
   end
 
+  test "a chart follows one test at a time, and says it leaves another out" do
+    chart = Tycho.Kino.LRFinder.new(id: :test_lr_two)
+    parent = self()
+
+    test = fn loss ->
+      spawn_link(fn ->
+        Tycho.emit(%{}, %{type: :lr_range_start})
+        send(parent, :started)
+        receive do: (:go -> :ok)
+        Tycho.emit(%{"lr" => 0.1, "loss" => loss, "smooth" => loss}, %{type: :lr_range})
+        Tycho.emit(%{}, %{type: :lr_range_done, result: %{suggestion: loss, min_loss: loss}})
+        send(parent, :done)
+      end)
+    end
+
+    first = test.(1.0)
+    assert_receive :started
+    second = test.(2.0)
+    assert_receive :started
+
+    for pid <- [second, first] do
+      send(pid, :go)
+      assert_receive :done
+    end
+
+    data = Map.new(connect(chart).datasets, fn [name, rows] -> {name, rows} end)
+    assert [%{"loss" => 1.0}] = data["points"]
+    assert [%{text: text}] = data["notes"]
+    assert text =~ "Another range test runs at the same time"
+
+    # The next one is shown.
+    Tycho.emit(%{}, %{type: :lr_range_start})
+    data = Map.new(connect(chart).datasets, fn [name, rows] -> {name, rows} end)
+    assert data["points"] in [nil, []] and data["notes"] in [nil, []]
+    Tycho.stop(:test_lr_two)
+  end
+
   # Before each step the trainer averages the loss of every batch so far, in 32-bit floats;
   # a loss near 0 after a large one, taken back out of that average, came out below 0.
   test "each point has the loss of its batch, to the last bit" do

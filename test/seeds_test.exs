@@ -388,6 +388,45 @@ defmodule Tycho.SeedsTest do
     assert [%{"epochs" => 0}] = rows
   end
 
+  test "two comparisons at once, without an id, hear only their own runs; under one, refused" do
+    train = fn offset ->
+      fn base, seed, run ->
+        Process.sleep(5)
+        Tycho.emit(%{"loss" => offset + base + seed / 100}, %{type: :epoch, run: run, epoch: 0})
+      end
+    end
+
+    # Ten times: they start together, and each must see the other.
+    for _ <- 1..10 do
+      other = Task.async(fn -> Seeds.run([a: 1.0, b: 2.0], train.(100), seeds: 2) end)
+      mine = Seeds.run([a: 1.0, b: 2.0], train.(0), seeds: 2)
+      other = Task.await(other)
+
+      assert Enum.all?(mine.runs, &(&1.value < 100))
+      assert Enum.all?(other.runs, &(&1.value >= 100))
+    end
+
+    parent = self()
+
+    slow = fn _base, _seed, run ->
+      send(parent, {:run, self()})
+      receive do: (:go -> :ok)
+      Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: 0})
+    end
+
+    first = Task.async(fn -> Seeds.run([a: 1, b: 2], slow, seeds: 1, id: "d") end)
+    assert_receive {:run, pid}
+
+    assert_raise ArgumentError, ~r/id: "d" is the id of a comparison running now/, fn ->
+      Seeds.run([a: 1, b: 2], fn _, _, _ -> 1 end, seeds: 1, id: "d")
+    end
+
+    send(pid, :go)
+    assert_receive {:run, pid}
+    send(pid, :go)
+    assert %{runs: [_, _]} = Task.await(first)
+  end
+
   test "options are checked" do
     fun = fn _, _, _ -> 1.0 end
 

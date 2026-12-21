@@ -522,4 +522,41 @@ defmodule Tycho.Kino.RegressionTest do
     assert %{epoch: 11, title: "The errors follow a", widget: Tycho.Kino.Regression} =
              Enum.find(findings, &(&1.source == "regression" and &1.id == "feature_pattern"))
   end
+
+  test "follows one training at a time, and says which one it leaves out" do
+    x = Nx.iota({10, 1}, type: :f32)
+    y = Nx.reshape(x, {10})
+    model = Axon.input("x", shape: {nil, 1}) |> Axon.dense(1)
+    {init, _} = Axon.build(model)
+    params = init.(Nx.template({1, 1}, :f32), Axon.ModelState.empty()).data
+    widget = Tycho.Kino.Regression.new(model, x, y, id: :regression_two)
+    parent = self()
+
+    train = fn ->
+      spawn_link(fn ->
+        Tycho.emit(%{}, %{type: :start})
+        send(parent, :started)
+        receive do: (:go -> :ok)
+        Tycho.emit(%{}, %{type: :epoch, epoch: 0, params: params})
+        send(parent, :done)
+        Process.sleep(:infinity)
+      end)
+    end
+
+    first = train.()
+    assert_receive :started
+    second = train.()
+    assert_receive :started
+
+    for pid <- [first, second] do
+      send(pid, :go)
+      assert_receive :done
+    end
+
+    Process.sleep(300)
+    data = connect(widget)
+    assert length(data.epochs) == 1
+    assert data.left =~ "A run without a name trains twice at the same time"
+    Tycho.stop(:regression_two)
+  end
 end

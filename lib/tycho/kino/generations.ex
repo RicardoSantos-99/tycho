@@ -21,7 +21,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     It follows one evolution: a generation that does not come after the last one shown
     (the same cell run again), or another run's, starts the panel over; another evolution
-    running at the same time is left out, and the panel says so (`run:` picks which).
+    running at the same time is left out, and the panel says so (`run:` picks which). One
+    left out stays out until it starts over, even once the one shown ends.
 
     Options:
       * `:title`: panel title (default "Evolution");
@@ -98,7 +99,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @impl true
     def init(opts, ctx),
-      do: {:ok, assign(ctx, opts: opts, history: [], follow: Follow.new(), left: nil)}
+      do:
+        {:ok, assign(ctx, opts: opts, history: [], follow: Follow.new(), left: nil, beside: %{})}
 
     @impl true
     def handle_connect(ctx) do
@@ -112,23 +114,32 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       f = a.follow
 
       # An evolution has no start event: one starts with the first generation, another
-      # run's, or one that does not come after the last shown.
+      # run's, or one that does not come after the last shown. One left out goes on from
+      # where it was: once the one shown ends, it is not taken up halfway.
+      key = {pid, run}
+
       fresh =
-        f.pid == nil or run != f.run or
-          match?([%{g: last} | _] when r.g <= last, a.history)
+        cond do
+          f.pid == nil -> true
+          Map.has_key?(a.beside, key) -> r.g <= a.beside[key]
+          run != f.run or pid != f.pid -> true
+          true -> match?([%{g: last} | _] when r.g <= last, a.history)
+        end
 
       case Follow.event(f, %{run: run, type: if(fresh, do: :start, else: :step)}, pid) do
         {:leave, follow, nil} ->
-          {:noreply, assign(ctx, follow: follow)}
+          {:noreply, assign(ctx, follow: follow, beside: Map.put(a.beside, key, r.g))}
 
         {:leave, follow, name} ->
           left = Follow.left_out(name, follow)
           broadcast_event(ctx, "left", left)
-          {:noreply, assign(ctx, follow: follow, left: left)}
+          beside = Map.put(a.beside, key, r.g)
+          {:noreply, assign(ctx, follow: follow, left: left, beside: beside)}
 
         {:clear, follow} ->
           broadcast_event(ctx, "reset", nil)
-          ctx |> assign(follow: follow, history: [], left: nil) |> add(r)
+          beside = Map.delete(a.beside, key)
+          ctx |> assign(follow: follow, history: [], left: nil, beside: beside) |> add(r)
 
         {_, follow} ->
           ctx |> assign(follow: follow) |> add(r)

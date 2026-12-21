@@ -406,6 +406,29 @@ defmodule Tycho.SearchTest do
     end
   end
 
+  test "run: two searches at once under one id are refused, and the id is free after" do
+    parent = self()
+
+    slow = fn _config, run ->
+      send(parent, {:trial, self()})
+      receive do: (:go -> :ok)
+      Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: 0})
+    end
+
+    first = Task.async(fn -> Search.run(%{x: {:float, 0.0, 1.0}}, slow, trials: 1, id: "s") end)
+    assert_receive {:trial, pid}
+
+    assert_raise ArgumentError, ~r/id: "s" is the id of a search running now/, fn ->
+      Search.run(%{x: {:float, 0.0, 1.0}}, fn _, _ -> 1 end, trials: 1, id: "s")
+    end
+
+    send(pid, :go)
+    assert %{trials: [%{value: 1.0}]} = Task.await(first)
+
+    assert %{trials: [_]} =
+             Search.run(%{x: {:float, 0.0, 1.0}}, fn _, _ -> 1 end, trials: 1, id: "s")
+  end
+
   test "run: options out of their range are refused" do
     one = fn _, _ -> 1 end
 

@@ -9,9 +9,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         Tycho.Kino.Performance.new(batch_size: 64)
 
     Needs the timing of `Tycho.Axon.attach/2` (on by default). A new run (`:start` event)
-    starts over, so give it `run:` when several runs train at once (`Tycho.Fork`): with
-    the events of all of them, each figure is from the last one to report, and the widget
-    says so.
+    starts over. It follows one training at a time, and says which one it leaves out: give
+    it `run:` to pick one when several train at once (`Tycho.Fork`).
 
     Options:
       * `:batch_size`: to show samples per second;
@@ -23,6 +22,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS.Live
     use Tycho.Kino.Assets, "performance.js"
 
+    alias Tycho.Kino.Follow
     alias Tycho.Performance
 
     @refresh 300
@@ -38,7 +38,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         Keyword.get(opts, :id, :tycho_performance),
         fn _measurements, meta ->
           if Map.get(meta, :type) in [:start, :step, :epoch, :done] do
-            Kino.JS.Live.cast(widget, {:event, Map.drop(meta, [:params, :gradients])})
+            Kino.JS.Live.cast(widget, {:event, Map.drop(meta, [:params, :gradients]), self()})
           end
 
           :ok
@@ -50,15 +50,43 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     @impl true
-    def init(%{perf: perf}, ctx),
-      do: {:ok, assign(ctx, perf: perf, status: "waiting", pending: false, untimed: false)}
+    def init(%{perf: perf}, ctx) do
+      {:ok,
+       assign(ctx,
+         perf: perf,
+         fresh: perf,
+         status: "waiting",
+         pending: false,
+         untimed: false,
+         follow: Follow.new(),
+         left: nil
+       )}
+    end
 
     @impl true
     def handle_connect(ctx), do: {:ok, view(ctx.assigns), ctx}
 
     @impl true
-    def handle_cast({:event, meta}, ctx) do
-      # Another run may still train after one is done.
+    def handle_cast({:event, meta, pid}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          {:noreply,
+           ctx |> assign(follow: follow, left: Follow.left_out(name, follow)) |> flush()}
+
+        {:keep, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> observe(meta)}
+
+        # Another training, or the same one going on from an epoch: it starts over.
+        {_clear_or_goes_on, follow} ->
+          ctx = assign(ctx, follow: follow, left: nil, perf: ctx.assigns.fresh, untimed: false)
+          {:noreply, observe(ctx, meta)}
+      end
+    end
+
+    defp observe(ctx, meta) do
       status = if meta.type == :done, do: "done", else: "running"
 
       # Steps that carry no timing: Tycho.Axon.attach/2 given timing: false, a Tycho.Loop,
@@ -91,7 +119,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             assign(ctx, pending: true)
         end
 
-      {:noreply, ctx}
+      ctx
     end
 
     @impl true
@@ -105,6 +133,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp view(%{perf: perf, status: status} = assigns) do
       %{
         status: status,
+        left: assigns.left,
         untimed: assigns.untimed,
         batch_size: perf.batch_size,
         summary: Performance.summary(perf),

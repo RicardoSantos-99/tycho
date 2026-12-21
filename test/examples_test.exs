@@ -405,6 +405,16 @@ defmodule Tycho.Kino.ExamplesTest do
     Tycho.stop(:examples_widget_test)
   end
 
+  test "examples observed elsewhere, without a start event, are drawn" do
+    widget = Tycho.Kino.Examples.new(run: "seen", id: :examples_seen_test)
+    connect(widget)
+    probs = Nx.tensor([[0.9, 0.1], [0.2, 0.8], [0.6, 0.4]])
+    y = Nx.tensor([0, 1, 1])
+    for epoch <- 0..1, do: Tycho.Examples.emit(probs, y, run: "seen", epoch: epoch)
+    assert_broadcast_event(widget, "update", %{columns: [_, _]}, 2000)
+    Tycho.stop(:examples_seen_test)
+  end
+
   test "a row of NaN does not turn the probabilities of the others into logits" do
     probs = Nx.tensor([[0.9, 0.1], [0.2, 0.8], [:nan, :nan]])
     o = Tycho.Examples.observe(probs, [0, 1, 0])

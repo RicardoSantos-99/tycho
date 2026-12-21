@@ -5,7 +5,8 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     runs: loss by learning rate on a log scale, raw (faint) and smoothed, with the
     suggestion marked at the end: in green, or in gray when the loss did not clearly fall,
     or was lowest at the end of the test (a rate that may diverge). Create it before
-    running the finder.
+    running the finder. It follows one test at a time: another that runs at the same time
+    is left out, and the chart says so.
 
         Tycho.Kino.LRFinder.new()
 
@@ -13,6 +14,9 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     """
 
     alias VegaLite, as: Vl
+
+    @beside "Another range test runs at the same time and is not shown here: this chart " <>
+              "follows one at a time."
 
     @doc "Creates the widget and registers its listener."
 
@@ -87,20 +91,42 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         ])
         |> Kino.VegaLite.new()
 
+      # The process of the test it shows, whether it still runs, and whether it said that
+      # it leaves another out.
+      {:ok, shown} =
+        Kino.start_child({Agent, fn -> %{pid: nil, running: false, noted: false} end})
+
       Tycho.listen(
         id,
         fn
           _, %{type: :lr_range_start} ->
-            Kino.VegaLite.clear(chart, dataset: "points")
-            Kino.VegaLite.clear(chart, dataset: "marks")
+            me = self()
+
+            case Agent.get_and_update(shown, &start(&1, me)) do
+              :take ->
+                Kino.VegaLite.clear(chart, dataset: "points")
+                Kino.VegaLite.clear(chart, dataset: "marks")
+                Kino.VegaLite.clear(chart, dataset: "notes")
+
+              :note ->
+                Kino.VegaLite.push(chart, %{text: wrap(@beside)}, dataset: "notes")
+
+              :leave ->
+                :ok
+            end
 
           m, %{type: :lr_range} ->
-            Kino.VegaLite.push(chart, Map.take(m, ["lr", "loss", "smooth", "shown"]),
-              dataset: "points"
-            )
+            if Agent.get(shown, & &1.pid) == self(),
+              do:
+                Kino.VegaLite.push(chart, Map.take(m, ["lr", "loss", "smooth", "shown"]),
+                  dataset: "points"
+                )
 
           _, %{type: :lr_range_done, result: r} ->
-            Kino.VegaLite.push_many(chart, marks(r), dataset: "marks")
+            me = self()
+
+            if Agent.get_and_update(shown, &{&1.pid == me, done(&1, me)}),
+              do: Kino.VegaLite.push_many(chart, marks(r), dataset: "marks")
 
           _, _ ->
             :ok
@@ -119,6 +145,21 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     end
 
     # Lines of about 90 characters, for the width of the chart.
+    # A test that starts while another one runs is left out (said once); otherwise it is
+    # the one shown.
+    defp start(%{running: true, pid: pid} = s, me) when pid != me do
+      cond do
+        not Process.alive?(pid) -> {:take, %{s | pid: me, noted: false}}
+        s.noted -> {:leave, s}
+        true -> {:note, %{s | noted: true}}
+      end
+    end
+
+    defp start(s, me), do: {:take, %{s | pid: me, running: true, noted: false}}
+
+    defp done(%{pid: me} = s, me), do: %{s | running: false}
+    defp done(s, _me), do: s
+
     defp wrap(text) do
       text
       |> String.split(" ")

@@ -19,8 +19,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       input values, or the input itself when the examples are images.
 
     It needs the weights in the epoch events (the default of `Tycho.Axon.attach/2`).
-    A new run (`:start` event) starts over, so give it `run:` when several runs train in
-    the same notebook.
+    A new run (`:start` event) starts over. It follows one training at a time, and says
+    which one it leaves out: give it `run:` to pick one when several train at once.
 
     `new/1`, without a model, follows the `:examples` events instead: the predictions
     are computed by the training itself, in another framework (the Python package's
@@ -50,6 +50,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "examples.js"
 
     alias Tycho.{Examples, Text}
+    alias Tycho.Kino.Follow
 
     @flush 200
     @shown_features 8
@@ -98,8 +99,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         Keyword.get(opts, :id, :tycho_examples),
         fn _measurements, meta ->
           case meta do
-            %{type: :start} -> Kino.JS.Live.cast(widget, :start)
-            %{type: :examples} -> Kino.JS.Live.cast(widget, {:examples, meta})
+            %{type: type} when type in [:start, :done] -> follow(widget, meta, nil)
+            %{type: :examples} -> follow(widget, meta, meta)
             _ -> :ok
           end
         end,
@@ -163,20 +164,21 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         id,
         fn _measurements, meta ->
           case meta do
-            %{type: :start} ->
-              Kino.JS.Live.cast(widget, :start)
-
-            %{type: :epoch, params: params} ->
-              Kino.JS.Live.cast(widget, {:epoch, Map.get(meta, :epoch), params})
-
-            _ ->
-              :ok
+            %{type: type} when type in [:start, :done] -> follow(widget, meta, nil)
+            %{type: :epoch, params: params} -> follow(widget, meta, params)
+            _ -> :ok
           end
         end,
         Tycho.Kino.Assets.listening(widget, opts)
       )
 
       widget
+    end
+
+    # What the widget needs to know which training an event is of, and what it carries.
+    defp follow(widget, meta, data) do
+      brief = Map.take(meta, [:type, :run, :epoch])
+      Kino.JS.Live.cast(widget, {:event, brief, self(), data})
     end
 
     # The events say which rows of the data they are about, and not how many it has.
@@ -251,7 +253,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          pending: [],
          stats: nil,
          scheduled: false,
-         error: nil
+         error: nil,
+         follow: Follow.new(),
+         left: nil
        )}
     end
 
@@ -263,20 +267,50 @@ if Code.ensure_loaded?(Kino.JS.Live) do
        Map.merge(ctx.assigns.client, %{
          columns: columns,
          stats: ctx.assigns.stats,
-         error: ctx.assigns.error
+         error: ctx.assigns.error,
+         left: ctx.assigns.left
        }), ctx}
     end
 
     @impl true
-    def handle_cast(:start, ctx) do
-      broadcast_event(ctx, "reset", %{})
-      {:noreply, assign(ctx, observations: [], pending: [], stats: nil, error: nil)}
+    def handle_cast({:event, meta, pid, data}, ctx) do
+      # What examples were seen in an epoch is that epoch, for which training it is.
+      seen = if meta.type == :examples, do: %{meta | type: :epoch}, else: meta
+
+      case Follow.event(ctx.assigns.follow, seen, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          left = Follow.left_out(name, follow)
+          broadcast_event(ctx, "left", %{text: left})
+          {:noreply, assign(ctx, follow: follow, left: left)}
+
+        {:keep, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> take(meta, data)}
+
+        # Another training, or the same one going on from an epoch: it starts over.
+        {_clear_or_goes_on, follow} ->
+          broadcast_event(ctx, "reset", %{})
+
+          ctx =
+            assign(ctx,
+              follow: follow,
+              left: nil,
+              observations: [],
+              pending: [],
+              stats: nil,
+              error: nil
+            )
+
+          {:noreply, take(ctx, meta, data)}
+      end
     end
 
-    def handle_cast({:examples, meta}, ctx) do
+    defp take(ctx, %{type: :examples}, meta) do
       case Examples.from_event(meta) do
         nil ->
-          {:noreply, ctx}
+          ctx
 
         {labels, indices, obs} ->
           a = ctx.assigns
@@ -307,23 +341,23 @@ if Code.ensure_loaded?(Kino.JS.Live) do
               )
             end
 
-          {:noreply, add(ctx, obs)}
+          add(ctx, obs)
       end
     end
 
-    def handle_cast({:epoch, epoch, params}, ctx) do
-      try do
-        obs =
-          params
-          |> ctx.assigns.predict.(ctx.assigns.x)
-          |> Examples.observe(ctx.assigns.labels)
-          |> Map.put(:epoch, epoch)
+    defp take(ctx, %{type: :epoch} = meta, params) when params != nil do
+      obs =
+        params
+        |> ctx.assigns.predict.(ctx.assigns.x)
+        |> Examples.observe(ctx.assigns.labels)
+        |> Map.put(:epoch, Map.get(meta, :epoch))
 
-        {:noreply, add(ctx, obs)}
-      rescue
-        e -> {:noreply, fail(ctx, Exception.message(e))}
-      end
+      add(ctx, obs)
+    rescue
+      e -> fail(ctx, Exception.message(e))
     end
+
+    defp take(ctx, _meta, _data), do: ctx
 
     @impl true
     def handle_info(:flush, ctx) do

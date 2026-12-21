@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+* Two trainings at once under the same name, or both without one, were taken for one in
+  the widgets that follow one training: their epochs were mixed in the same charts. They
+  are now told apart by the process that trains them: a widget follows one, leaves the
+  other out and says so ("a trains twice at the same time"). Trainings relayed from
+  Python come through one process, and still need names of their own.
+* `Tycho.Kino.Calibration`, `Threshold`, `Slices`, `Health`, `Examples`, `Performance`,
+  `Diagnosis` and `Regression` listened to every training at once: two at the same time
+  gave one panel of both (40 epochs for two trainings of 20). They now follow one, as
+  the other panels do, and say which one they leave out. `Tycho.Kino.Progress` also
+  leaves out a second training under the name it shows.
+* `Tycho.Kino.Compare`: two trainings at once under one name were drawn as one run, with
+  the epochs of both; each now has a line, the second as `"a (2)"`. With several runs at
+  once, the table could also end on an older state than the last epoch.
+* `Tycho.Kino.Generations`: once the evolution it showed ended, it took up another one
+  that had been left out, halfway through. That one now stays out until it starts over.
+* `Tycho.Kino.LRFinder`: two range tests at once were drawn on one chart. It now follows
+  one, and says it leaves the other out.
+* `Tycho.Seeds.run/3`: two comparisons at once without an `:id` heard each other's runs,
+  and their results mixed both. Their run names now differ, as those of two searches do.
+  Two searches, or two comparisons, at once under one `:id` crashed with a `MatchError`
+  or heard each other: they now raise a clear error. `Tycho.listen/3` called from two
+  processes at once with one id could crash: the last one stays.
 * `Tycho.Race`: a run was stuck when it settled, and its kind came from the sign of the
   curvature alone. A run that only slowed down, SGD or Adagrad crawling along a flat
   valley, LAMB with its steps shrinking near the origin, or Adam pressed against a slope

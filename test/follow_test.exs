@@ -62,4 +62,34 @@ defmodule Tycho.Kino.FollowTest do
 
     assert what == [{:leave, nil}, :clear, :keep, :goes_on, :clear]
   end
+
+  test "two trainings at once under one name, or none, are told apart by their process" do
+    {a, b} = {process(), process()}
+
+    for run <- ["a", nil] do
+      {what, f} =
+        events(Follow.new(), [
+          {[type: :start, run: run], a},
+          {[type: :start, run: run], b},
+          {[type: :epoch, run: run], b},
+          {[type: :epoch, run: run], a},
+          {[type: :done, run: run], a},
+          {[type: :epoch, run: run], b},
+          {[type: :done, run: run], b}
+        ])
+
+      assert what == [
+               :clear,
+               {:leave, {:twin, run}},
+               {:leave, nil},
+               :keep,
+               :keep,
+               {:leave, nil},
+               {:leave, nil}
+             ]
+
+      assert f.pid == a
+      assert Follow.left_out({:twin, run}, f) =~ "trains twice at the same time"
+    end
+  end
 end

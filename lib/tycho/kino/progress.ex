@@ -29,7 +29,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     It follows one training at a time: the run named in `:run`, or else the latest one that
     started. Another training at the same time is left out, even once the one it shows
-    ends (a new one that starts is shown). The buttons control the run it shows.
+    ends (a new one that starts is shown); so is one under the same name from another
+    process. The buttons control the run it shows.
 
     Options:
       * `:total`: number of epochs or generations, when the events do not say it;
@@ -80,7 +81,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             Kino.JS.Live.cast(
               widget,
               {:event, time(meta), measurements,
-               Map.drop(meta, [:params, :gradients, :fitness, :checkpoint])}
+               Map.drop(meta, [:params, :gradients, :fitness, :checkpoint]), self()}
             )
           end
 
@@ -103,11 +104,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp time(_meta), do: now()
 
     @doc false
-    # Pure state transition, so it can be tested without a browser.
-    def apply_event(state, t, measurements, %{type: :start} = meta) do
+    # Pure state transition, so it can be tested without a browser. `pid` is the process the
+    # event came from (`nil`: unknown).
+    def apply_event(state, t, measurements, meta, pid \\ nil)
+
+    def apply_event(state, t, measurements, %{type: :start} = meta, pid) do
       %{
         fresh(state.fixed_total)
         | run: meta[:run] || state.run,
+          pid: pid,
           status: "running",
           started: t,
           total: state.fixed_total || positive(meta[:epochs]),
@@ -117,10 +122,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       |> metrics(measurements)
     end
 
-    def apply_event(state, t, measurements, meta) do
+    def apply_event(state, t, measurements, meta, pid) do
       run = meta[:run]
 
       cond do
+        # Under the same name, from another process while the one shown trains: a second
+        # training, which would be mixed with the first. Left out, as one beside it is.
+        twin?(state, run, pid, meta) ->
+          %{state | twins: MapSet.put(state.twins, pid)}
+
         same_run?(state.run, run) or state.status == "waiting" ->
           event(%{state | run: run || state.run}, t, measurements, meta)
 
@@ -136,6 +146,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           %{state | beside: MapSet.put(state.beside, name(run))}
       end
     end
+
+    defp twin?(state, run, pid, meta) do
+      Map.get(meta, :type) in [:step, :epoch, :generation, :done] and is_pid(pid) and
+        is_pid(state.pid) and pid != state.pid and same_run?(state.run, run) and
+        (MapSet.member?(state.twins, pid) or (state.status == "running" and alive?(state.pid)))
+    end
+
+    # A training in another node is taken as alive: it says when it ends.
+    defp alive?(pid) when node(pid) == node(), do: Process.alive?(pid)
+    defp alive?(_), do: true
 
     defp name(run) when is_atom(run) and run != nil, do: Atom.to_string(run)
     defp name(run), do: run
@@ -258,7 +278,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         changes: [],
         checkpoints: [],
         # The runs heard of while it followed another one.
-        beside: MapSet.new()
+        beside: MapSet.new(),
+        # The process its start came from, and others under the same name.
+        pid: nil,
+        twins: MapSet.new()
       }
     end
 
@@ -386,8 +409,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def handle_connect(ctx), do: {:ok, view(ctx.assigns.state, now()), ctx}
 
     @impl true
-    def handle_cast({:event, t, measurements, meta}, ctx) do
-      state = apply_event(ctx.assigns.state, t, measurements, meta)
+    def handle_cast({:event, t, measurements, meta, pid}, ctx) do
+      state = apply_event(ctx.assigns.state, t, measurements, meta, pid)
       broadcast_event(ctx, "state", view(state, now()))
       {:noreply, assign(ctx, state: state)}
     end

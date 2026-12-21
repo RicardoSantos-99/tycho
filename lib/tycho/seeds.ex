@@ -80,7 +80,8 @@ defmodule Tycho.Seeds do
       them together, see "Many configurations"); `:resamples`: no longer used (the
       intervals were a bootstrap; they are Student's t), accepted as it was;
     * `:max_concurrency`: runs at the same time (default 1);
-    * `:id`: a name for this comparison, in its events and run names.
+    * `:id`: a name for this comparison, in its events and run names. Two comparisons at
+      the same time need ids of their own, or none.
 
   ## Result
 
@@ -126,9 +127,20 @@ defmodule Tycho.Seeds do
     id = Keyword.get(opts, :id, make_ref())
     pick = value_option(Keyword.get(opts, :value, :last))
 
+    # Two comparisons under one id would hear each other's runs.
+    if Tycho.hold({__MODULE__, id}) == :held,
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Seeds.run/3: id: #{inspect(id)} is the id of a comparison running now; " <>
+            "give each comparison at the same time its own"
+        )
+
+    prefix = run_prefix(id)
+
     jobs =
       for seed <- seeds, {name, config} <- configs do
-        %{config: name, value: config, seed: seed, run: run_name(id, name, seed)}
+        %{config: name, value: config, seed: seed, run: "#{prefix}#{name} seed #{seed}"}
       end
 
     by_run = Map.new(jobs, &{&1.run, &1})
@@ -165,6 +177,7 @@ defmodule Tycho.Seeds do
         {one_metric(runs), Agent.get(state, & &1.mode)}
       after
         Tycho.stop(listener)
+        Tycho.let_go({__MODULE__, id})
         Agent.stop(state)
       end
 
@@ -229,8 +242,15 @@ defmodule Tycho.Seeds do
   defp value_option(v),
     do: raise(ArgumentError, "value must be :last or :best, got: #{inspect(v)}")
 
-  defp run_name(id, name, seed) when is_reference(id), do: "#{name} seed #{seed}"
-  defp run_name(id, name, seed), do: "#{id} #{name} seed #{seed}"
+  # "adam seed 1"; when another comparison without an `:id` is running, which would hear
+  # the same names, "seeds N adam seed 1". Each holds its id from before the names are
+  # chosen, so two that start together each see the other.
+  defp run_prefix(id) when is_reference(id) do
+    others = Tycho.holders(&match?({__MODULE__, ref} when is_reference(ref) and ref != id, &1))
+    if others == [], do: "", else: "seeds #{:erlang.unique_integer([:positive])} "
+  end
+
+  defp run_prefix(id), do: "#{id} "
 
   defp metric_name(:auto), do: "auto"
   defp metric_name(metric), do: to_string(metric)

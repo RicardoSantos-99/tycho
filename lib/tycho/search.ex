@@ -63,7 +63,8 @@ defmodule Tycho.Search do
       training calls `Tycho.Control.check(run)` after each epoch event, and says how many
       epochs it has in its `:start` event, for `:prune_warmup` (a `Tycho.Loop` does both).
       Default `false`;
-    * `:id`: a name for this search, in its events (default: a reference).
+    * `:id`: a name for this search, in its events (default: a reference). Two searches at
+      the same time need ids of their own, or none.
 
   ## Result
 
@@ -104,6 +105,15 @@ defmodule Tycho.Search do
     mode = given || default_mode(metric)
     id = Keyword.get(opts, :id, make_ref())
     prune = prune_options(opts)
+
+    # Two searches under one id would hear each other's trials.
+    if Tycho.hold({__MODULE__, id}) == :held,
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Search.run/3: id: #{inspect(id)} is the id of a search running now; give " <>
+            "each search at the same time its own"
+        )
 
     configs =
       sample(space, trials, Keyword.get(opts, :sampler, :random), Keyword.get(opts, :seed, 0))
@@ -152,6 +162,7 @@ defmodule Tycho.Search do
          Agent.get(state, & &1.mode)}
       after
         Tycho.stop(listener)
+        Tycho.let_go({__MODULE__, id})
         Agent.stop(state)
       end
 

@@ -266,4 +266,28 @@ defmodule Tycho.Kino.ProgressTest do
     assert Tycho.Control.status("5") == :pause
     Tycho.Control.reset("5")
   end
+
+  test "a second training under the same name, from another process, is left out" do
+    {a, b} =
+      {spawn(fn -> Process.sleep(:infinity) end), spawn(fn -> Process.sleep(:infinity) end)}
+
+    on_exit(fn -> Enum.each([a, b], &Process.exit(&1, :kill)) end)
+
+    epoch = fn s, pid, n, loss ->
+      Progress.apply_event(s, n, %{"loss" => loss}, %{type: :epoch, epoch: n, run: "p"}, pid)
+    end
+
+    s = Progress.fresh(nil)
+    s = Progress.apply_event(s, 0, %{}, %{type: :start, epochs: 4, run: "p"}, a)
+    s = Progress.apply_event(s, 0, %{}, %{type: :start, epochs: 4, run: "p"}, b)
+    s = s |> epoch.(a, 0, 9.0) |> epoch.(b, 0, 1.0) |> epoch.(a, 1, 9.0)
+    assert s.epoch == 0 and s.metrics["loss"] == 1.0
+
+    # Its end is not the end of the one shown, nor are its epochs once that one ends.
+    s = Progress.apply_event(s, 2, %{}, %{type: :done, status: :completed, run: "p"}, a)
+    assert s.status == "running"
+    s = Progress.apply_event(s, 3, %{}, %{type: :done, status: :completed, run: "p"}, b)
+    s = epoch.(s, a, 2, 9.0)
+    assert s.status == "done" and s.metrics["loss"] == 1.0
+  end
 end

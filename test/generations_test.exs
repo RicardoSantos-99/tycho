@@ -80,13 +80,20 @@ defmodule Tycho.Kino.GenerationsTest do
     assert h == [{0, 0.0}, {1, 1.0}, {2, 2.0}]
     assert left =~ "b trains at the same time as a"
 
-    # Once the first is gone, the next is shown.
+    # Once the first is gone, the one left out is not taken up halfway: its first
+    # generations would be missing.
     Process.exit(a, :kill)
     Process.sleep(20)
     Tycho.Genetic.generation(2, [9.0], run: "b")
     Tycho.Genetic.generation(3, [9.5], run: "b")
     Process.sleep(100)
-    assert history(w) == {[{2, 9.0}, {3, 9.5}], nil}
+    {h, _} = history(w)
+    assert h == [{0, 0.0}, {1, 1.0}, {2, 2.0}]
+
+    # The next evolution is shown.
+    for g <- 0..1, do: Tycho.Genetic.generation(g, [3.0 + g], run: "b")
+    Process.sleep(100)
+    assert history(w) == {[{0, 3.0}, {1, 4.0}], nil}
     Tycho.stop(:test_generations_two)
   end
 end

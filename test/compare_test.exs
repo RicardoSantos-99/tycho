@@ -147,4 +147,53 @@ defmodule Tycho.Kino.CompareTest do
 
     Tycho.stop(:test_compare)
   end
+
+  test "two trainings at once under one name get a line each" do
+    [_, table] = Compare.new(id: :test_compare_twins, metrics: ["loss"]).items
+    parent = self()
+
+    train = fn loss ->
+      spawn_link(fn ->
+        Tycho.emit(%{}, %{type: :start, run: "a"})
+        send(parent, {:started, self()})
+
+        for epoch <- 0..2 do
+          receive do: (:go -> :ok)
+          Tycho.emit(%{"loss" => loss}, %{type: :step, step: epoch, run: "a"})
+          Tycho.emit(%{}, %{type: :epoch, epoch: epoch, run: "a", step: epoch})
+          send(parent, :done)
+        end
+
+        receive do: (:end -> :ok)
+        Tycho.emit(%{}, %{type: :done, status: :completed, run: "a"})
+        send(parent, :ended)
+      end)
+    end
+
+    first = train.(1.0)
+    assert_receive {:started, ^first}
+    second = train.(2.0)
+    assert_receive {:started, ^second}
+
+    for _ <- 0..2, pid <- [first, second] do
+      send(pid, :go)
+      assert_receive :done
+    end
+
+    text = table(table)
+    assert text =~ ~r/\| a \| - \| 3 \| 1(\.0)? \|/
+    assert text =~ ~r/\| a \(2\) \| - \| 3 \| 2(\.0)? \|/
+
+    for pid <- [first, second] do
+      send(pid, :end)
+      assert_receive :ended
+    end
+
+    # Once both ended, the name is free: trained again, it replaces the first line.
+    Tycho.emit(%{}, %{type: :start, run: "a"})
+    Tycho.emit(%{"loss" => 3.0}, %{type: :step, step: 0, run: "a"})
+    Tycho.emit(%{}, %{type: :epoch, epoch: 0, run: "a", step: 0})
+    assert table(table) =~ ~r/\| a \| - \| 1 \| 3(\.0)? \|/
+    Tycho.stop(:test_compare_twins)
+  end
 end

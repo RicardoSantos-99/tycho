@@ -21,7 +21,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       threshold. With a rare class the accuracy hardly moves, and this does.
 
     An epoch slider goes back in time. It needs the weights in the epoch events (the default of
-    `Tycho.Axon.attach/2`).
+    `Tycho.Axon.attach/2`). It follows one training at a time, and says which one it leaves out.
 
     It is for two classes, or for one class against all the others (`class:`).
 
@@ -40,6 +40,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS.Live
     use Tycho.Kino.Assets, "threshold.js"
 
+    alias Tycho.Kino.Follow
     alias Tycho.Threshold
 
     @who "Tycho.Kino.Threshold.new/4"
@@ -116,12 +117,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         Keyword.get(opts, :id, :tycho_threshold),
         fn _measurements, meta ->
           case meta do
-            %{type: :start} ->
-              Tycho.Kino.Relay.cast(relay, :start)
+            %{type: type} when type in [:start, :done] ->
+              Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
 
             %{type: :epoch, params: params} ->
-              message = {:epoch, meta[:epoch], params}
-              Tycho.Kino.Relay.cast(relay, message, {:epoch, meta[:run]})
+              message = {:event, brief(meta), self(), params}
+              Tycho.Kino.Relay.cast(relay, message, {:epoch, meta[:run], self()})
 
             _ ->
               :ok
@@ -147,22 +148,43 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp values(share), do: [share]
 
     @impl true
-    def init(opts, ctx), do: {:ok, ctx |> assign(opts) |> assign(history: [], key: 0, error: nil)}
+    def init(opts, ctx) do
+      {:ok,
+       ctx
+       |> assign(opts)
+       |> assign(history: [], key: 0, error: nil, follow: Follow.new(), left: nil)}
+    end
 
     @impl true
     def handle_connect(ctx) do
       a = ctx.assigns
       epochs = a.history |> Enum.reverse() |> Enum.map(& &1.view)
-      {:ok, Map.merge(a.client, %{epochs: epochs, error: a.error}), ctx}
+      {:ok, Map.merge(a.client, %{epochs: epochs, error: a.error, left: a.left}), ctx}
     end
 
     @impl true
-    def handle_cast(:start, ctx) do
-      broadcast_event(ctx, "reset", %{})
-      {:noreply, assign(ctx, history: [], error: nil)}
+    def handle_cast({:event, meta, pid, params}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          left = Follow.left_out(name, follow)
+          broadcast_event(ctx, "left", %{text: left})
+          {:noreply, assign(ctx, follow: follow, left: left)}
+
+        {:keep, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> epoch(meta, params)}
+
+        # Another training, or the same one going on from an epoch: it starts over.
+        {_clear_or_goes_on, follow} ->
+          broadcast_event(ctx, "reset", %{})
+          ctx = assign(ctx, follow: follow, left: nil, history: [], error: nil)
+          {:noreply, epoch(ctx, meta, params)}
+      end
     end
 
-    def handle_cast({:epoch, epoch, params}, ctx) do
+    defp epoch(ctx, %{type: :epoch, epoch: epoch}, params) when params != nil do
       a = ctx.assigns
       rows = params |> a.predict.(a.x) |> Threshold.rows!(a.labels, a.opts)
 
@@ -190,16 +212,19 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       broadcast_event(ctx, "epoch", %{view: view})
       snap = %{view: view, key: a.key, rows: packed(rows)}
 
-      {:noreply,
-       ctx
-       |> update(:history, &Tycho.History.push(&1, snap, a.max_history))
-       |> assign(key: a.key + 1, error: nil)}
+      ctx
+      |> update(:history, &Tycho.History.push(&1, snap, a.max_history))
+      |> assign(key: a.key + 1, error: nil)
     rescue
       e ->
         message = Exception.message(e)
         broadcast_event(ctx, "error", %{message: message})
-        {:noreply, assign(ctx, error: message)}
+        assign(ctx, error: message)
     end
+
+    defp epoch(ctx, _meta, _params), do: ctx
+
+    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])
 
     @impl true
     def handle_event("choose", %{"key" => key, "goal" => name, "values" => values}, ctx) do

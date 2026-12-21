@@ -98,10 +98,70 @@ defmodule Tycho do
     replaced = for %{id: ^handler, config: {_, _, f}} <- :telemetry.list_handlers(@event), do: f
     :telemetry.detach(handler)
     config = {fun, filter, Keyword.get(opts, :replaced)}
-    :ok = :telemetry.attach(handler, @event, &__MODULE__.__dispatch__/4, config)
+    attach(handler, config)
     for f <- replaced, f != nil, do: f.()
     :ok
   end
+
+  # Two processes may register the same id at once: the last one stays, as one after the
+  # other.
+  defp attach(handler, config) do
+    case :telemetry.attach(handler, @event, &__MODULE__.__dispatch__/4, config) do
+      :ok ->
+        :ok
+
+      {:error, :already_exists} ->
+        :telemetry.detach(handler)
+        attach(handler, config)
+    end
+  end
+
+  @held [:tycho, :held]
+
+  @doc false
+  # Marks `key` as taken by this process while it runs (a search or a comparison of seeds
+  # under one id), so that another one at the same time can tell. `:ok`, or `:held` when a
+  # live process holds it; one that ended without letting go holds nothing.
+  def hold(key) do
+    me = self()
+
+    case :telemetry.attach({:tycho_held, key}, @held, &__MODULE__.__held__/4, me) do
+      :ok ->
+        :ok
+
+      {:error, :already_exists} ->
+        case holders(&(&1 == key)) do
+          [pid] when pid != me ->
+            :held
+
+          [^me] ->
+            :ok
+
+          _gone ->
+            :telemetry.detach({:tycho_held, key})
+            hold(key)
+        end
+    end
+  end
+
+  @doc false
+  def let_go(key), do: :telemetry.detach({:tycho_held, key})
+
+  @doc false
+  # The live processes that hold a key for which `pick?` is true.
+  def holders(pick?) do
+    for %{id: {:tycho_held, key}, config: pid} <- :telemetry.list_handlers(@held),
+        pick?.(key),
+        alive?(pid),
+        do: pid
+  end
+
+  @doc false
+  def __held__(_event, _measurements, _metadata, _pid), do: :ok
+
+  # A process in another node is taken as alive.
+  defp alive?(pid) when node(pid) == node(), do: Process.alive?(pid)
+  defp alive?(_pid), do: true
 
   @doc "Removes the listeners registered with `id`, for every run."
   def stop(id) do

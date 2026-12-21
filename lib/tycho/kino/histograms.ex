@@ -124,7 +124,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           _measurements, %{type: :epoch, params: params} = meta ->
             weights = {params, Map.get(meta, :gradients)}
             # A key per run: those of one do not take the place of another's.
-            key = {:epoch, Map.get(meta, :run)}
+            key = {:epoch, Map.get(meta, :run), self()}
             Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), weights}, key)
 
           _measurements, %{type: type} = meta when type in [:start, :done] ->
