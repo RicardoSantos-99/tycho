@@ -18,8 +18,8 @@ defmodule Tycho.WhatIf do
       Tycho.WhatIf.ask(fork, [learning_rate: 3.0e-4], at: 12, epochs: 3, seeds: 3)
       Tycho.Kino.WhatIf.new(fork, model: model, examples: {x_val, y_val})
 
-  At the end of epoch 12 of "base", six branches start from its state: three with the
-  learning rate of 3.0e-4 (the **treatment**) and three without a change (the
+  At the end of the thirteenth epoch of "base" (`at:` counts from 0; the panels say "epoch
+  13"), six branches start from its state: three with the learning rate of 3.0e-4 (the **treatment**) and three without a change (the
   **placebo**), each trained 3 epochs. Seed 1 of the treatment and seed 1 of the
   placebo see the same batches in the same order, with the same dropout masks: the
   only difference between them is the change. Between seeds, the order and the masks

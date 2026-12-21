@@ -76,7 +76,7 @@ they are told apart by not being between 0 and 1.
 On the validation set, a long training often goes like this: the accuracy rises, then
 flattens; the NLL falls, then climbs back. From that point the training keeps lowering
 its own loss by making its probabilities more extreme, not by being right more often.
-The widget says from which epoch ("Confidence outgrew correctness from epoch 4").
+The widget says from which epoch ("Confidence outgrew correctness from epoch 5").
 
 It is told when the NLL is 10% above its lowest and the rise shows across ten parts of the rows.
 When a few rows made most of it, it is a note that says "may have". In 480 trainings on public data

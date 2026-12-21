@@ -129,7 +129,7 @@ download MNIST through `scidata`).
 **Data, speed and outputs**
 
 * [`data_check`](notebooks/data_check.livemd) (*EXLA*): a table with the usual accidents, fixed before training.
-* [`performance`](notebooks/performance.livemd) (*EXLA*): a CNN waiting 97% of the time for its data.
+* [`performance`](notebooks/performance.livemd) (*EXLA*): a CNN waiting over 90% of the time for its data.
 * [`samples`](notebooks/samples.livemd) (*EXLA*): answers and reconstructions, epoch by epoch.
 
 **How it learns**
@@ -152,7 +152,7 @@ download MNIST through `scidata`).
 * [`calibration`](notebooks/calibration.livemd) (*EXLA*): confidence that outgrows accuracy, and its fix.
 * [`threshold`](notebooks/threshold.livemd) (*EXLA*): 1 fraud in 50: choosing the threshold by cost.
 * [`regression`](notebooks/regression.livemd) (*EXLA*): house prices: a capped target and a leak.
-* [`forks`](notebooks/forks.livemd) (*EXLA*): a training forked into three at epoch 4.
+* [`forks`](notebooks/forks.livemd) (*EXLA*): a training forked into three at epoch 5.
 * [`what_if`](notebooks/what_if.livemd): would another change have helped, or was it chance?.
 * [`loss_spikes`](notebooks/loss_spikes.livemd): three rows with an extra zero, found by their spikes.
 

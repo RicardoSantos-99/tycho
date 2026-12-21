@@ -10,7 +10,7 @@ Tycho.Kino.Performance.new(batch_size: 64)
 loop |> Tycho.Axon.attach(every: 10) |> Axon.Loop.run(data, init, epochs: 10)
 ```
 
-![97% of each step spent waiting for the next batch](images/performance.png)
+![93% of each step spent waiting for the next batch](images/performance.png)
 
 `Tycho.Axon.attach/2` times every step from Axon's own events (`timing: false` turns
 it off); the widget shows:

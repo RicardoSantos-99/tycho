@@ -35,9 +35,9 @@ defmodule Tycho.Fork do
       fork = Tycho.Fork.start(loop, keep: [best: 1, after: 3])
       Tycho.Loop.run(loop)
 
-  After epoch 5 of "base", two branches start from its state: "base › learning_rate=3.0e-4"
-  and "base › learning_rate=0.003", while "base" goes on unchanged. Three epochs later
-  the rule keeps the best of the three by the validation loss and stops the others.
+  At the end of the sixth epoch of "base" (`at:` counts from 0; the panels say "epoch 6"), two
+  branches start from its state: "base › learning_rate=3.0e-4" and "base › learning_rate=0.003",
+  while "base" goes on unchanged. Three epochs later the rule keeps the best of the three by the validation loss and stops the others.
 
   ## The branches
 

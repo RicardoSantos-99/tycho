@@ -9,7 +9,7 @@ die. Two widgets look for the signs.
 Tycho.Kino.Health.new(model: model, inputs: x, halt_on: [:nan, :diverging])
 ```
 
-![The health panel: dead ReLUs, vanishing gradients and a loss that stopped improving, each with what to try](images/health.png)
+![The health panel: dead ReLUs, vanishing gradients and a training loss that went up, each with what to try](images/health.png)
 
 A list of problems as they appear, each with when it started, what was seen and what to
 try: NaN, divergence, spikes, a noisy loss, a plateau, overfitting, exploding or

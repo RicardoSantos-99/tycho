@@ -107,9 +107,10 @@ build.(%{})
 
 ![Three branches forked from the same epoch of a training](images/fork.png)
 
-At the end of epoch 4 of "base", its state is copied into two new trainings, "base ›
-learning_rate=0.001" and "base › optimizer=sgd", which start at epoch 5 while the base
-goes on. Each is a process of its own: they train at the same time, sharing the machine.
+At the end of the fifth epoch of "base" (`at:` counts from 0, as the events do; the panels
+count from 1 and say "forked at 5"), its state is copied into two new trainings, "base ›
+learning_rate=0.001" and "base › optimizer=sgd", which go on from there beside the base.
+Each is a process of its own: they train at the same time, sharing the machine.
 
 * **The loop of a branch** is `build.(variant)`: the training as a function of the
   choices that can change. A branch of a branch adds its change to its parent's.
@@ -159,9 +160,9 @@ Tycho.Kino.WhatIf.new(fork, changes: [[learning_rate: 3.0e-4]], model: model, ex
 
 ![A change against placebo branches, with the verdict: it made the loss worse in five of five pairs](images/what_if.png)
 
-`Tycho.WhatIf` asks the fork for an experiment: at the end of epoch 12, three branches
-with the change (the treatment) and three without it (the placebo) start from the same
-state and train 3 epochs.
+`Tycho.WhatIf` asks the fork for an experiment: at the end of the thirteenth epoch
+(`at: 12`, counted from 0; "epoch 13" in the panel), three branches with the change (the
+treatment) and three without it (the placebo) start from the same state and train 3 epochs.
 
 * **Pairs.** Seed 1 of the treatment and seed 1 of the placebo see the same batches in
   the same order, with the same dropout masks: within a pair, only the change differs.
