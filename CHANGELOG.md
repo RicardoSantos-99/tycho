@@ -505,9 +505,9 @@
   own error: they now say that there is nothing to measure.
 * `Tycho.Health`: with NaN outputs, whose largest is always the first class, it warned that
   the answers were worse than the most common class. With a loss that is NaN over weights
-  that are still numbers (one bad batch whose update was left out, and the mean of the
-  epoch's loss stays NaN), it said the weights were NaN too: it now says that the training
-  goes on. It no longer says that the training loss is a number once it is not.
+  that are still numbers (one bad batch whose update was left out, after which the loss of
+  Axon is NaN until the training ends), it said the weights were NaN too: it now says that
+  the training goes on. It no longer says that the training loss is a number once it is not.
 * `Tycho.Landscape`: with weights of a training that diverges, near 1e18, or very small
   ones, near 1e-25, the plane said it captured 0% of the movement: the squares did not fit
   in a float.
