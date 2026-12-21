@@ -35,7 +35,8 @@ defmodule Tycho.Landscape do
       to the size of the weights (the "filter normalization" of Li et al.), so the
       surface can be compared between networks: a narrow valley is a sharp minimum, a
       wide one a flat minimum. Paths barely show on it: random directions are almost
-      orthogonal to the training. Biases and other vectors are kept fixed.
+      orthogonal to the training. Biases and other vectors are kept fixed, so weights with
+      no tensor of two or more axes have no random plane.
 
   ## Trajectories
 
@@ -63,6 +64,18 @@ defmodule Tycho.Landscape do
     * `:seed`: for the random directions (default 0);
     * `:on_progress`: `fn done, total -> ... end`, called after each row of the grid.
 
+  Options that make no sense (a resolution under 2, a negative margin, a loss Axon does
+  not have) raise before any work.
+
+  A cross entropy (`:binary_cross_entropy`, `:categorical_cross_entropy`) after the
+  sigmoid or softmax that ends the model is computed from the scores before it, as Axon
+  does in training: from the probabilities, Axon clips them, and the loss of a confident
+  mistake would be capped (at about 16 for the binary one).
+
+  A PCA plane needs at least 3 epochs that moved: with fewer, the plane is random
+  (`plane` in the result says which). If the weights moved along a straight line, the
+  second direction is a random one across it.
+
   ## Result
 
   `%{plane, a, b, loss, explained, origin, runs, skipped, broken}`: `a` and `b` are the grid
@@ -84,6 +97,7 @@ defmodule Tycho.Landscape do
 
   @doc "Computes the landscape (see the moduledoc)."
   def compute(trajectories, opts) do
+    check!(opts)
     evaluate = evaluator(opts)
     {runs, broken} = trajectories |> normalize() |> whole()
     {runs, skipped} = compatible(runs, opts)
@@ -118,6 +132,45 @@ defmodule Tycho.Landscape do
   end
 
   @doc false
+  # The options that make no sense, refused before any work.
+  def check!(opts) do
+    check(opts, :resolution, &(is_integer(&1) and &1 >= 2), "an integer of 2 or more")
+    check(opts, :margin, &(is_number(&1) and &1 >= 0), "a number of 0 or more")
+    check(opts, :span, &(is_number(&1) and &1 > 0), "a number above 0")
+    check(opts, :seed, &is_integer/1, "an integer")
+    check(opts, :plane, &(&1 in [:pca, :random]), ":pca or :random")
+    check(opts, :on_progress, &is_function(&1, 2), "a function of 2 arguments, done and total")
+
+    check(
+      opts,
+      :evaluate,
+      &is_function(&1, 1),
+      "a function of the weights, fn params -> loss end"
+    )
+
+    check(
+      opts,
+      :loss,
+      &((is_atom(&1) and Code.ensure_loaded?(Axon.Losses) and
+           function_exported?(Axon.Losses, &1, 3)) or is_function(&1, 2)),
+      "the name of a function of Axon.Losses or fn y, predicted -> loss end"
+    )
+
+    :ok
+  end
+
+  defp check(opts, key, ok?, what) do
+    case Keyword.fetch(opts, key) do
+      {:ok, value} ->
+        unless ok?.(value),
+          do: raise(ArgumentError, "#{key}: must be #{what}, got: #{inspect(value)}")
+
+      :error ->
+        :ok
+    end
+  end
+
+  @doc false
   def evaluator(opts) do
     case Keyword.fetch(opts, :evaluate) do
       {:ok, fun} when is_function(fun, 1) ->
@@ -126,22 +179,53 @@ defmodule Tycho.Landscape do
       :error ->
         model = opts[:model] || raise ArgumentError, "needs :model (or :evaluate)"
         {x, y} = opts[:data] || raise ArgumentError, "needs :data, a {x, y} tuple"
-        loss = loss_function(opts[:loss] || raise(ArgumentError, "needs :loss"))
+        Tycho.Args.same_rows!(x, y)
+        name = opts[:loss] || raise(ArgumentError, "needs :loss")
         {[x, y], rows} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, @samples))
+        {model, loss} = loss_function(model, name)
         predict = Tycho.Predict.run(model, rows)
         fn params -> loss.(y, predict.(params, x)) |> number() end
     end
   end
 
-  defp loss_function(name) when is_atom(name),
-    do: fn y, predicted -> apply(Axon.Losses, name, [y, predicted, [reduction: :mean]]) end
+  # A cross entropy after the sigmoid or softmax that ends the model is taken from the
+  # scores before it, as Axon does in training: from the probabilities, outside `defn`,
+  # Axon clips them, and the loss of a confident mistake was capped (at about 16 for the
+  # binary one) where training measures it whole.
+  @from_logits %{binary_cross_entropy: :sigmoid, categorical_cross_entropy: :softmax}
 
-  defp loss_function(fun) when is_function(fun, 2), do: fun
+  defp loss_function(model, name) when is_atom(name) do
+    case before(model, @from_logits[name]) do
+      nil ->
+        {model, fn y, p -> apply(Axon.Losses, name, [y, p, [reduction: :mean]]) end}
+
+      scores ->
+        {scores,
+         fn y, z -> apply(Axon.Losses, name, [y, z, [reduction: :mean, from_logits: true]]) end}
+    end
+  end
+
+  defp loss_function(model, fun) when is_function(fun, 2), do: {model, fun}
+
+  # The model without its last activation, when that activation is `op`.
+  defp before(%{__struct__: Axon, output: id, nodes: nodes} = model, op) when op != nil do
+    case nodes[id] do
+      %{op_name: ^op, parent: [parent]} -> %{model | output: parent}
+      _ -> nil
+    end
+  end
+
+  defp before(_model, _op), do: nil
 
   defp number(%Nx.Tensor{} = t), do: t |> Nx.mean() |> Nx.to_number()
-  defp number(n), do: n
+  defp number(n) when is_number(n) or n in [:nan, :infinity, :neg_infinity], do: n
 
-  defp finite(n) when is_float(n) or is_integer(n), do: n
+  defp number(other) do
+    raise ArgumentError,
+          "the loss must be a number or a tensor, got: #{inspect(other, limit: 5)}"
+  end
+
+  defp finite(n) when is_float(n) or is_integer(n), do: n * 1.0
   defp finite(_), do: nil
 
   ## Trajectories
@@ -226,6 +310,9 @@ defmodule Tycho.Landscape do
 
     [{_, [%{params: reference} | _]} | _] = runs
     spec = spec(reference)
+
+    if spec == [],
+      do: raise(ArgumentError, "the weights have no floating-point tensor to move along")
 
     {ok, skipped} =
       Enum.split_with(runs, fn {_, epochs} -> Enum.all?(epochs, &(spec(&1.params) == spec)) end)
@@ -322,7 +409,22 @@ defmodule Tycho.Landscape do
       {v1, l1} = power(gram, nil)
       {v2, l2} = power(gram, {v1, l1})
       d1 = unit(Nx.dot(Nx.transpose(centered), v1))
-      d2 = unit(orthogonal(Nx.dot(Nx.transpose(centered), v2), d1))
+
+      d2 =
+        if l2 > 1.0e-6 * total do
+          unit(orthogonal(Nx.dot(Nx.transpose(centered), v2), d1))
+        else
+          # The weights moved along a line: no second direction in the movement, so a
+          # random one across it (else the plane, and every coordinate on it, collapses).
+          {r, _} =
+            Nx.Random.normal(Nx.Random.key(Keyword.get(opts, :seed, 0)),
+              shape: Nx.shape(d1),
+              type: :f32
+            )
+
+          unit(orthogonal(r, d1))
+        end
+
       {:pca, Nx.stack([d1, d2], axis: 1), [l1 / total, max(l2, 0.0) / total]}
     end
   end
@@ -369,6 +471,12 @@ defmodule Tycho.Landscape do
   defp random(origin, spec, seed) do
     {columns, _} =
       Enum.map_reduce([1, 2], Nx.Random.key(seed), fn _, key -> direction(origin, spec, key) end)
+
+    if Enum.all?(spec, fn {_, shape} -> tuple_size(shape) < 2 end) do
+      raise ArgumentError,
+            "random directions move the tensors of two or more axes, filter by filter, " <>
+              "and these weights have none: use plane: :pca"
+    end
 
     Nx.stack(columns, axis: 1)
   end
@@ -434,13 +542,19 @@ defmodule Tycho.Landscape do
     n = Keyword.get(opts, :resolution, 31)
     margin = Keyword.get(opts, :margin, 0.3)
     points = for %{points: ps} <- paths, p <- ps, do: p
-    {range(Enum.map(points, & &1.a), margin, n), range(Enum.map(points, & &1.b), margin, n)}
+    as = Enum.min_max([0.0 | Enum.map(points, & &1.a)])
+    bs = Enum.min_max([0.0 | Enum.map(points, & &1.b)])
+    # A side never narrower than a fifth of the other: a path along a line still has a
+    # surface around it.
+    least = max(elem(as, 1) - elem(as, 0), elem(bs, 1) - elem(bs, 0)) / 5
+    least = if least > 1.0e-9, do: least, else: 1.0
+    {range(as, least, margin, n), range(bs, least, margin, n)}
   end
 
-  defp range(values, margin, n) do
-    {lo, hi} = Enum.min_max([0.0 | values])
-    extent = if hi - lo > 1.0e-9, do: hi - lo, else: 1.0
-    linspace(lo - margin * extent, hi + margin * extent, n)
+  defp range({lo, hi}, least, margin, n) do
+    extent = max(hi - lo, least)
+    middle = (lo + hi) / 2
+    linspace(middle - extent * (0.5 + margin), middle + extent * (0.5 + margin), n)
   end
 
   defp linspace(lo, hi, n), do: for(i <- 0..(n - 1), do: lo + (hi - lo) * i / (n - 1))

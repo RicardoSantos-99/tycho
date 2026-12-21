@@ -585,7 +585,7 @@ defmodule Tycho.BrowserTest do
         do: assert(broken.(kind) =~ "diverge", "#{kind} says nothing: #{broken.(kind)}")
 
     assert result["widgets"]["landscape-live"]["content"] =~
-             "Left out (weights NaN, infinite or too large): epoch 2, epoch 3, epoch 4, epoch 5, epoch 6."
+             "Left out (weights NaN, infinite or too large): epoch 3, epoch 4, epoch 5, epoch 6, epoch 7."
   end
 
   # The page was open when the cell ran again: it ends up as one opened after it.
@@ -926,6 +926,69 @@ defmodule Tycho.BrowserTest do
       assert said.(:slow) =~ "1 epoch was skipped while samples were being made"
       assert said.(:none) =~ "This training sends no weights"
       refute said.(:none) =~ "waiting for training"
+    end
+  end
+
+  test "the landscape counts epochs from 1 and says when a run trains twice at once",
+       %{tmp_dir: dir} do
+    model =
+      Axon.input("x", shape: {nil, 2})
+      |> Axon.dense(3, activation: :tanh)
+      |> Axon.dense(1, activation: :sigmoid)
+
+    {init, _} = Axon.build(model, seed: 0)
+    start = init.(Nx.template({1, 2}, :f32), Axon.ModelState.empty()).data
+    moved = fn s -> Nx.Defn.Composite.traverse(start, &Nx.add(&1, Nx.multiply(s, Nx.cos(&1)))) end
+    x = Nx.tensor([[0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]])
+    y = Nx.tensor([[1.0], [1.0], [0.0], [0.0]])
+
+    widgets = [
+      land: K.Landscape.new(model, x, y, loss: :binary_cross_entropy, resolution: 5, id: :land)
+    ]
+
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    me = self()
+
+    # Two trainings named the same, both alive: the second is left out.
+    train = fn s, epochs ->
+      spawn(fn ->
+        Tycho.emit(%{}, %{type: :start, run: "same", epoch: 0, params: moved.(s)})
+
+        for e <- epochs,
+            do:
+              Tycho.emit(%{}, %{
+                type: :epoch,
+                run: "same",
+                epoch: e,
+                params: moved.(s + 0.1 * (e + 1))
+              })
+
+        send(me, {:sent, self()})
+        receive do: (:end -> Tycho.emit(%{}, %{type: :done, run: "same"}))
+        send(me, {:ended, self()})
+      end)
+    end
+
+    one = train.(0.0, 0..2)
+    receive do: ({:sent, ^one} -> :ok)
+    # Messages of two processes may arrive in any order: the widget has seen the first.
+    :sys.get_state(widgets[:land].pid)
+    two = train.(3.0, 0..0)
+    receive do: ({:sent, ^two} -> :ok)
+    send(one, :end)
+    receive do: ({:ended, ^one} -> :ok)
+    send(two, :end)
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    assert last.land.result != nil
+    Tycho.stop(:land)
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = result["widgets"]["land-#{variant}"]["content"]
+      assert said =~ "up to epoch 3"
+      assert said =~ "same trains twice at the same time, and the second is not shown"
     end
   end
 

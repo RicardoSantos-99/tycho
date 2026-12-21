@@ -23,10 +23,16 @@ crosses, or two optimizers end in different minima. `plane: :random` uses random
 directions scaled to the weights instead, to compare the shape of minima between
 networks: a narrow valley is a sharp minimum, a wide one a flat minimum.
 
+Each run is one path, by its name: the same name trained again starts a new path, and a
+training resumed from an epoch continues it. Two trainings with the same name at the
+same time are not mixed: the second is left out, and a line under the title says so.
+Epochs count from 1.
+
 Each grid point is a forward pass over `:samples` rows (256 by default here), so the
 surface is computed in the background when a run ends. With EXLA it is much faster;
-lower `:resolution` or `:samples` for large models. `Tycho.Landscape.compute/2`
-does the same without Kino.
+lower `:resolution` or `:samples` for large models. The widget keeps the weights of at
+least 20 epochs per run (fewer tilt the plane), so for a large model that is 20 copies
+of its weights. `Tycho.Landscape.compute/2` does the same without Kino.
 
 ## Sharp or flat minimum
 

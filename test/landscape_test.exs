@@ -202,6 +202,117 @@ defmodule Tycho.LandscapeTest do
     assert Enum.all?(List.flatten(result.loss), &(is_float(&1) and &1 > 0))
     assert Enum.all?(hd(result.runs).points, &is_float(&1.loss))
   end
+
+  # Training measures a cross entropy from the scores before the last sigmoid or softmax;
+  # from the probabilities Axon clips them, and a confident mistake costs about 16 at most.
+  test "a cross entropy after a sigmoid or a softmax is measured as in training" do
+    binary = Axon.input("x", shape: {nil, 1}) |> Axon.dense(1, activation: :sigmoid)
+    categorical = Axon.input("x", shape: {nil, 1}) |> Axon.dense(2, activation: :softmax)
+    x = Nx.tensor([[1.0]])
+    sure = %{"dense_0" => %{"kernel" => Nx.tensor([[40.0]]), "bias" => Nx.tensor([0.0])}}
+
+    two = %{
+      "dense_0" => %{"kernel" => Nx.tensor([[0.0, 40.0]]), "bias" => Nx.tensor([0.0, 0.0])}
+    }
+
+    for {model, params, y, loss} <- [
+          {binary, sure, Nx.tensor([[0.0]]), :binary_cross_entropy},
+          {categorical, two, Nx.tensor([[1.0, 0.0]]), :categorical_cross_entropy}
+        ] do
+      evaluate = Landscape.evaluator(model: model, data: {x, y}, loss: loss)
+      assert_in_delta evaluate.(params), 40.0, 1.0e-3
+
+      trained =
+        Nx.Defn.jit(fn p ->
+          apply(Axon.Losses, loss, [y, Axon.predict(model, p, x), [reduction: :mean]])
+        end)
+
+      assert_in_delta evaluate.(params), Nx.to_number(trained.(params)), 1.0e-3
+    end
+
+    # A model that ends in something else keeps its own output.
+    linear = Axon.input("x", shape: {nil, 1}) |> Axon.dense(1)
+
+    evaluate =
+      Landscape.evaluator(model: linear, data: {x, Nx.tensor([[1.0]])}, loss: :mean_squared_error)
+
+    assert_in_delta evaluate.(sure), 39.0 ** 2, 1.0e-2
+  end
+
+  test "options that make no sense raise before any work" do
+    epochs = [params([[0.0]], [0.0]), params([[1.0]], [0.5]), params([[2.0]], [0.0])]
+    ok = [evaluate: bowl(Nx.tensor([[1.0]]))]
+
+    for {bad, message} <- [
+          {[resolution: 1], "resolution: must be an integer of 2 or more"},
+          {[resolution: 2.5], "resolution: must be an integer of 2 or more"},
+          {[margin: -1], "margin: must be a number of 0 or more"},
+          {[span: 0], "span: must be a number above 0"},
+          {[plane: :bad], "plane: must be :pca or :random"},
+          {[seed: :x], "seed: must be an integer"},
+          {[on_progress: 3], "on_progress: must be a function of 2 arguments"},
+          {[evaluate: fn _, _ -> 1 end], "evaluate: must be a function of the weights"}
+        ] do
+      assert_raise ArgumentError, ~r/#{Regex.escape(message)}/, fn ->
+        Landscape.compute(epochs, Keyword.merge(ok, bad))
+      end
+    end
+
+    model = Axon.input("x", shape: {nil, 1}) |> Axon.dense(1)
+    data = {Nx.tensor([[1.0], [2.0]]), Nx.tensor([[1.0]])}
+
+    assert_raise ArgumentError, ~r/loss: must be the name of a function of Axon.Losses/, fn ->
+      Landscape.compute(epochs, model: model, data: data, loss: :nonsense)
+    end
+
+    assert_raise ArgumentError, ~r/x has 2 rows but y has 1/, fn ->
+      Landscape.compute(epochs, model: model, data: data, loss: :mean_squared_error)
+    end
+
+    assert_raise ArgumentError, ~r/the loss must be a number or a tensor, got: "x"/, fn ->
+      Landscape.compute(epochs, evaluate: fn _ -> "x" end)
+    end
+
+    vectors = for i <- 0..3, do: %{"w" => Nx.tensor([1.0 * i, 2.0 - i])}
+
+    assert_raise ArgumentError,
+                 ~r/no tensor of two or more axes|have none: use plane: :pca/,
+                 fn ->
+                   Landscape.compute(vectors,
+                     evaluate: fn p -> Nx.sum(p["w"]) end,
+                     plane: :random
+                   )
+                 end
+
+    assert_raise ArgumentError, ~r/no floating-point tensor/, fn ->
+      Landscape.compute([%{"a" => %{"k" => Nx.tensor([1])}}, %{"a" => %{"k" => Nx.tensor([2])}}],
+        evaluate: fn _ -> 1.0 end
+      )
+    end
+  end
+
+  # Weights that go back and forth along one line have no second direction of movement:
+  # the plane must still have one, or every epoch lands on the origin.
+  test "weights that move along a line are drawn along it" do
+    there = params([[1.0], [2.0]], [0.5])
+    back = params([[0.0], [0.0]], [0.0])
+
+    result =
+      Landscape.compute([back, there, back, there], evaluate: bowl(Nx.tensor([[0.5], [1.0]])))
+
+    assert result.plane == :pca
+    [first, second, third, last] = hd(result.runs).points
+    assert {last.a, last.b} == {0.0, 0.0}
+    assert_in_delta abs(first.a), :math.sqrt(1.0 + 4.0 + 0.25), 1.0e-4
+    assert_in_delta first.a, third.a, 1.0e-6
+    assert_in_delta second.a, 0.0, 1.0e-6
+    for p <- [first, second, third], do: assert_in_delta(p.b, 0.0, 1.0e-4)
+
+    # The grid goes across the line too, not only along it.
+    a_side = List.last(result.a) - hd(result.a)
+    b_side = List.last(result.b) - hd(result.b)
+    assert b_side >= a_side / 5 * 0.99
+  end
 end
 
 defmodule Tycho.Kino.LandscapeTest do
@@ -302,5 +413,160 @@ defmodule Tycho.Kino.LandscapeTest do
     assert data.status =~ "drawn live"
 
     Tycho.stop(:landscape_test)
+  end
+
+  defp small do
+    model =
+      Axon.input("x", shape: {nil, 2})
+      |> Axon.dense(3, activation: :tanh)
+      |> Axon.dense(1, activation: :sigmoid)
+
+    {init, _} = Axon.build(model, seed: 0)
+    start = init.(Nx.template({1, 2}, :f32), Axon.ModelState.empty())
+    x = Nx.tensor([[0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]])
+    y = Nx.tensor([[1.0], [1.0], [0.0], [0.0]])
+    {model, start.data, x, y}
+  end
+
+  defp moved(params, s),
+    do: Nx.Defn.Composite.traverse(params, &Nx.add(&1, Nx.multiply(s, Nx.cos(&1))))
+
+  defp epochs(run, start, range) do
+    for e <- range,
+        do: Tycho.emit(%{}, %{type: :epoch, run: run, epoch: e, params: moved(start, 0.1 * e)})
+  end
+
+  defp epochs_of(data, run),
+    do: Enum.find(data.result.runs, &(&1.run == run)).points |> Enum.map(& &1.epoch)
+
+  test "a resumed training goes on with its path" do
+    {model, start, x, y} = small()
+
+    widget =
+      Tycho.Kino.Landscape.new(model, x, y,
+        loss: :binary_cross_entropy,
+        resolution: 5,
+        id: :resumed
+      )
+
+    Tycho.emit(%{}, %{type: :start, run: "a", epoch: 0, params: start})
+    epochs("a", start, 0..3)
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+    wait_for(widget, &(&1.result != nil and &1.progress == nil))
+
+    # From a checkpoint saved after epoch 3.
+    Tycho.emit(%{}, %{type: :start, run: "a", epoch: 4, params: moved(start, 0.3)})
+    epochs("a", start, 4..5)
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+
+    data =
+      wait_for(widget, &(&1.progress == nil and epochs_of(&1, "a") == [nil, 0, 1, 2, 3, 4, 5]))
+
+    assert data.status == "1 run on the plane"
+    Tycho.stop(:resumed)
+  end
+
+  # A training that keeps going in its own process until told to end.
+  defp held(run, start, range) do
+    me = self()
+
+    pid =
+      spawn(fn ->
+        Tycho.emit(%{}, %{type: :start, run: run, epoch: 0, params: start})
+        epochs(run, start, range)
+        send(me, {:sent, self()})
+        receive do: (:end -> Tycho.emit(%{}, %{type: :done, run: run}))
+        send(me, {:ended, self()})
+      end)
+
+    receive do: ({:sent, ^pid} -> pid)
+  end
+
+  test "two trainings with the same name at once are not mixed" do
+    {model, start, x, y} = small()
+
+    widget =
+      Tycho.Kino.Landscape.new(model, x, y,
+        loss: :binary_cross_entropy,
+        resolution: 5,
+        id: :twice
+      )
+
+    first = held("same", start, 0..2)
+    # Messages of two processes may arrive in any order: the widget has seen the first.
+    :sys.get_state(widget.pid)
+    second = held("same", moved(start, 5.0), 0..0)
+    send(first, :end)
+    receive do: ({:ended, ^first} -> :ok)
+
+    data = wait_for(widget, &(&1.result != nil and &1.progress == nil))
+    assert epochs_of(data, "same") == [nil, 0, 1, 2]
+
+    assert data.notes == [
+             "same trains twice at the same time, and the second is not shown: give each " <>
+               "training its own run: name."
+           ]
+
+    send(second, :end)
+    Tycho.stop(:twice)
+  end
+
+  test "epochs that arrive while the surface is computed are drawn" do
+    {model, start, x, y} = small()
+
+    widget =
+      Tycho.Kino.Landscape.new(model, x, y,
+        loss: :binary_cross_entropy,
+        resolution: 41,
+        id: :meanwhile
+      )
+
+    Tycho.emit(%{}, %{type: :start, run: "a", epoch: 0, params: start})
+    epochs("a", start, 0..3)
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+    # The surface of "a" is being computed: "b" starts and trains, and then stops sending.
+    Tycho.emit(%{}, %{type: :start, run: "b", epoch: 0, params: start})
+    epochs("b", moved(start, 1.0), 0..2)
+
+    data =
+      wait_for(widget, &(&1.result != nil and &1.progress == nil and length(&1.result.runs) == 2))
+
+    assert epochs_of(data, "b") == [nil, 0, 1, 2]
+    Tycho.stop(:meanwhile)
+  end
+
+  test "run: keeps one run, and options are checked when the widget is made" do
+    {model, start, x, y} = small()
+
+    widget =
+      Tycho.Kino.Landscape.new(model, x, y,
+        loss: :binary_cross_entropy,
+        resolution: 5,
+        run: "b",
+        id: :one
+      )
+
+    for run <- ["a", "b"] do
+      Tycho.emit(%{}, %{type: :start, run: run, epoch: 0, params: start})
+      epochs(run, start, 0..2)
+      Tycho.emit(%{}, %{type: :done, run: run})
+    end
+
+    data = wait_for(widget, &(&1.result != nil and &1.progress == nil))
+    assert Enum.map(data.result.runs, & &1.run) == ["b"]
+    Tycho.stop(:one)
+
+    new = &Tycho.Kino.Landscape.new(model, x, y, [loss: :binary_cross_entropy, id: :bad] ++ &1)
+
+    assert_raise ArgumentError, ~r/resolution: must be an integer of 2 or more/, fn ->
+      new.(resolution: 1)
+    end
+
+    assert_raise ArgumentError, ~r/plane: must be :pca or :random/, fn -> new.(plane: :bad) end
+    assert_raise ArgumentError, ~r/runs: must be a list of run names/, fn -> new.(runs: "a") end
+
+    assert_raise ArgumentError, ~r/give :runs or :run, not both/, fn ->
+      new.(runs: ["a"], run: "a")
+    end
   end
 end

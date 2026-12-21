@@ -29,8 +29,19 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       * `:run`: only this run;
       * `:id`: listener id (default `:tycho_landscape`).
 
-    On the CPU without EXLA, the default 31 × 31 grid takes one or two seconds for a
-    small dense network (2 → 8 → 1) and about ten for two hidden layers of 32; other
+    Each run is one path, by its name: the same name trained again starts a new path, and
+    a training that goes on from an epoch (a resumed state) continues its path. Two
+    trainings with the same name at the same time would mix their weights, so the second
+    is left out, and the widget says so: give each its own `run:`.
+
+    It keeps the weights of up to 500 epochs per run, within about 4 million numbers,
+    thinning the older ones evenly, and never fewer than 20: with fewer the plane tilts
+    and the path loses its shape. For a model of `n` parameters it holds at least
+    `20 × n` numbers per run.
+
+    On the CPU without EXLA, the default 31 × 31 grid takes about a second for a small
+    dense network (2 → 8 → 1, or 2 → 8 → 8 → 1) and about ten for two hidden layers of
+    32; other
     layers (convolutions, normalization) go through Axon and are slower. With EXLA as
     the default compiler it is a fraction of a second. Lower `:resolution` or
     `:samples` for large models.
@@ -49,8 +60,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       x = Tycho.Args.tensor!(x, "x")
       y = Tycho.Args.tensor!(y, "y")
       Tycho.Args.same_rows!(x, y)
+      Landscape.check!(opts)
       id = Keyword.get(opts, :id, :tycho_landscape)
-      only = Keyword.get(opts, :runs)
+      only = only!(opts)
       samples = min(Keyword.get(opts, :samples, 256), Nx.axis_size(x, 0))
 
       compute =
@@ -75,7 +87,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           run = Map.get(meta, :run)
 
           if type in [:start, :epoch, :done] and (only == nil or run in only) do
-            Kino.JS.Live.cast(widget, {type, run, Map.get(meta, :epoch), Map.get(meta, :params)})
+            event = {type, run, Map.get(meta, :epoch), Map.get(meta, :params)}
+            Kino.JS.Live.cast(widget, {event, self()})
           end
 
           :ok
@@ -84,6 +97,27 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       )
 
       widget
+    end
+
+    defp only!(opts) do
+      case {Keyword.fetch(opts, :runs), Keyword.fetch(opts, :run)} do
+        {{:ok, _}, {:ok, _}} ->
+          raise ArgumentError, "Tycho.Kino.Landscape.new/4: give :runs or :run, not both"
+
+        {{:ok, runs}, :error} when is_list(runs) ->
+          runs
+
+        {{:ok, runs}, :error} ->
+          raise ArgumentError,
+                "Tycho.Kino.Landscape.new/4: runs: must be a list of run names, " <>
+                  "got: #{inspect(runs)} (for one run, run: #{inspect(runs)})"
+
+        {:error, {:ok, run}} ->
+          [run]
+
+        {:error, :error} ->
+          nil
+      end
     end
 
     @impl true
@@ -101,7 +135,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          again: false,
          progress: nil,
          error: nil,
-         without_params: false
+         without_params: false,
+         left: MapSet.new(),
+         notes: []
        )}
     end
 
@@ -109,46 +145,105 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def handle_connect(ctx), do: {:ok, view(ctx.assigns), ctx}
 
     @impl true
-    def handle_cast({:start, run, _epoch, params}, ctx) do
-      # The same run name trained again starts a new path.
-      snaps = if params, do: [%{epoch: nil, params: params}], else: []
-      ctx = ctx |> seen(run) |> put_run(run, %{snaps: snaps, done: false})
+    def handle_cast({{type, run, _, _} = event, pid}, ctx) do
+      entry = ctx.assigns.runs[run]
+      left = MapSet.member?(ctx.assigns.left, {run, pid})
 
-      ctx =
-        update_in_result(ctx, fn r ->
+      cond do
+        # One left out stays out until it starts again.
+        left and type != :start ->
+          {:noreply, ctx}
+
+        # Another training of the same name is still on: its path is not this one's.
+        entry != nil and not entry.done and entry.pid != nil and entry.pid != pid and
+            alive?(entry.pid) ->
+          {:noreply, leave(ctx, run, pid)}
+
+        true ->
+          ctx = assign(ctx, left: MapSet.delete(ctx.assigns.left, {run, pid}))
+          {:noreply, handle(event, pid, seen(ctx, run))}
+      end
+    end
+
+    defp handle({:start, run, epoch, params}, pid, ctx) do
+      entry = ctx.assigns.runs[run]
+
+      if Tycho.Kino.Follow.goes_on?(%{epoch: epoch}) do
+        # Going on from `epoch`: the path so far stays, up to the epoch it goes on from.
+        kept =
+          Enum.filter((entry && entry.snaps) || [], &(&1.epoch == nil or &1.epoch < epoch))
+
+        snaps =
+          cond do
+            params == nil or Enum.any?(kept, &(&1.epoch == epoch - 1)) -> kept
+            true -> [%{epoch: epoch - 1, params: params} | kept]
+          end
+
+        ctx
+        |> put_run(run, %{snaps: snaps, done: false, pid: pid})
+        |> update_in_result(fn r ->
+          %{r | runs: Enum.map(r.runs, &before(&1, label(run), epoch))}
+        end)
+        |> broadcast()
+      else
+        # The same run name trained again starts a new path.
+        snaps = if params, do: [%{epoch: nil, params: params}], else: []
+
+        ctx
+        |> put_run(run, %{snaps: snaps, done: false, pid: pid})
+        |> update_in_result(fn r ->
           %{r | runs: Enum.reject(r.runs, &(&1.run == label(run)))}
         end)
-
-      {:noreply, broadcast(ctx)}
+        |> broadcast()
+      end
     end
 
-    def handle_cast({:epoch, run, _epoch, nil}, ctx) do
-      ctx = seen(ctx, run)
-
-      {:noreply,
-       if(ctx.assigns.without_params, do: ctx, else: broadcast(assign(ctx, without_params: true)))}
+    defp handle({:epoch, _run, _epoch, nil}, _pid, ctx) do
+      if ctx.assigns.without_params, do: ctx, else: broadcast(assign(ctx, without_params: true))
     end
 
-    def handle_cast({:epoch, run, epoch, params}, ctx) do
-      ctx = seen(ctx, run)
-      entry = Map.get(ctx.assigns.runs, run, %{snaps: [], done: false})
+    defp handle({:epoch, run, epoch, params}, pid, ctx) do
+      entry = Map.get(ctx.assigns.runs, run, %{snaps: [], done: false, pid: pid})
       max = Tycho.History.budget(count(params))
       snap = %{epoch: epoch, params: params}
-      ctx = put_run(ctx, run, %{entry | snaps: Tycho.History.push(entry.snaps, snap, max)})
-      {:noreply, ctx |> live_point(run, snap) |> broadcast()}
+
+      ctx =
+        put_run(ctx, run, %{entry | snaps: Tycho.History.push(entry.snaps, snap, max), pid: pid})
+
+      ctx |> catch_up(run) |> broadcast()
     end
 
-    def handle_cast({:done, run, _epoch, _params}, ctx) do
-      ctx = seen(ctx, run)
-
+    defp handle({:done, run, _epoch, _params}, _pid, ctx) do
       ctx =
         case ctx.assigns.runs do
           %{^run => entry} -> put_run(ctx, run, %{entry | done: true})
           _ -> ctx
         end
 
-      {:noreply, ctx |> start_compute() |> broadcast()}
+      ctx |> start_compute() |> broadcast()
     end
+
+    defp before(%{run: name} = path, name, epoch),
+      do: %{path | points: Enum.filter(path.points, &(&1.epoch == nil or &1.epoch < epoch))}
+
+    defp before(path, _name, _epoch), do: path
+
+    defp leave(ctx, run, pid) do
+      ctx = assign(ctx, left: MapSet.put(ctx.assigns.left, {run, pid}))
+      name = label(run) || "A run without a name"
+
+      note =
+        "#{name} trains twice at the same time, and the second is not shown: give each " <>
+          "training its own run: name."
+
+      if note in ctx.assigns.notes,
+        do: ctx,
+        else: broadcast(assign(ctx, notes: ctx.assigns.notes ++ [note]))
+    end
+
+    # A training in another node is taken as alive: it says when it ends.
+    defp alive?(pid) when node(pid) == node(), do: Process.alive?(pid)
+    defp alive?(_pid), do: true
 
     @impl true
     def handle_event("options", %{"plane" => plane} = params, ctx) do
@@ -178,7 +273,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       ctx =
         case outcome do
           {:ok, result} ->
-            assign(ctx, plane: result.__plane__, result: client(result, ctx.assigns), error: nil)
+            ctx =
+              assign(ctx,
+                plane: result.__plane__,
+                result: client(result, ctx.assigns),
+                error: nil
+              )
+
+            Enum.reduce(ctx.assigns.order, ctx, &catch_up(&2, &1))
 
           {:error, message} ->
             assign(ctx, error: message)
@@ -241,45 +343,48 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       end
     end
 
-    # A run that keeps training after the surface was computed: project each new epoch.
-    defp live_point(%{assigns: %{plane: nil}} = ctx, _run, _snap), do: ctx
+    # The epochs of `run` not on its drawn path yet, projected onto the plane: those of a
+    # run that trains after the surface was computed, and those that came while it was
+    # being computed (the surface only has the epochs there were when it started).
+    defp catch_up(%{assigns: %{plane: plane, result: result}} = ctx, _run)
+         when plane == nil or result == nil,
+         do: ctx
 
-    defp live_point(%{assigns: %{plane: plane}} = ctx, run, %{epoch: epoch, params: params}) do
-      if Landscape.spec(params) == plane.spec and Landscape.whole?(params) do
-        {a, b} = Landscape.project(plane, params)
-        loss = ctx.assigns.evaluate.(params)
-        point = %{epoch: epoch, a: a, b: b, loss: if(is_number(loss), do: loss)}
-        name = label(run)
+    defp catch_up(ctx, run) do
+      %{plane: plane, result: result, evaluate: evaluate} = ctx.assigns
+      name = label(run)
+      path = Enum.find(result.runs, &(&1.run == name))
+      drawn = MapSet.new((path && path.points) || [], & &1.epoch)
+      snaps = Enum.reverse((ctx.assigns.runs[run] || %{snaps: []}).snaps)
 
-        update_in_result(ctx, fn r ->
-          runs =
-            if Enum.any?(r.runs, &(&1.run == name)),
-              do:
-                Enum.map(
-                  r.runs,
-                  &if(&1.run == name, do: %{&1 | points: &1.points ++ [point]}, else: &1)
-                ),
-              else: r.runs ++ [%{run: name, points: start_points(ctx, run, plane) ++ [point]}]
+      new =
+        for %{epoch: epoch, params: params} <- snaps,
+            not MapSet.member?(drawn, epoch),
+            Landscape.spec(params) == plane.spec,
+            Landscape.whole?(params) do
+          {a, b} = Landscape.project(plane, params)
+          loss = evaluate.(params)
+          %{epoch: epoch, a: a, b: b, loss: if(is_number(loss), do: loss)}
+        end
 
-          %{r | runs: runs}
-        end)
-      else
-        ctx
-      end
-    end
+      update_in_result(ctx, fn r ->
+        runs =
+          cond do
+            new == [] ->
+              r.runs
 
-    defp start_points(ctx, run, plane) do
-      case ctx.assigns.runs[run] do
-        %{snaps: snaps} ->
-          for %{epoch: nil, params: params} <- Enum.reverse(snaps), Landscape.whole?(params) do
-            {a, b} = Landscape.project(plane, params)
-            loss = ctx.assigns.evaluate.(params)
-            %{epoch: nil, a: a, b: b, loss: if(is_number(loss), do: loss)}
+            path ->
+              Enum.map(
+                r.runs,
+                &if(&1.run == name, do: %{&1 | points: &1.points ++ new}, else: &1)
+              )
+
+            true ->
+              r.runs ++ [%{run: name, points: new}]
           end
 
-        _ ->
-          []
-      end
+        %{r | runs: runs}
+      end)
     end
 
     ## State
@@ -327,6 +432,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp view(assigns) do
       %{
         status: status(assigns),
+        notes: assigns.notes,
         progress: assigns.progress,
         result: assigns.result,
         samples: assigns.samples,

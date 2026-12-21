@@ -47,7 +47,8 @@ start = init_fn.(Nx.template({1, 2}, :f32), Axon.ModelState.empty())
 ## The landscape
 
 The widget keeps the weights of every epoch and computes the surface when each run ends,
-in the background (a few seconds: 961 points, each a forward pass over 256 samples).
+in the background (about a second here: 961 points, each a forward pass over 256
+samples).
 
 * **2D**: colors are the loss (pale is low, dark is high), thin lines are contour lines, and each run
   is a path from the hollow circle (start) to the filled one (last epoch). Hover for

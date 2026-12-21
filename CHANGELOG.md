@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+* `Tycho.Landscape`: with `:binary_cross_entropy` or `:categorical_cross_entropy` after a
+  final sigmoid or softmax, the surface was computed from Axon's clipped probabilities, so
+  where the model was confidently wrong the loss was capped (at about 16 for the binary
+  one) and the surface flattened, up to 5% off the training loss at the corners of a plane:
+  it is computed from the scores before the activation, as in training. Weights that moved
+  along a straight line gave a plane with no second direction, which put every epoch at the
+  origin: the second direction is then a random one across the line, and a side of the
+  grid is never narrower than a fifth of the other. Options that made no sense (resolution
+  0 or 1, a negative margin or span, a loss Axon does not have, an `:evaluate` of two
+  arguments, `x` and `y` of different lengths) failed with an arithmetic error or a bare
+  clause error, or drew an empty grid: they raise a clear error before any work. A loss
+  that is not a number is named, and so are weights with nothing to move.
+* `Tycho.Kino.Landscape`: a training resumed from an epoch erased the path it went on
+  from: the path continues. Two trainings with the same `run:` at the same time mixed
+  their epochs into one path: the second is left out, and the widget says so. Epochs
+  that arrived while the surface was computed were not drawn until the next one, or
+  never: they are. `runs: "a"` (a string, not a list) detached the widget from training at
+  the first event: `runs:` must be a list (`run:` keeps one run). Options are checked when
+  the widget is made, not when the first run ends. Epochs count from 1, as Axon prints
+  them.
+
 * `Tycho.Kino.Samples`: outputs and expected values that were tensors were never right, so a
   model that answered in tensors scored 0 at every epoch: they are compared by their numbers,
   and `2` against `"2"`, wrong although both read 2, is shown as Elixir writes them. Images
