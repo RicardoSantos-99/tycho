@@ -18,8 +18,8 @@ Mix.install([
 ```
 
 `:axon` and `:kino_vega_lite` are optional dependencies of Tycho: code that only
-emits events needs neither. It is tested with Nx 0.13 and Axon 0.8, and with Nx 1.1
-and Axon 0.9.
+emits events needs neither. It needs Nx 0.13 or later and Axon 0.8 or later, and is
+tested with Nx 0.13 and Axon 0.8, and with Nx 1.1 and Axon 0.9.
 
 ## A first run
 

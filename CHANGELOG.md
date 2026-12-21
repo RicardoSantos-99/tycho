@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* Tycho now asks for Nx 0.13 or later (it accepted 0.9) and Axon 0.8 or later (it accepted
+  0.7): the older versions were never tested. The CI runs Nx 0.13 with Axon 0.8 and the
+  newest releases, Nx 1.1 with Axon 0.9.
 * A page opened, or reloaded, in the middle of a training could show epochs twice ("11
   epochs" of a training of 8): `Tycho.Kino.Calibration`, `Conv`, `Examples`, `Slices` and
   `Regression` send their epochs in groups, and those of the group on its way were already
