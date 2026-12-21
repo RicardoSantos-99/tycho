@@ -35,6 +35,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     alias Tycho.Kino.Follow
 
     @flush 300
+    # Reports kept for a training that has not started: a search may check many.
+    @ahead 50
 
     def new(opts \\ []) do
       Tycho.Args.options!(
@@ -90,6 +92,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          fresh: opts.state,
          follow: Follow.new(),
          left: nil,
+         ahead: [],
          run: opts.run,
          on: opts.on,
          acted: MapSet.new(),
@@ -112,17 +115,21 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       {:reply, :ok, follow(ctx, measurements, meta, pid)}
     end
 
-    # What another analysis reports before any training is followed (a report of one's own)
-    # is taken as it is.
-    defp follow(
-           %{assigns: %{follow: %{pid: nil}}} = ctx,
-           measurements,
-           %{type: :findings} = meta,
-           _
-         ),
-         do: act(ctx, measurements, meta)
+    # What is reported of no epoch (the check of the data) comes before the training it is of,
+    # or while another is shown: it is kept for the start of its own.
+    defp follow(ctx, measurements, %{type: :findings} = meta, pid) do
+      %{follow: follow} = ctx.assigns
+      ctx = if meta[:epoch] == nil, do: keep_ahead(ctx, measurements, meta), else: ctx
 
-    defp follow(ctx, measurements, meta, pid) do
+      # Before any training is followed, or of none in particular: taken as it is.
+      if follow.pid == nil or (meta[:run] == nil and meta[:epoch] == nil),
+        do: act(ctx, measurements, meta),
+        else: followed(ctx, measurements, meta, pid)
+    end
+
+    defp follow(ctx, measurements, meta, pid), do: followed(ctx, measurements, meta, pid)
+
+    defp followed(ctx, measurements, meta, pid) do
       case Follow.event(ctx.assigns.follow, meta, pid) do
         {:leave, follow, nil} ->
           assign(ctx, follow: follow)
@@ -138,8 +145,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         # Another training, or the same one going on from an epoch: it starts over.
         {_clear_or_goes_on, follow} ->
           ctx
-          |> assign(follow: follow, left: nil, state: ctx.assigns.fresh, acted: MapSet.new())
+          |> assign(follow: follow, left: nil, state: restart(ctx.assigns, meta[:run]))
+          |> assign(acted: MapSet.new())
           |> act(measurements, meta)
+      end
+    end
+
+    # The latest of each reporter, the newest first.
+    defp keep_ahead(ctx, measurements, meta) do
+      key = &{&1[:run], to_string(Map.get(&1, :source, "other")), &1[:key]}
+      others = Enum.reject(ctx.assigns.ahead, fn {_, m} -> key.(m) == key.(meta) end)
+      assign(ctx, ahead: Enum.take([{measurements, meta} | others], @ahead))
+    end
+
+    # A diagnosis with nothing but what was reported of `run`, or of none, before it started.
+    defp restart(a, run) do
+      for {measurements, meta} <- Enum.reverse(a.ahead),
+          meta[:run] in [nil, run],
+          reduce: a.fresh do
+        state -> Diagnosis.observe(state, measurements, meta)
       end
     end
 

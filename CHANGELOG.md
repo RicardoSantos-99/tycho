@@ -22,6 +22,9 @@
 * The runs table shows a float hyperparameter to four significant digits (a search drew
   0.0036178211394820557), the whole value in its tip; its chart puts a single epoch in the
   middle in place of adding an epoch that is not there.
+* `Tycho.Kino.Diagnosis` lost what was reported before the training (the check of the data)
+  as soon as it started, since 0.4.0; the recording and `Tycho.diagnose/2` had it. It stays
+  now, and the check made for the next training while another is shown waits for its own.
 
 ## 0.4.0 (2026-12-21)
 

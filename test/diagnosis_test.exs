@@ -307,6 +307,8 @@ end
 defmodule Tycho.Kino.DiagnosisTest do
   use ExUnit.Case, async: false
 
+  alias Tycho.Diagnosis
+
   import Kino.Test
 
   setup :configure_livebook_bridge
@@ -338,5 +340,47 @@ defmodule Tycho.Kino.DiagnosisTest do
 
     assert data.counts["critical"] == 1 and data.counts["good"] == 1 and data.epoch == 0
     Tycho.stop(:diagnosis_widget)
+  end
+
+  defp said(widget), do: for(f <- connect(widget).findings, do: f.title)
+
+  defp check(title, opts),
+    do: Diagnosis.report(:data, [%{id: "leak", level: "warning", title: title}], opts)
+
+  test "what is reported before a training stays when it starts" do
+    widget = Tycho.Kino.Diagnosis.new(run: "ahead", id: :diagnosis_ahead)
+    check("Leak", run: "ahead")
+    assert said(widget) == ["Leak"]
+
+    Tycho.emit(%{}, %{type: :start, run: "ahead", epochs: 2})
+    Tycho.emit(%{"loss" => :nan}, %{type: :epoch, epoch: 0, run: "ahead"})
+    Diagnosis.report(:slices, [%{id: "x", level: "info", title: "Where"}], run: "ahead", epoch: 0)
+    assert "Leak" in said(widget) and "Where" in said(widget) and length(said(widget)) > 2
+    Tycho.emit(%{}, %{type: :done, run: "ahead", status: :completed})
+
+    # The training's cell run again: the check of the data stays, the epochs' findings go.
+    Tycho.emit(%{}, %{type: :start, run: "ahead", epochs: 2})
+    assert said(widget) == ["Leak"]
+    Tycho.stop(:diagnosis_ahead)
+  end
+
+  test "each training gets the check of its own data" do
+    widget = Tycho.Kino.Diagnosis.new(id: :diagnosis_ahead)
+    check("Of a", run: "a")
+    Tycho.emit(%{}, %{type: :start, run: "a", epochs: 1})
+    # While "a" trains, or after it: of the next one, and shown when that starts.
+    check("Of b", run: "b")
+    assert said(widget) == ["Of a"]
+    Tycho.emit(%{}, %{type: :done, run: "a", status: :completed})
+    check("Of b, again", run: "b")
+    assert said(widget) == ["Of a"]
+
+    Tycho.emit(%{}, %{type: :start, run: "b", epochs: 1})
+    assert said(widget) == ["Of b, again"]
+
+    # Of no training in particular.
+    Diagnosis.report(:mine, [%{id: "n", level: "info", title: "Note"}])
+    assert said(widget) == ["Of b, again", "Note"]
+    Tycho.stop(:diagnosis_ahead)
   end
 end
