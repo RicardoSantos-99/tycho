@@ -685,7 +685,7 @@ defmodule Tycho.WhatIf do
   defp pairs_text(r, :hurt), do: "worse in #{r.losses} of #{r.n} pairs"
   defp pairs_text(r, _), do: "better in #{r.wins} of #{r.n} pairs"
 
-  defp at_text(%{at: a}) when is_integer(a), do: "epoch #{a}"
+  defp at_text(%{at: a}) when is_integer(a), do: "epoch #{a + 1}"
   defp at_text(_), do: "the current epoch"
 
   defp moved(%{diff: d}) when is_number(d) and d < 0, do: "lowered"

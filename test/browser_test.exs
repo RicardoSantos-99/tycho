@@ -529,6 +529,10 @@ defmodule Tycho.BrowserTest do
     assert tab.(:data_groups, "dups") =~ "with rows in the training set too"
     assert content.(:data_groups) =~ "The same person in train and test"
 
+    # Epochs from 1: of three, forked after the first; the experiment after the second.
+    assert content.(:fork) =~ ~r/learning_rate=0\.01 \S+ 1 3 /
+    assert content.(:what_if) =~ "learning_rate=0.005, from epoch 2,"
+
     # Fed event by event, a widget ends where the same widget opened at the end starts.
     differ =
       for {kind, _} <- widgets,

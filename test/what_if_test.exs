@@ -393,7 +393,7 @@ defmodule Tycho.WhatIfTest do
         )
 
       assert missed.status == :missed and missed.verdict == :pending and missed.finding == nil
-      assert missed.text == "b ended before the end of epoch 9: the experiment did not start."
+      assert missed.text == "b ended before the end of epoch 10: the experiment did not start."
     end
 
     test "too few pairs, no pair, and a change that did nothing" do

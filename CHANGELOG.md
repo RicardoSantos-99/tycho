@@ -4,8 +4,8 @@
 
 * Epochs are counted from 1 in everything a person reads: the panels and their charts
   (Runs, Report, Flight, Health, Calibration, Slices, Regression, Threshold, Examples,
-  Performance, Progress, Diagnosis), the alerts, the findings and the log. The terminal
-  already did. The events, `Tycho.Checkpoint.load/2` (`epoch:`) and `Tycho.Fork.fork/3`
+  Performance, Progress, Diagnosis, Fork, What if), the alerts, the findings and the log.
+  The terminal already did. The events, `Tycho.Checkpoint.load/2` (`epoch:`) and `Tycho.Fork.fork/3`
   (`at:`) still count from 0, as Axon does: a checkpoint shown at epoch 4 is `epoch: 3`.
 * A training that ends before the end of its first epoch no longer leaves nine panels
   waiting for it (Histograms, Gradient flow, Confusion, Decision, Examples, Calibration,
