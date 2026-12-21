@@ -30,7 +30,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     in the epoch events (the default of `Tycho.Axon.attach/2`; from another node,
     `Tycho.Remote.follow/2` with `params: true`); a recording works too. A run whose
     epochs come without weights, or whose last weights give a loss that is not a
-    number, is not drawn, and the widget says why.
+    number, is not drawn, and the widget says why. Nor is one stopped before the end of
+    its first epoch: its only weights are the ones it started from.
 
     Each run is measured from its own weights: a training resumed from an epoch is
     measured where it ends. Two trainings with the same name at the same time would mix
@@ -182,6 +183,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp handle({:done, run, _epoch, _params}, _pid, ctx) do
       case ctx.assigns.last[run] do
+        # The weights it started from are not where it ended.
+        %{params: params, epoch: nil} = entry when params != nil ->
+          ctx
+          |> put_last(run, %{entry | done: true})
+          |> failed("#{run} ended before the end of its first epoch")
+
         %{params: params, epoch: epoch} = entry when params != nil ->
           ctx
           |> put_last(run, %{entry | done: true})

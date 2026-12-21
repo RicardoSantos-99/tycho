@@ -753,6 +753,20 @@ end
 
 defmodule Tycho.Kino.HealthTest do
   use ExUnit.Case, async: false
+  import Kino.Test
+
+  setup :configure_livebook_bridge
+
+  test "a training stopped in the middle of an epoch: the page has the last count" do
+    w = Tycho.Kino.Health.new(id: :health_count, run: "mid")
+    connect(w)
+    Tycho.emit(%{}, %{type: :start, run: "mid"})
+    for n <- 1..3, do: Tycho.emit(%{"loss" => 1.0 / n}, %{type: :step, step: n, run: "mid"})
+    assert_broadcast_event(w, "state", %{checks: 1})
+    Tycho.emit(%{}, %{type: :done, run: "mid", status: :halted})
+    assert_broadcast_event(w, "state", %{checks: 3})
+    Tycho.stop(:health_count)
+  end
 
   test "the widget stops the run on the alerts in halt_on" do
     w = Tycho.Kino.Health.new(id: :test_health, halt_on: [:nan], run: "h")

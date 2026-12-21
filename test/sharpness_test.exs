@@ -233,6 +233,19 @@ defmodule Tycho.Kino.SharpnessTest do
     a = results(w)
     assert a.results == [] and a.error == "z ended without weights in its epoch events"
 
+    # Stopped in its first epoch: the weights it started from are not where it ended.
+    Tycho.emit(%{}, %{type: :start, run: "s", epoch: 0, params: p})
+    Tycho.emit(%{}, %{type: :step, run: "s", epoch: 0, step: 1})
+    Tycho.emit(%{}, %{type: :done, run: "s", status: :halted})
+    a = results(w)
+    assert a.results == [] and a.error == "s ended before the end of its first epoch"
+
+    # Resumed, and stopped before another epoch ends: where the one before left it.
+    Tycho.emit(%{}, %{type: :start, run: "g", epoch: 3, params: p})
+    Tycho.emit(%{}, %{type: :done, run: "g", status: :halted})
+    assert [%{run: "g", epoch: 2}] = results(w).results
+    :sys.replace_state(w.pid, fn s -> put_in(s.ctx.assigns.results, []) end)
+
     # Resumed from an epoch: its last weights, with the epoch they are of.
     Tycho.emit(%{}, %{type: :start, run: "r", epoch: 0, params: scaled(p, 0.5)})
     Tycho.emit(%{}, %{type: :epoch, run: "r", epoch: 0, params: p})

@@ -449,6 +449,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             entry != nil and not entry.done and entry.snaps != [],
             do: "#{label(run) || "run"} (#{length(entry.snaps)} epochs)"
 
+      # With the weights it started from and no epoch, there is no path.
+      stopped =
+        for run <- assigns.order,
+            entry = assigns.runs[run],
+            entry != nil and entry.done and length(entry.snaps) == 1,
+            do: label(run) || "run"
+
       cond do
         assigns.result != nil and training != [] ->
           "Training, drawn live on this plane: " <> Enum.join(training, ", ")
@@ -463,6 +470,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
         assigns.without_params ->
           "The epoch events carry no weights: attach without `params: false`."
+
+        stopped != [] ->
+          "No path to draw: #{Enum.join(stopped, ", ")} ended before the end of the first epoch."
 
         true ->
           "Waiting for training."

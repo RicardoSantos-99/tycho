@@ -1,6 +1,9 @@
 defmodule Tycho.Kino.ProgressTest do
   use ExUnit.Case, async: false
+  import Kino.Test
   alias Tycho.Kino.Progress
+
+  setup :configure_livebook_bridge
 
   test "follows start, steps, epochs and done, with rate and ETA" do
     s = Progress.fresh(nil)
@@ -120,6 +123,77 @@ defmodule Tycho.Kino.ProgressTest do
     Tycho.Control.request("p", :resume)
     assert Task.await(task) == :continue
     Tycho.Control.reset("p")
+  end
+
+  defp shown(w, want, tries \\ 200) do
+    state = :sys.get_state(w.pid).ctx.assigns.state
+
+    cond do
+      state.control == want -> state
+      tries == 0 -> flunk("the panel says #{state.control}, not #{want}")
+      true -> Process.sleep(10) && shown(w, want, tries - 1)
+    end
+  end
+
+  test "a pause and a stop asked elsewhere show in every panel of the run" do
+    [a, b] = for id <- [:asked_a, :asked_b], do: Progress.new(id: id, run: "q")
+    other = Progress.new(id: :asked_other, run: "o")
+    for run <- ["q", "o"], do: Tycho.emit(%{}, %{type: :start, run: run, epochs: 3})
+    for w <- [a, b, other], do: shown(w, "run")
+
+    # By a function or an action, and by the button of one of them.
+    Tycho.Control.request("q", :pause)
+    for w <- [a, b], do: shown(w, "pause")
+    push_event(a, "control", %{"action" => "resume"})
+    for w <- [a, b], do: shown(w, "run")
+    push_event(b, "control", %{"action" => "pause"})
+    for w <- [a, b], do: shown(w, "pause")
+    Tycho.Control.request("q", :stop)
+    for w <- [a, b], do: shown(w, "stop")
+    shown(other, "run")
+
+    # Ended, and read again from a recording: what was asked of it then is not asked now.
+    Tycho.emit(%{}, %{type: :done, run: "q", status: :halted})
+    assert shown(a, "run").status == "stopped"
+    assert Tycho.Control.status("q") == :stop
+    Tycho.relay(%{}, %{type: :start, run: "q", epochs: 3})
+    Process.sleep(700)
+    assert %{status: "running", control: "run"} = shown(a, "run")
+
+    for id <- [:asked_a, :asked_b, :asked_other], do: Tycho.stop(id)
+    Tycho.Control.reset("q")
+  end
+
+  test "a breakpoint of a training elsewhere stays, with nothing asked here" do
+    w = Progress.new(id: :asked_break, run: "far")
+    Tycho.relay(%{}, %{type: :start, run: "far", epochs: 3})
+    Tycho.relay(%{}, %{type: :change, change: :break, run: "far", epoch: 0, title: "NaN"})
+    shown(w, "pause")
+    Process.sleep(700)
+    shown(w, "pause")
+    push_event(w, "control", %{"action" => "resume"})
+    shown(w, "run")
+    Tycho.stop(:asked_break)
+    Tycho.Control.reset("far")
+  end
+
+  test "a pause is not in the steps per second" do
+    step = fn s, t, n -> Progress.apply_event(s, t, %{}, %{type: :step, step: n, run: "a"}) end
+
+    s =
+      Progress.fresh(nil)
+      |> Progress.apply_event(0, %{}, %{type: :start, run: "a"})
+      |> step.(100, 1)
+      |> step.(200, 2)
+
+    assert_in_delta s.rate, 10.0, 1.0e-9
+
+    # Paused for a minute: seen to go on before the next step, or only after it.
+    paused = Progress.asked(s, :pause)
+    assert paused.control == "pause"
+    before = paused |> Progress.asked(:run) |> step.(60_200, 3) |> step.(60_300, 4)
+    later = paused |> step.(60_200, 3) |> Progress.asked(:run) |> step.(60_300, 4)
+    for s <- [before, later, step.(later, 60_400, 5)], do: assert_in_delta(s.rate, 10.0, 1.0e-9)
   end
 
   test "the widget starts" do

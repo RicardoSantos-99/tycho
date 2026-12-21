@@ -451,6 +451,19 @@ defmodule Tycho.Kino.LandscapeTest do
   defp epochs_of(data, run),
     do: Enum.find(data.result.runs, &(&1.run == run)).points |> Enum.map(& &1.epoch)
 
+  test "a training stopped in its first epoch has no path, and the widget says so" do
+    {model, start, x, y} = small()
+    id = :landscape_stopped
+    w = Tycho.Kino.Landscape.new(model, x, y, loss: :binary_cross_entropy, resolution: 5, id: id)
+    assert connect(w).status == "Waiting for training."
+    Tycho.emit(%{}, %{type: :start, run: "a", params: start})
+    assert wait_for(w, &(&1.status =~ "Collecting")).result == nil
+    Tycho.emit(%{}, %{type: :done, run: "a", status: :halted})
+    data = wait_for(w, &(not (&1.status =~ "Collecting")))
+    assert data.status == "No path to draw: a ended before the end of the first epoch."
+    Tycho.stop(id)
+  end
+
   test "a resumed training goes on with its path" do
     {model, start, x, y} = small()
 

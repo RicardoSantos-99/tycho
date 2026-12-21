@@ -1086,6 +1086,49 @@ defmodule Tycho.BrowserTest do
     end
   end
 
+  test "a training paused and stopped elsewhere, on open pages", %{tmp_dir: dir} do
+    w = K.Progress.new(id: :paused_page, run: "p")
+    h = K.Health.new(id: :paused_health, run: "p")
+    first = %{progress: connect(w), health: connect(h)}
+    Tycho.emit(%{}, %{type: :start, run: "p", epochs: 3})
+    Tycho.emit(%{"loss" => 1.0}, %{type: :step, run: "p", epoch: 0, step: 1})
+    Tycho.Control.request("p", :pause)
+    paused = collect(%{w.ref => :progress, h.ref => :health})
+    now = %{progress: connect(w), health: connect(h)}
+    result = browse(dir, [progress: w, health: h], first, now, paused)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+    said = fn result, key -> result["widgets"][key]["content"] end
+    for v <- ~w(live last), do: assert(said.(result, "progress-#{v}") =~ ~r/paused.*Resume/s)
+
+    # The clock goes on while it is paused, as the server's does; what is left waits. The
+    # page is read after three seconds of it, not at once.
+    payload = %{now.progress | elapsed: 60_000, eta: 60_000}
+    part = %{id: "clock", title: "clock", module: w.module, payload: payload, events: []}
+    page = Tycho.Report.page("clock", nil, [part], test: true)
+    late = String.replace(page, "setTimeout(r, 500)", "setTimeout(r, 3500)")
+    assert late != page
+    File.write!(Path.join(dir, "clock.html"), late)
+    clock = said.(chrome(Path.join(dir, "clock.html")), "clock")
+    assert clock =~ ~r/elapsed 1:0[2-5] left ≈ 1:00/
+
+    Tycho.emit(%{"loss" => 0.9}, %{type: :step, run: "p", epoch: 0, step: 2})
+    Tycho.Control.request("p", :stop)
+    asked = collect(%{w.ref => :progress, h.ref => :health})
+    Tycho.emit(%{}, %{type: :done, run: "p", status: :halted})
+    ended = collect(%{w.ref => :progress, h.ref => :health})
+    last = %{progress: connect(w), health: connect(h)}
+    events = Map.merge(asked, ended, fn _, a, b -> a ++ b end)
+    result = browse(dir, [progress: w, health: h], now, last, events)
+    assert List.last(asked.progress) |> elem(1) |> Map.get(:control) == "stop"
+    assert said.(result, "progress-live") == said.(result, "progress-last")
+    assert said.(result, "progress-last") =~ "stopped"
+    assert said.(result, "health-live") == said.(result, "health-last")
+    assert said.(result, "health-last") =~ "2 events checked"
+
+    for id <- [:paused_page, :paused_health], do: Tycho.stop(id)
+    Tycho.Control.reset("p")
+  end
+
   test "sharpness counts epochs from 1, and says when a run trains twice at once or ends in NaN",
        %{tmp_dir: dir} do
     model =

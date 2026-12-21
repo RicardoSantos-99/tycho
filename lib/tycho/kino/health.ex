@@ -117,7 +117,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       end
     end
 
-    defp observe(ctx, _measurements, %{type: type}) when type in [:start, :done], do: ctx
+    defp observe(ctx, _measurements, %{type: :start}), do: ctx
+
+    # Stopped between two of the counts sent: the last one.
+    defp observe(ctx, _measurements, %{type: :done}) do
+      broadcast_event(ctx, "state", view(ctx.assigns))
+      ctx
+    end
 
     defp observe(ctx, measurements, meta) do
       before = ctx.assigns.health.alerts
@@ -125,9 +131,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       ctx = assign(ctx, health: health) |> maybe_halt(meta)
 
       # Steps can come by the thousand: the count is sent every 25 of them, and always
-      # at the first event, at the end of an epoch and at the end.
+      # at the first event and at the end of an epoch.
       if health.alerts != before or health.checks == 1 or rem(health.checks, 25) == 0 or
-           Map.get(meta, :type) in [:epoch, :done] do
+           Map.get(meta, :type) == :epoch do
         broadcast_event(ctx, "state", view(ctx.assigns))
       end
 

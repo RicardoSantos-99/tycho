@@ -515,6 +515,16 @@
   in `Tycho.Kino.Histograms`, `Conv`, `Attribution` and `Sharpness`, and on the axes (it
   was "7.5e+24B"); a rise of 100 times or more is said in times, and not in percent
   ("+70424737566262771634641397874688%").
+* `Tycho.Kino.Progress` said "running", with a **Pause** button, of a run paused or stopped
+  from elsewhere: another panel, `Tycho.Control.request/2` or an action of
+  `Tycho.Diagnosis`. It now says so within half a second. On an open page the elapsed time
+  stood still during a pause and then jumped: it goes on, and what is left waits. The
+  steps per second no longer count the pause as a step (one of 3 s took 30% off them).
+* `Tycho.Kino.Health`: after a training stopped in the middle of an epoch, the open page
+  stayed on an earlier count of events than the one it had when opened again.
+* A training stopped before the end of its first epoch: `Tycho.Kino.Sharpness` measured the
+  weights it started from as those it ended in, and `Tycho.Kino.Landscape` said it was
+  waiting for training. Both now say that it ended before its first epoch did.
 
 ## 0.3.1 (2026-12-12)
 

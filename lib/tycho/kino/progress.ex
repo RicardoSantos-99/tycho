@@ -10,7 +10,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     The buttons go through `Tycho.Control`: `Tycho.Axon.attach/2` honors them on
     the next iteration (stop ends the loop as halted and returns the current state; pause
     holds the training until resumed). For a hand-written loop, call
-    `Tycho.Control.check/1` in it.
+    `Tycho.Control.check/1` in it. A pause or a stop asked elsewhere (another panel,
+    `Tycho.Control.request/2`, an action of `Tycho.Diagnosis`) shows here too, within half
+    a second. The elapsed time counts the time paused; the steps per second do not.
 
     With `Tycho.Axon.attach/2` it also changes the training while it runs (see
     `Tycho.Control.change/2`): a slider for the **learning rate** (for an optimizer
@@ -43,6 +45,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "progress.js"
 
     @shown_metrics 4
+    # How often what was asked of the run is read, while it trains.
+    @asked_every 500
 
     def new(opts \\ []) do
       Tycho.Args.options!(opts, ~w(total run id)a, "Tycho.Kino.Progress.new/1")
@@ -78,10 +82,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
                :change,
                :checkpoint
              ] do
+            # What was asked of the run as it emitted this: when the widget handles it,
+            # that may have changed.
+            asked = Tycho.Control.status(meta[:run])
+
             Kino.JS.Live.cast(
               widget,
               {:event, time(meta), measurements,
-               Map.drop(meta, [:params, :gradients, :fitness, :checkpoint]), self()}
+               Map.drop(meta, [:params, :gradients, :fitness, :checkpoint]), self(), asked}
             )
           end
 
@@ -105,14 +113,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @doc false
     # Pure state transition, so it can be tested without a browser. `pid` is the process the
-    # event came from (`nil`: unknown).
-    def apply_event(state, t, measurements, meta, pid \\ nil)
+    # event came from (`nil`: unknown), `asked` what was asked of its run then.
+    def apply_event(state, t, measurements, meta, pid \\ nil, asked \\ :run)
 
-    def apply_event(state, t, measurements, %{type: :start} = meta, pid) do
+    def apply_event(state, t, measurements, %{type: :start} = meta, pid, asked) do
       %{
         fresh(state.fixed_total)
         | run: meta[:run] || state.run,
           pid: pid,
+          # A replay of a run stopped long ago: only what is asked from now on counts.
+          asked: asked,
           status: "running",
           started: t,
           total: state.fixed_total || positive(meta[:epochs]),
@@ -122,8 +132,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       |> metrics(measurements)
     end
 
-    def apply_event(state, t, measurements, meta, pid) do
+    def apply_event(state, t, measurements, meta, pid, asked) do
       run = meta[:run]
+      meta = Map.put(meta, :asked, asked)
 
       cond do
         # Under the same name, from another process while the one shown trains: a second
@@ -174,7 +185,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
               # A breakpoint paused the run: the button resumes it.
               %{change: :break} ->
-                %{state | control: "pause"}
+                control(%{state | asked: m.asked}, "pause")
 
               _ ->
                 state
@@ -242,6 +253,19 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       end
     end
 
+    @doc false
+    # What is asked of the run now (`Tycho.Control.status/1`), by this panel or not. Only a
+    # change counts: a breakpoint of a training elsewhere pauses it with nothing asked here.
+    def asked(%{asked: asked} = state, asked), do: state
+
+    def asked(state, asked), do: control(%{state | asked: asked}, Atom.to_string(asked))
+
+    # The steps per second are measured afresh after a pause, which is no part of a step.
+    defp control(%{control: "pause"} = state, control) when control != "pause",
+      do: %{state | control: control, rate_mark: nil}
+
+    defp control(state, control), do: %{state | control: control}
+
     # What an event says, when it says it as it should: a hand-written one may not.
     defp count(n) when is_integer(n) and n >= 0, do: n
     defp count(_), do: nil
@@ -274,6 +298,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         metrics: %{},
         hyperparams: %{},
         control: "run",
+        asked: :run,
         learning_rate: nil,
         changes: [],
         checkpoints: [],
@@ -335,6 +360,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp ensure_started(%{started: nil} = s, t), do: %{s | started: t, status: "running"}
     defp ensure_started(s, _), do: s
+
+    # Paused, and the panel has yet to hear it goes on: the time since the last step is not
+    # a step's.
+    defp rate(%{control: "pause"} = state, t, step) when is_integer(step),
+      do: %{state | rate_mark: {t, step}}
 
     defp rate(state, t, step) when is_integer(step) do
       case state.rate_mark do
@@ -402,18 +432,42 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @impl true
     def init(opts, ctx) do
-      {:ok, assign(ctx, state: %{fresh(opts.total) | run: opts.run})}
+      {:ok, assign(ctx, state: %{fresh(opts.total) | run: opts.run}, asking: false)}
     end
 
     @impl true
     def handle_connect(ctx), do: {:ok, view(ctx.assigns.state, now()), ctx}
 
     @impl true
-    def handle_cast({:event, t, measurements, meta, pid}, ctx) do
-      state = apply_event(ctx.assigns.state, t, measurements, meta, pid)
+    def handle_cast({:event, t, measurements, meta, pid, asked}, ctx) do
+      state = apply_event(ctx.assigns.state, t, measurements, meta, pid, asked)
       broadcast_event(ctx, "state", view(state, now()))
-      {:noreply, assign(ctx, state: state)}
+      {:noreply, ctx |> assign(state: state) |> ask_later()}
     end
+
+    # No event says that a run was paused or stopped, as the training may be anywhere in an
+    # epoch: it is read here, while it trains.
+    defp ask_later(%{assigns: %{asking: false, state: %{status: "running"}}} = ctx) do
+      Process.send_after(self(), :asked, @asked_every)
+      assign(ctx, asking: true)
+    end
+
+    defp ask_later(ctx), do: ctx
+
+    @impl true
+    def handle_info(:asked, ctx) do
+      state = ctx.assigns.state
+
+      new =
+        if state.status == "running",
+          do: asked(state, Tycho.Control.status(state.run)),
+          else: state
+
+      if new.control != state.control, do: broadcast_event(ctx, "state", view(new, now()))
+      {:noreply, ctx |> assign(state: new, asking: false) |> ask_later()}
+    end
+
+    def handle_info(_message, ctx), do: {:noreply, ctx}
 
     @impl true
     def handle_event("learning_rate", %{"value" => value}, ctx)
@@ -433,8 +487,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       Tycho.Control.request(state.run, String.to_existing_atom(action))
 
-      control = if action == "resume", do: "run", else: action
-      state = %{state | control: control}
+      asked = Tycho.Control.status(state.run)
+      state = control(%{state | asked: asked}, Atom.to_string(asked))
       broadcast_event(ctx, "state", view(state, now()))
       {:noreply, assign(ctx, state: state)}
     end
