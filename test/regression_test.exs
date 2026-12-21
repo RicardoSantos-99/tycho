@@ -332,6 +332,20 @@ defmodule Tycho.RegressionTest do
       assert f.level == "info"
       assert f.title == "The error was lower at epoch 0, on these examples"
       assert f.detail =~ "A few of them make most of the rise"
+      assert f.detail =~ ~r/now \(\+\d+%\)/
+    end
+
+    test "the error of a training that blew up is told in times" do
+      data = points(300)
+      y = Enum.map(data, &(&1.p + &1.noise))
+
+      observations =
+        for {far, e} <- Enum.with_index([1, 1, 1, 1.0e20, 1.0e20, 1.0e20]) do
+          data |> Enum.map(&(&1.p + far)) |> Regression.observe(y) |> Map.put(:epoch, e)
+        end
+
+      f = get(Regression.analyze(observations, y, Enum.to_list(0..299)).findings, "error_rose")
+      assert f.detail =~ ~r/now \(\d\S* times it\)/
     end
 
     test "features: needs a name per column" do

@@ -227,9 +227,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         key: a.id
       )
 
+      # (An epoch may have failed since: its message stays.)
       broadcast_event(ctx, "update", %{
         epochs: Enum.reverse(a.pending),
-        findings: findings
+        findings: findings,
+        error: ctx.assigns.error
       })
 
       assign(ctx, pending: [], findings: findings)

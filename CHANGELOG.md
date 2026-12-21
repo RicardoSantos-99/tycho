@@ -495,6 +495,26 @@
   training).
 * `Tycho.Control.request/2` with an action other than `:pause`, `:resume` or `:stop` raises
   a clear error; a run named `5` is the run `"5"`, as for the listeners.
+* A training that becomes NaN, on a page already open: `Tycho.Kino.Calibration`,
+  `Slices`, `Regression` and `Examples` said why they had stopped, and lost the message
+  when a good epoch held back a moment was drawn after it; a page opened later still had
+  it. The message now stays until an epoch can be measured. `Examples` also says all the
+  epochs it leaves out ("Epochs 3 to 7 are left out"), where it named the last.
+* `Tycho.Kino.Slices` said "No slice found" of an epoch whose errors are NaN,
+  `Regression` "No errors yet", and `Sharpness` "waiting for a run to end" beside its
+  own error: they now say that there is nothing to measure.
+* `Tycho.Health`: with NaN outputs, whose largest is always the first class, it warned that
+  the answers were worse than the most common class. With a loss that is NaN over weights
+  that are still numbers (one bad batch whose update was left out, and the mean of the
+  epoch's loss stays NaN), it said the weights were NaN too: it now says that the training
+  goes on. It no longer says that the training loss is a number once it is not.
+* `Tycho.Landscape`: with weights of a training that diverges, near 1e18, or very small
+  ones, near 1e-25, the plane said it captured 0% of the movement: the squares did not fit
+  in a float.
+* Numbers of a training that blew up are written as 7.62e17 and not with all their digits,
+  in `Tycho.Kino.Histograms`, `Conv`, `Attribution` and `Sharpness`, and on the axes (it
+  was "7.5e+24B"); a rise of 100 times or more is said in times, and not in percent
+  ("+70424737566262771634641397874688%").
 
 ## 0.3.1 (2026-12-12)
 

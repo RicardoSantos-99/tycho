@@ -54,6 +54,18 @@ defmodule Tycho.LandscapeTest do
     assert_in_delta e1 + e2, 1.0, 1.0e-4
     assert e1 > e2
 
+    # The same curve in weights whose squares, together, do not fit in a float, as those of a
+    # training that diverges, or are lost in one.
+    for scale <- [2.0e17, 1.0e-25] do
+      scaled =
+        for %{"dense" => %{"kernel" => k, "bias" => b}} = p <- epochs do
+          %{p | "dense" => %{"kernel" => Nx.multiply(k, scale), "bias" => Nx.multiply(b, scale)}}
+        end
+
+      far = Landscape.compute(scaled, evaluate: fn _ -> Nx.tensor(1.0) end, resolution: 3)
+      for {a, b} <- Enum.zip(far.explained, result.explained), do: assert_in_delta(a, b, 1.0e-4)
+    end
+
     plane = result.__plane__
 
     for {%{a: a, b: b}, p} <- Enum.zip(hd(result.runs).points, epochs) do

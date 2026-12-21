@@ -84,6 +84,18 @@ defmodule Tycho.BrokenTraining do
     epoch(run, 6, filled(params, :nan), Map.new(@well, fn {k, _} -> {k, :nan} end))
   end
 
+  @doc "Two epochs that go well, and all the others NaN, to the end."
+  def ends(model, run) do
+    params = params(model)
+    emit(:start, run, %{epochs: 5, optimizer: "adam"}, %{})
+    for e <- 0..1, do: epoch(run, e, params, %{@well | "loss" => 1.0 - e / 10})
+
+    for e <- 2..4,
+        do: epoch(run, e, filled(params, :nan), Map.new(@well, fn {k, _} -> {k, :nan} end))
+
+    emit(:done, run, %{epochs: 5}, %{})
+  end
+
   @doc "The training goes on from before it broke."
   def recovers(model, run) do
     epoch(run, 7, params(model), @well)

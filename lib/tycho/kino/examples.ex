@@ -254,6 +254,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          stats: nil,
          scheduled: false,
          error: nil,
+         # The epochs left out since the last one that was not.
+         broken: [],
          follow: Follow.new(),
          left: nil
        )}
@@ -300,6 +302,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
               observations: [],
               pending: [],
               stats: nil,
+              broken: [],
               error: nil
             )
 
@@ -367,7 +370,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       broadcast_event(ctx, "update", %{
         columns: a.pending |> Enum.reverse() |> Enum.map(&column/1),
-        stats: stats
+        stats: stats,
+        # (An epoch may have been left out since: its message stays.)
+        error: a.error
       })
 
       {:noreply, assign(ctx, pending: [], stats: stats, scheduled: false)}
@@ -388,20 +393,27 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp add(ctx, obs) do
       if Examples.broken?(obs) do
-        fail(
-          ctx,
-          "Epoch #{obs.epoch} is left out: its predictions are not numbers (NaN). Did the training diverge?"
-        )
+        ctx = assign(ctx, broken: [obs.epoch | ctx.assigns.broken])
+        fail(ctx, left_out(Enum.reverse(ctx.assigns.broken)))
       else
         ctx
         |> assign(
           observations: [obs | ctx.assigns.observations],
           pending: [obs | ctx.assigns.pending],
+          broken: [],
           error: nil
         )
         |> schedule()
       end
     end
+
+    defp left_out([epoch]),
+      do:
+        "Epoch #{epoch} is left out: its predictions are not numbers (NaN). Did the training diverge?"
+
+    defp left_out([first | _] = epochs),
+      do:
+        "Epochs #{first} to #{List.last(epochs)} are left out: their predictions are not numbers (NaN). Did the training diverge?"
 
     defp fail(ctx, message) do
       broadcast_event(ctx, "error", %{message: message})

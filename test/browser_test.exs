@@ -570,6 +570,9 @@ defmodule Tycho.BrowserTest do
       # What is wrong, in words, and not where the arithmetic failed.
       refute w["content"] =~ ~r/no function clause|bad argument|protocol|badarith/,
              "#{key}: #{w["content"]}"
+
+      # The weights of 1.0e30 of one epoch, and not all their digits.
+      refute w["content"] =~ ~r/\d{13}|e\+?\d+B/, "#{key}: #{w["content"]}"
     end
 
     for {kind, _} <- followed do
@@ -586,6 +589,53 @@ defmodule Tycho.BrowserTest do
 
     assert result["widgets"]["landscape-live"]["content"] =~
              "Left out (weights NaN, infinite or too large): epoch 3, epoch 4, epoch 5, epoch 6, epoch 7."
+  end
+
+  # The epochs come at once, so that what a widget draws of the good ones, held back a moment,
+  # comes after what it says of the bad ones: the page has to go on saying it.
+  test "a training that ends in NaN: an open page says what one opened then does", %{
+    tmp_dir: dir
+  } do
+    models = Tycho.BrokenTraining.models()
+
+    followed =
+      for {kind, model, new} <- Tycho.BrokenTraining.widgets(models),
+          %Kino.JS.Live{} = w <- [new.(id: {:ends, kind}, run: "ends #{model}")],
+          do: {kind, w}
+
+    first = Map.new(followed, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+    flush()
+    for {name, model} <- models, do: Tycho.BrokenTraining.ends(model, "ends #{name}")
+    events = collect(Map.new(followed, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(followed, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+    for {kind, _, _} <- Tycho.BrokenTraining.widgets(models), do: Tycho.stop({:ends, kind})
+    result = browse(dir, followed, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+    says = &result["widgets"]["#{&1}-#{&2}"]["content"]
+
+    differ =
+      for {kind, _} <- followed,
+          says.(kind, "live") != says.(kind, "last"),
+          do: "#{kind}:\n  live: #{says.(kind, "live")}\n  last: #{says.(kind, "last")}"
+
+    assert differ == [], Enum.join(differ, "\n\n")
+
+    for page <- ~w(live last) do
+      assert says.(:calibration, page) =~
+               "Could not measure: the probabilities are not all numbers"
+
+      assert says.(:threshold, page) =~ "Could not measure"
+      assert says.(:examples, page) =~ "Epochs 2 to 4 are left out: their predictions are not"
+      assert says.(:sharpness, page) =~ "is not a number"
+      refute says.(:sharpness, page) =~ "waiting for a run"
+
+      for kind <- [:slices, :number_slices] do
+        assert says.(kind, page) =~ "No slices to search for: the last epoch has no error"
+        refute says.(kind, page) =~ "No slice found"
+      end
+
+      assert says.(:regression, page) =~ "No errors to list: no prediction of the last epoch"
+    end
   end
 
   # The page was open when the cell ran again: it ends up as one opened after it.

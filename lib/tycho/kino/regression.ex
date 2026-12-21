@@ -255,9 +255,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       analysis = analysis(observations, a.setup)
       Regression.report(observations, fn -> analysis.findings end, a.run, a.id)
 
+      # (An epoch may have failed since: its message stays.)
       broadcast_event(ctx, "update", %{
         epochs: a.pending |> Enum.reverse() |> Enum.map(&epoch/1),
-        analysis: analysis
+        analysis: analysis,
+        error: ctx.assigns.error
       })
 
       assign(ctx, pending: [], analysis: analysis)

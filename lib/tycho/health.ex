@@ -108,6 +108,7 @@ defmodule Tycho.Health do
       lowest: nil,
       readings: 0,
       nan_metrics: [],
+      survived: nil,
       loss?: false,
       calm: [],
       high: 0,
@@ -254,6 +255,11 @@ defmodule Tycho.Health do
 
   defp nan_loss(state, names, where) do
     {before, hint} = before_nan(state)
+    # What was said of a metric said that the loss is still a number.
+    state = forget(%{state | nan_metrics: []}, "nan_metric")
+
+    state =
+      if match?(%{active: true}, state.alerts["nan"]), do: state, else: %{state | survived: nil}
 
     raise_alert(
       state,
@@ -261,10 +267,34 @@ defmodule Tycho.Health do
       "critical",
       where,
       "#{Enum.join(names, ", ")} became NaN or infinite",
-      before <> "Weights updated with it are NaN too, and a training does not recover from that.",
+      before <> after_nan(state),
       hint
     )
   end
+
+  defp after_nan(%{survived: nil}),
+    do: "Weights updated with it are NaN too, and a training does not recover from that."
+
+  defp after_nan(%{survived: where}),
+    do:
+      "The weights are still numbers at #{where}, so the training goes on: the validation loss " <>
+        "says how. A loss that is the mean of the steps so far, as that of Axon, stays NaN " <>
+        "after a single one."
+
+  # The weights at the end of an epoch whose loss is NaN: updates that are not finite may
+  # have been left out.
+  defp survived(state, nil, _), do: state
+
+  defp survived(%{alerts: %{"nan" => %{active: true} = nan}} = state, params, where) do
+    tensors = Tycho.Topology.tensors(params)
+    ok? = tensors != [] and Enum.all?(tensors, fn {_, t} -> finite?(norm(t)) end)
+    was = after_nan(state)
+    state = %{state | survived: if(ok?, do: where)}
+    nan = %{nan | detail: String.replace(nan.detail, was, after_nan(state))}
+    put_in(state.alerts["nan"], nan)
+  end
+
+  defp survived(state, _, _), do: %{state | survived: nil}
 
   # A learning rate too high makes the loss climb first; a NaN in a row of the data comes
   # out of nowhere.
@@ -559,12 +589,13 @@ defmodule Tycho.Health do
     state
     |> diverging_by_epoch(where)
     |> last_step_only(meta[:last_step_only], where)
-    |> one_class(m["validation_accuracy"], meta[:baseline], where)
     |> plateau(where)
     |> overfitting(where)
     |> gradients(meta[:gradients], train, on_purpose(meta), where)
     |> weights(meta[:params], on_purpose(meta), where)
+    |> survived(meta[:params], where)
     |> dead(meta[:params], where)
+    |> then(&one_class(&1, answers(&1, m, val), meta[:baseline], where))
   end
 
   # A loop that sends only its epochs: each is the mean of many steps, and two are enough.
@@ -610,6 +641,13 @@ defmodule Tycho.Health do
 
   defp last_step_only(state, _, _), do: state
 
+  # The accuracy, unless the outputs are NaN: the largest of them is then the first class,
+  # which is no answer. (Some losses of NaN outputs are numbers.)
+  defp answers(state, m, val) do
+    broken? = val == :nan or match?(%{"nan_weights" => %{active: true}}, state.alerts)
+    if broken?, do: :none, else: m["validation_accuracy"]
+  end
+
   # With 1 fraud in 600 payments, a network that finds one in eight of them is right 99.9% of
   # the time. Its errors say it: as many as those of always giving the same answer. Every
   # training starts there, so it is only said from the third epoch on, and forgotten when
@@ -634,10 +672,11 @@ defmodule Tycho.Health do
         "Look at what it answers for the rare classes (Tycho.Kino.Confusion). If it hardly finds them: train longer or with a higher learning rate, then give them a weight in the loss or resample. The probabilities may already tell them apart, and then another threshold is enough (Tycho.Kino.Threshold)."
       )
     else
-      %{state | alerts: Map.delete(state.alerts, "one_class")}
+      forget(state, "one_class")
     end
   end
 
+  defp one_class(state, :none, _, _), do: forget(state, "one_class")
   defp one_class(state, _, _, _), do: state
 
   # Almost all of the loss it started with is gone.
@@ -736,7 +775,7 @@ defmodule Tycho.Health do
         scale = if signed?(state), do: max(abs(bv), (started(state) || first) - bv), else: bv
 
         if e - be >= 3 and v > bv + 0.02 * scale and is_number(t) and is_number(bt) and t < bt do
-          worse = if signed?(state), do: "", else: " (+#{round((v / bv - 1) * 100)}%)"
+          worse = if signed?(state), do: "", else: " (#{rise(v / bv)})"
 
           detail =
             "Validation loss was best at epoch #{be} (#{fmt(bv)}) and is #{fmt(v)} now#{worse}, while the training loss kept falling (#{fmt(bt)} → #{fmt(t)})." <>
@@ -978,7 +1017,7 @@ defmodule Tycho.Health do
           "warning",
           where,
           "Very large updates",
-          "In one epoch the weights of #{layers_text(state, big, names)} changed by #{values_text(big, ratios, &"#{round(&1 * 100)}%")}.",
+          "In one epoch the weights of #{layers_text(state, big, names)} changed by #{values_text(big, ratios, &change/1)}.",
           "A healthy layer usually changes around 0.1% per step. The learning rate is probably too high."
         )
       else
@@ -1109,6 +1148,9 @@ defmodule Tycho.Health do
     %{state | alerts: Map.put(state.alerts, id, alert)}
   end
 
+  # Of what never was a problem.
+  defp forget(state, id), do: %{state | alerts: Map.delete(state.alerts, id)}
+
   defp resolve(state, id) do
     case state.alerts[id] do
       %{active: true} = a -> %{state | alerts: Map.put(state.alerts, id, %{a | active: false})}
@@ -1160,6 +1202,12 @@ defmodule Tycho.Health do
   # 99.96% is not 100.0%.
   defp pct(v) when v > 0.99 and v < 1, do: "#{min(Float.round(v * 100.0, 2), 99.99)}%"
   defp pct(v), do: "#{Float.round(v * 100.0, 1)}%"
+
+  defp rise(times) when times >= 100, do: "#{fmt(times)} times it"
+  defp rise(times), do: "+#{round((times - 1) * 100)}%"
+
+  defp change(ratio) when ratio >= 100, do: "#{fmt(ratio)} times their size"
+  defp change(ratio), do: "#{round(ratio * 100)}%"
 
   defp fmt(v) when v == 0, do: "0"
 

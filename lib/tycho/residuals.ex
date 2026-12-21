@@ -816,7 +816,7 @@ defmodule Tycho.Residuals do
         n = length(rows)
 
         detail =
-          "Its RMSE was #{num(best)} there and is #{num(last)} now (+#{round(100 * (last / best - 1))}%): " <>
+          "Its RMSE was #{num(best)} there and is #{num(last)} now (#{rise(last / best)}): " <>
             "#{pct(worse / n)} of the examples are predicted worse than then."
 
         # A few examples far off can make all of it, and then other rows often say otherwise:
@@ -902,4 +902,7 @@ defmodule Tycho.Residuals do
 
   defp num(v), do: Slices.num(v)
   defp pct(v), do: "#{round(100 * v)}%"
+
+  defp rise(times) when times >= 100, do: "#{num(times)} times it"
+  defp rise(times), do: "+#{round(100 * (times - 1))}%"
 end

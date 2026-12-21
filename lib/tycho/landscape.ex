@@ -409,7 +409,7 @@ defmodule Tycho.Landscape do
   defp pca(snapshots, spec, origin, opts) do
     snapshots = evenly(snapshots, @max_pca)
     m = snapshots |> Enum.map(&flatten(&1, spec)) |> Nx.stack()
-    centered = Nx.subtract(m, Nx.mean(m, axes: [0]))
+    centered = m |> Nx.subtract(Nx.mean(m, axes: [0])) |> scaled()
     gram = Nx.dot(centered, Nx.transpose(centered))
     total = gram |> Nx.take_diagonal() |> Nx.sum() |> Nx.to_number()
 
@@ -437,6 +437,15 @@ defmodule Tycho.Landscape do
         end
 
       {:pca, Nx.stack([d1, d2], axis: 1), [l1 / total, max(l2, 0.0) / total]}
+    end
+  end
+
+  # The squares of the weights of a training that diverged do not fit in a float. By a power
+  # of 2, which changes no digit.
+  defp scaled(t) do
+    case t |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number() do
+      max when is_number(max) and max > 0 -> Nx.divide(t, 2.0 ** round(:math.log2(max)))
+      _ -> t
     end
   end
 

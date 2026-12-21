@@ -74,6 +74,50 @@ defmodule Tycho.HealthTest do
     assert ids(s) == ["nan"]
   end
 
+  test "a metric is not said to be NaN beside a loss that is a number, once the loss is not" do
+    s = Health.new() |> epochs([{0, %{"loss" => 1.0, "validation_loss" => :infinity}}])
+
+    assert [%{id: "nan_metric", detail: "The training loss is still a number."}] =
+             Health.alerts(s)
+
+    s = epochs(s, [{1, %{"loss" => :infinity, "validation_loss" => :infinity}}])
+    assert [%{id: "nan"}] = Health.alerts(s)
+    # The loss comes back, and the metric does not.
+    s = epochs(s, [{2, %{"loss" => 0.9, "validation_loss" => :infinity}}])
+    assert ids(s) == ["nan_metric"]
+  end
+
+  test "a loss that stays NaN over weights that are numbers" do
+    k = &%{"d" => %{"kernel" => Nx.tensor([[&1, 1.0]]), "bias" => Nx.tensor([&2])}}
+
+    epoch = fn s, e, params ->
+      Health.observe(s, %{"loss" => :nan}, %{type: :epoch, epoch: e, params: params})
+    end
+
+    nan = &Enum.find(Health.alerts(&1), fn a -> a.id == "nan" end).detail
+
+    # The bad update was left out, and the mean of the loss is NaN for good.
+    s = Health.new() |> steps([0.7, 0.6, :nan])
+    assert nan.(s) =~ "a training does not recover from that"
+    s = epoch.(s, 0, k.(0.5, 0.1))
+
+    assert nan.(s) =~
+             ~r/^It was 0\.6000 just before\. The weights are still numbers at epoch 0, so/
+
+    refute nan.(s) =~ "does not recover"
+    # The steps in between know nothing newer.
+    assert nan.(steps(s, [:nan], 4)) =~ "still numbers at epoch 0"
+    assert nan.(epoch.(s, 1, k.(0.4, 0.1))) =~ "still numbers at epoch 1"
+
+    # One bias is enough.
+    s = epoch.(s, 2, k.(0.4, :nan))
+    assert nan.(s) =~ "a training does not recover from that"
+
+    # A loss that came back and broke again: of the weights since then nothing is known.
+    s = Health.new() |> steps([0.7, :nan]) |> epoch.(0, k.(0.5, 0.1)) |> steps([0.6, :nan], 4)
+    assert nan.(s) =~ "a training does not recover from that"
+  end
+
   test "one batch whose loss is infinite, and the training goes on" do
     s = Health.new() |> steps([0.7, :infinity])
     assert ids(s) == ["nan"]
@@ -277,6 +321,15 @@ defmodule Tycho.HealthTest do
 
     assert title == "The validation loss went up, perhaps by chance"
     assert detail =~ "best at epoch 1 (0.5000) and is 0.5500 now (+10%)"
+    # Percents while they say something, and then how many times.
+    rows = Enum.with_index([{0.9, 0.9}, {0.7, 0.5}, {0.6, 4.0e9}, {0.5, 4.0e9}, {0.4, 4.0e9}])
+
+    [%{detail: detail}] =
+      Health.new()
+      |> epochs(for {{t, v}, e} <- rows, do: {e, %{"loss" => t, "validation_loss" => v}})
+      |> Health.alerts()
+
+    assert detail =~ ~r/now \(8\S* times it\)/
 
     # Without the parts of one epoch there is nothing to compare: the rise of 2% decides.
     assert [%{id: "overfitting"}] = run.(nil)
@@ -467,6 +520,13 @@ defmodule Tycho.HealthTest do
     assert "big_updates" in ids(s)
     refute "dead" in ids(s)
 
+    # Back from weights that blew up: in times, and not in percents of many digits.
+    far = Health.observe(s, %{}, %{type: :epoch, epoch: 2, params: k.([5.0e9, 5.0e9])})
+    back = Health.observe(far, %{}, %{type: :epoch, epoch: 3, params: k.([5.0, 5.0])})
+    detail = Enum.find(Health.alerts(back), &(&1.id == "big_updates")).detail
+    assert detail =~ ~r/changed by .*times their size/
+    refute detail =~ ~r/\d{6}/
+
     s =
       Health.observe(s, %{}, %{
         type: :epoch,
@@ -653,6 +713,22 @@ defmodule Tycho.HealthTest do
     assert a.detail =~ "would be 60 times (99.85%)"
     # Over once it finds them, and then forgotten.
     assert Health.alerts(run.([60, 55, 52, 20])) == []
+    # NaN outputs answer the first class, whatever the row: that is no answer. With the
+    # validation loss that says it, or with weights that do.
+    for {loss, weight} <- [{:nan, 1.0}, {6.3, :nan}] do
+      s =
+        Enum.reduce(0..4, Health.new(), fn e, s ->
+          bad? = e > 1
+          m = %{"loss" => if(bad?, do: :nan, else: 0.1), "validation_accuracy" => 0.2}
+          m = Map.put(m, "validation_loss", if(bad?, do: loss, else: 0.1))
+          p = %{"d" => %{"kernel" => Nx.tensor([[if(bad?, do: weight, else: 1.0)]])}}
+          base = %{rows: 120, accuracy: 0.5}
+          Health.observe(s, m, %{type: :epoch, epoch: e, baseline: base, params: p})
+        end)
+
+      refute "one_class" in Enum.map(Health.alerts(s), & &1.id)
+    end
+
     # Without the share of the most common class, nothing to compare with.
     s =
       Health.new()
