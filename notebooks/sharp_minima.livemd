@@ -103,9 +103,9 @@ train.("batch 2000", 2000, 300)
 
 ## Reading the widgets
 
-**The curves.** Both runs reach a training accuracy of 99 to 100% and a test accuracy
-around 95 to 96%. The large batch drives its training loss much lower (about 0.0001
-against 0.005 to 0.03), after twenty times more epochs. The small batch's test loss (dashed)
+**The curves.** Both runs reach a training accuracy of 98 to 100% and a test accuracy
+of 94.5 to 96%. The large batch drives its training loss much lower (about 0.0001
+against 0.01 to 0.08), after twenty times more epochs. The small batch's test loss (dashed)
 climbs again in its last epochs while its training loss keeps falling: it starts to
 memorize.
 
@@ -113,9 +113,9 @@ memorize.
 radius in a random direction (a radius of 0.1 moves every neuron's weights by a tenth
 of their own size), the median over 24 directions with a band for the spread. Close to
 the minimum the large batch is far lower, since its minimum is deeper. Further out it
-climbs much faster: at a radius of 1 its loss is about 1.7, three to five times the
-small batch's. Its *reach*, how far the weights can move before the loss rises by 0.1,
-is around 0.52; the small batch's between 0.58 and 0.76. In four trainings from
+climbs much faster: at a radius of 1 its loss is about 1.7 to 1.9, three to five times
+the small batch's. Its *reach*, how far the weights can move before the loss rises by
+0.1, is around 0.5; the small batch's between 0.6 and 0.75. In four trainings from
 different starting weights the order never changed.
 
 Switch to **3D**: each spoke is one direction, the loss climbing outwards from the
@@ -124,8 +124,8 @@ shallow bowl that only rises at the edge. Click the run names to switch: the hei
 scale is the same.
 
 **Did the flatter minimum generalize better?** Not here. In those four trainings the
-test accuracies of the two batch sizes were within a few tenths of a percent of each
-other, and either one could come out ahead. Sharpness measures something real about
+large batch, the sharper minimum, had a test accuracy as good as the small batch's or
+up to a point better. Sharpness measures something real about
 where training ended, but it is not a forecast of the test score: the link is debated
 (Dinh et al., 2017, show that rescaling the weights can make a minimum look as sharp as
 you like). Filter-normalized directions, used here, are what make the comparison
@@ -134,9 +134,10 @@ between two runs of the same network fair.
 ## What to try
 
 * `batch 2000` for only 30 epochs: its training loss stays around 0.05 and its reach
-  is even shorter (about 0.43): sharpness is about where the run stopped, not only about
+  is even shorter (about 0.4): sharpness is about where the run stopped, not only about
   the batch size.
 * A larger learning rate for the large batch (`learning_rate: 1.0e-2`): in our runs it
-  ended about as sharp, with a test accuracy as good or slightly better.
+  ended about as sharp (a reach of 0.53 to 0.58), with a test accuracy as good or
+  slightly better.
 * `Tycho.Kino.Sharpness.measure(widget, "name", params)` measures weights you
   trained elsewhere.

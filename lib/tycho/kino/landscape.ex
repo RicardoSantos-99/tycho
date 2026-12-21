@@ -62,7 +62,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Tycho.Args.same_rows!(x, y)
       Landscape.check!(opts)
       id = Keyword.get(opts, :id, :tycho_landscape)
-      only = only!(opts)
+      only = Tycho.Kino.Assets.only!(opts, "Tycho.Kino.Landscape.new/4")
       samples = min(Keyword.get(opts, :samples, 256), Nx.axis_size(x, 0))
 
       compute =
@@ -86,7 +86,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           type = Map.get(meta, :type)
           run = Map.get(meta, :run)
 
-          if type in [:start, :epoch, :done] and (only == nil or run in only) do
+          if type in [:start, :epoch, :done] and
+               (only == nil or (run != nil and to_string(run) in only)) do
             event = {type, run, Map.get(meta, :epoch), Map.get(meta, :params)}
             Kino.JS.Live.cast(widget, {event, self()})
           end
@@ -97,27 +98,6 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       )
 
       widget
-    end
-
-    defp only!(opts) do
-      case {Keyword.fetch(opts, :runs), Keyword.fetch(opts, :run)} do
-        {{:ok, _}, {:ok, _}} ->
-          raise ArgumentError, "Tycho.Kino.Landscape.new/4: give :runs or :run, not both"
-
-        {{:ok, runs}, :error} when is_list(runs) ->
-          runs
-
-        {{:ok, runs}, :error} ->
-          raise ArgumentError,
-                "Tycho.Kino.Landscape.new/4: runs: must be a list of run names, " <>
-                  "got: #{inspect(runs)} (for one run, run: #{inspect(runs)})"
-
-        {:error, {:ok, run}} ->
-          [run]
-
-        {:error, :error} ->
-          nil
-      end
     end
 
     @impl true

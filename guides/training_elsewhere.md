@@ -90,9 +90,9 @@ What the widgets need decides:
 
 | Widgets | Need |
 | --- | --- |
-| Progress, Health, Compare, Runs, Performance, Sharpness, Seeds, Race | metrics only (the default) |
-| Regression, Examples, Decision, Confusion, Embeddings, Samples, Attribution | every layer: `params: true` |
-| Histograms, GradientFlow, Network, Landscape, Conv | the layers they draw: `params: ["dense_0", ...]` or `true` |
+| Progress, Health, Compare, Runs, Performance, Seeds, Race | metrics only (the default) |
+| Regression, Examples, Decision, Confusion, Embeddings, Samples, Attribution, Landscape, Sharpness | every layer: `params: true` |
+| Histograms, GradientFlow, Network, Conv | the layers they draw: `params: ["dense_0", ...]` or `true` |
 
 A recording holds what it was told to keep: record with `params: false` to keep the
 weights out of the file (and off a shared folder). `tail/2` reads what is there, and

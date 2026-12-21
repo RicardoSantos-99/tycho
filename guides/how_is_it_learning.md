@@ -48,8 +48,9 @@ the spread over the directions. A curve that stays low further out is a flatter
 minimum; *reach* is how far the weights can move before the loss rises by 0.1. The 3D
 view draws each direction as a spoke around the minimum: a narrow funnel or a wide
 bowl. The directions are filter-normalized and the same for every run, so runs of the
-same network compare, such as a large batch against a small one.
-`Tycho.Sharpness.profile/2` does the same without Kino.
+same network compare, such as a large batch against a small one. Each run is measured
+from its own last weights (so it needs every layer's weights in its epoch events), and
+epochs count from 1. `Tycho.Sharpness.profile/2` does the same without Kino.
 
 ## What each layer does with the data
 

@@ -184,8 +184,19 @@ defmodule Tycho.Landscape do
         {[x, y], rows} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, @samples))
         {model, loss} = loss_function(model, name)
         predict = Tycho.Predict.run(model, rows)
-        fn params -> loss.(y, predict.(params, x)) |> number() end
+        fn params -> loss.(y, scores(predict, params, x)) |> number() end
     end
+  end
+
+  # Weights without a layer of the model: Axon names the layer under EXLA, and without it
+  # raises a KeyError that prints every weight.
+  defp scores(predict, params, x) do
+    predict.(params, x)
+  rescue
+    e in KeyError ->
+      raise ArgumentError,
+            "the weights have no #{inspect(e.key)}, a layer of the model: every layer's " <>
+              "weights are needed"
   end
 
   # A cross entropy after the sigmoid or softmax that ends the model is taken from the

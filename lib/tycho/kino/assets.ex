@@ -30,6 +30,31 @@ defmodule Tycho.Kino.Assets do
     Keyword.take(opts, [:run]) ++ [replaced: fn -> send(widget.pid, :tycho_replaced) end]
   end
 
+  @doc """
+  The runs a widget follows from its `:runs` or `:run` option, as strings (`nil`: every
+  run). `who` names the function in the error.
+  """
+  def only!(opts, who) do
+    case {Keyword.fetch(opts, :runs), Keyword.fetch(opts, :run)} do
+      {{:ok, _}, {:ok, _}} ->
+        raise ArgumentError, "#{who}: give :runs or :run, not both"
+
+      {{:ok, runs}, :error} when is_list(runs) ->
+        Enum.map(runs, &to_string/1)
+
+      {{:ok, runs}, :error} ->
+        raise ArgumentError,
+              "#{who}: runs: must be a list of run names, " <>
+                "got: #{inspect(runs)} (for one run, run: #{inspect(runs)})"
+
+      {:error, {:ok, run}} ->
+        [to_string(run)]
+
+      {:error, :error} ->
+        nil
+    end
+  end
+
   @replaced "Another widget of this kind took this one's place: this one no longer follows " <>
               "the training. To keep both, give one of them an id of its own (id: :second) " <>
               "or each the run it follows (run:)."

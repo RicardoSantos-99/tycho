@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+* `Tycho.Sharpness`: the reach interpolated the loss in a straight line between two
+  radii, where it grows as a power of the radius: it came out about 6% short (up to 10%)
+  of the radius where the median loss rises by `:rise`; it is now within 0.4% (up to
+  3%), and the chart's curves bend the same way, so the reach marker sits on its curve.
+  `directions: 0` measured two directions, and a radius of 0, an empty or unsorted
+  list, or a `:rise` of 0 or below gave no error or a wrong reach: options that make no
+  sense now raise before any work. Weights with no tensor of two or more axes gave a
+  flat profile and no reach, as if the minimum were flat: they now raise.
+* `Tycho.Kino.Sharpness`: a run whose epochs carried no weights was measured from its
+  starting weights, as if they were its last; two trainings with the same name at once
+  measured each other's weights (the second is now left out, and the widget says so);
+  a run that ended in NaN showed "beyond the largest radius" (now it says the loss is
+  not a number); `runs: "a"` raised an unclear protocol error. Options are checked when
+  the widget is made, errors come without the stack trace, epochs count from 1, and the
+  loss axis labels each power of ten with its own digits (0.001, not 0.0010).
+* `Tycho.Landscape` and `Tycho.Sharpness`: weights without a layer of the model name it,
+  where without EXLA the error printed every weight.
+* `Tycho.Kino.Landscape`: `runs:` matches run names given as atoms or strings alike.
+* Docs: `Tycho.Kino.Sharpness` and `Tycho.Kino.Landscape` evaluate the model, so from
+  another node they need every layer's weights (`params: true`); the guide and
+  `Tycho.Remote` listed the first as needing none and the second as needing only the
+  layers it draws.
+
 * `Tycho.Landscape`: with `:binary_cross_entropy` or `:categorical_cross_entropy` after a
   final sigmoid or softmax, the surface was computed from Axon's clipped probabilities, so
   where the model was confidently wrong the loss was capped (at about 16 for the binary

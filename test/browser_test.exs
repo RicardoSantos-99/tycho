@@ -979,6 +979,13 @@ defmodule Tycho.BrowserTest do
 
     two = train.(3.0, 0..0)
     receive do: ({:sent, ^two} -> :ok)
+
+    Enum.find(1..200, fn _ ->
+      if MapSet.size(:sys.get_state(widgets[:land].pid).ctx.assigns.left) == 1,
+        do: true,
+        else: Process.sleep(10) && false
+    end) || flunk("the widget never left the second training out")
+
     send(one, :end)
     receive do: ({:ended, ^one} -> :ok)
     send(two, :end)
@@ -993,6 +1000,87 @@ defmodule Tycho.BrowserTest do
       said = result["widgets"]["land-#{variant}"]["content"]
       assert said =~ "up to epoch 3"
       assert said =~ "same trains twice at the same time, and the second is not shown"
+    end
+  end
+
+  test "sharpness counts epochs from 1, and says when a run trains twice at once or ends in NaN",
+       %{tmp_dir: dir} do
+    model =
+      Axon.input("x", shape: {nil, 2})
+      |> Axon.dense(3, activation: :tanh)
+      |> Axon.dense(1, activation: :sigmoid)
+
+    {init, _} = Axon.build(model, seed: 0)
+    start = init.(Nx.template({1, 2}, :f32), Axon.ModelState.empty()).data
+    moved = fn s -> Nx.Defn.Composite.traverse(start, &Nx.add(&1, Nx.multiply(s, Nx.cos(&1)))) end
+    x = Nx.tensor([[0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]])
+    y = Nx.tensor([[1.0], [1.0], [0.0], [0.0]])
+
+    widgets = [
+      sharp: K.Sharpness.new(model, x, y, loss: :binary_cross_entropy, directions: 3, id: :sharp)
+    ]
+
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    me = self()
+
+    train = fn run, s, epochs ->
+      spawn(fn ->
+        Tycho.emit(%{}, %{type: :start, run: run, epoch: 0, params: moved.(s)})
+
+        for e <- epochs,
+            do: Tycho.emit(%{}, %{type: :epoch, run: run, epoch: e, params: moved.(s + 0.1 * e)})
+
+        send(me, {:sent, self()})
+        receive do: (:end -> Tycho.emit(%{}, %{type: :done, run: run}))
+        send(me, {:ended, self()})
+      end)
+    end
+
+    one = train.("same", 0.0, 0..2)
+    receive do: ({:sent, ^one} -> :ok)
+    # Messages of two processes may arrive in any order: the widget has seen the first.
+    Enum.find(1..200, fn _ ->
+      entry = :sys.get_state(widgets[:sharp].pid).ctx.assigns.last["same"]
+      if entry != nil and entry.epoch == 2, do: true, else: Process.sleep(10) && false
+    end) || flunk("the widget never saw the first training")
+
+    two = train.("same", 3.0, 0..0)
+    receive do: ({:sent, ^two} -> :ok)
+
+    Enum.find(1..200, fn _ ->
+      if MapSet.size(:sys.get_state(widgets[:sharp].pid).ctx.assigns.left) == 1,
+        do: true,
+        else: Process.sleep(10) && false
+    end) || flunk("the widget never left the second training out")
+
+    send(one, :end)
+    receive do: ({:ended, ^one} -> :ok)
+    send(two, :end)
+    receive do: ({:ended, ^two} -> :ok)
+
+    nan = Nx.Defn.Composite.traverse(start, &Nx.multiply(&1, :nan))
+    Tycho.emit(%{}, %{type: :start, run: "broken", epoch: 0, params: start})
+    Tycho.emit(%{}, %{type: :epoch, run: "broken", epoch: 0, params: start})
+    Tycho.emit(%{}, %{type: :epoch, run: "broken", epoch: 1, params: nan})
+    Tycho.emit(%{}, %{type: :done, run: "broken"})
+
+    Enum.find(1..500, fn _ ->
+      a = :sys.get_state(widgets[:sharp].pid).ctx.assigns
+      if a.error != nil and a.job == nil, do: true, else: Process.sleep(10) && false
+    end) || flunk("the widget never measured")
+
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    assert [%{run: "same", epoch: 2}] = last.sharp.results
+    Tycho.stop(:sharp)
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = result["widgets"]["sharp-#{variant}"]["content"]
+      assert said =~ ~r/epoch.*same\s*3\s*[0-9]/s
+      assert said =~ "same trains twice at the same time, and the second is not measured"
+      assert said =~ "broken: the loss at its last weights (epoch 2) is not a number"
     end
   end
 

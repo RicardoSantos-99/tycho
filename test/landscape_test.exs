@@ -476,6 +476,15 @@ defmodule Tycho.Kino.LandscapeTest do
     end
   end
 
+  # The widget has left a training out: what that training sends after is ignored.
+  defp left(widget, tries \\ 200) do
+    cond do
+      MapSet.size(:sys.get_state(widget.pid).ctx.assigns.left) == 1 -> :ok
+      tries == 0 -> flunk("the widget never left the second training out")
+      true -> Process.sleep(10) && left(widget, tries - 1)
+    end
+  end
+
   # A training that keeps going in its own process until told to end.
   defp held(run, start, range) do
     me = self()
@@ -506,6 +515,7 @@ defmodule Tycho.Kino.LandscapeTest do
     # Messages of two processes may arrive in any order: the widget has seen the first.
     seen(widget, "same", 4)
     second = held("same", moved(start, 5.0), 0..0)
+    left(widget)
     send(first, :end)
     receive do: ({:ended, ^first} -> :ok)
 

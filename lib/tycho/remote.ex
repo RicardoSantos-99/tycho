@@ -66,12 +66,11 @@ defmodule Tycho.Remote do
   the rest:
 
     * without weights: `Tycho.Kino.Progress`, `Health` (but for the per-layer
-      checks), `Compare`, `Runs`, `Performance`, `Sharpness`... anything that draws
-      metrics;
+      checks), `Compare`, `Runs`, `Performance`... anything that draws metrics;
     * with them: the widgets that predict or look inside the model, such as
       `Tycho.Kino.Regression`, `Examples`, `Decision`, `Histograms`, `GradientFlow`,
-      `Landscape`. Give `params: true`, or `params: ["dense_0", ...]` for only some
-      layers (a widget that predicts needs them all).
+      `Landscape`, `Sharpness`. Give `params: true`, or `params: ["dense_0", ...]` for
+      only some layers (a widget that predicts or measures the loss needs them all).
 
   A checkpoint (`Tycho.Checkpoint`) holds the weights and the optimizer's state: only
   `params: true` sends it. Otherwise its event comes without it, so that the widgets
