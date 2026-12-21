@@ -466,6 +466,16 @@ defmodule Tycho.Kino.LandscapeTest do
     Tycho.stop(:resumed)
   end
 
+  defp seen(widget, run, snaps, tries \\ 200) do
+    entry = :sys.get_state(widget.pid).ctx.assigns.runs[run]
+
+    cond do
+      entry != nil and length(entry.snaps) == snaps -> :ok
+      tries == 0 -> flunk("the widget never had #{snaps} snapshots of #{run}")
+      true -> Process.sleep(10) && seen(widget, run, snaps, tries - 1)
+    end
+  end
+
   # A training that keeps going in its own process until told to end.
   defp held(run, start, range) do
     me = self()
@@ -494,7 +504,7 @@ defmodule Tycho.Kino.LandscapeTest do
 
     first = held("same", start, 0..2)
     # Messages of two processes may arrive in any order: the widget has seen the first.
-    :sys.get_state(widget.pid)
+    seen(widget, "same", 4)
     second = held("same", moved(start, 5.0), 0..0)
     send(first, :end)
     receive do: ({:ended, ^first} -> :ok)

@@ -972,7 +972,11 @@ defmodule Tycho.BrowserTest do
     one = train.(0.0, 0..2)
     receive do: ({:sent, ^one} -> :ok)
     # Messages of two processes may arrive in any order: the widget has seen the first.
-    :sys.get_state(widgets[:land].pid)
+    Enum.find(1..200, fn _ ->
+      entry = :sys.get_state(widgets[:land].pid).ctx.assigns.runs["same"]
+      if entry != nil and length(entry.snaps) == 4, do: true, else: Process.sleep(10) && false
+    end) || flunk("the widget never saw the first training")
+
     two = train.(3.0, 0..0)
     receive do: ({:sent, ^two} -> :ok)
     send(one, :end)
