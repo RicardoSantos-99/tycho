@@ -1129,6 +1129,100 @@ defmodule Tycho.BrowserTest do
     Tycho.Control.reset("p")
   end
 
+  # What was on its way when the page opened comes to it again, and in its first seconds every
+  # event comes twice (Tycho.Kino.Assets.broadcast_event/3).
+  test "a page opened in the middle of a training has each epoch once", %{tmp_dir: dir} do
+    {x, _} = Nx.Random.uniform(Nx.Random.key(5), -1.0, 1.0, shape: {40, 2})
+    y = Nx.greater(x[[.., 0]], 0) |> Nx.as_type(:s64)
+    images = Nx.iota({6, 5, 5, 1}, type: :f32)
+
+    model =
+      Axon.input("x", shape: {nil, 2})
+      |> Axon.dense(4, activation: :tanh)
+      |> Axon.dense(2, activation: :softmax)
+
+    line = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1)
+
+    conv =
+      Axon.input("x", shape: {nil, 5, 5, 1})
+      |> Axon.conv(2, kernel_size: 3)
+      |> Axon.flatten()
+      |> Axon.dense(2, activation: :softmax)
+
+    inputs = %{line => {1, 2}, model => {1, 2}, conv => {1, 5, 5, 1}}
+    o = &[id: {:midway, &1}, run: &1]
+
+    widgets = [
+      calibration: {K.Calibration.new(model, x, y, o.("calibration")), model},
+      confusion: {K.Confusion.new(model, x, y, o.("confusion")), model},
+      unnumbered: {K.Confusion.new(model, x, y, o.("unnumbered")), model},
+      conv: {K.Conv.new(conv, images, o.("conv")), conv},
+      decision: {K.Decision.new(model, x, y, o.("decision")), model},
+      embeddings: {K.Embeddings.new(model, x, y, o.("embeddings")), model},
+      examples: {K.Examples.new(model, x, y, o.("examples")), model},
+      generations: {K.Generations.new(o.("generations")), nil},
+      gradient_flow: {K.GradientFlow.new(model, o.("gradient_flow")), model},
+      graph: {K.Graph.new(model, o.("graph")), model},
+      histograms: {K.Histograms.new(model, o.("histograms")), model},
+      regression: {K.Regression.new(line, x, x[[.., 0]], o.("regression")), line},
+      samples: {K.Samples.new(&Axon.predict(model, &1, x[0..1]), o.("samples")), model},
+      slices: {K.Slices.new(model, x, y, [features: ["a", "b"]] ++ o.("slices")), model},
+      threshold: {K.Threshold.new(model, x, y, [class: 1] ++ o.("threshold")), model}
+    ]
+
+    weights =
+      Map.new(inputs, fn {model, shape} ->
+        {init, _} = Axon.build(model, seed: 0)
+        {model, init.(Nx.template(shape, :f32), Axon.ModelState.empty()).data}
+      end)
+
+    epochs = fn kind, model, epochs ->
+      for e <- epochs do
+        run = to_string(kind)
+
+        if kind == :generations do
+          fitness = [0.1 * e, 0.2, 0.5]
+          Tycho.emit(%{}, %{type: :generation, run: run, generation: e, fitness: fitness})
+        else
+          params =
+            Nx.Defn.Composite.traverse(weights[model], &Nx.add(&1, Nx.multiply(0.1 * e, &1)))
+
+          meta = %{type: :epoch, run: run, params: params}
+          meta = if kind == :unnumbered, do: meta, else: Map.put(meta, :epoch, e)
+          Tycho.emit(%{"loss" => 1.0}, meta)
+        end
+      end
+    end
+
+    first =
+      Map.new(widgets, fn {kind, {w, model}} ->
+        if model,
+          do: Tycho.emit(%{}, %{type: :start, run: to_string(kind), params: weights[model]})
+
+        epochs.(kind, model, 0..2)
+        # Taken in by now, and by some widgets not sent yet: they send every 200 ms.
+        Process.sleep(100)
+        flush(w.ref)
+        {kind, connect(w)}
+      end)
+
+    for {kind, {_, model}} <- widgets, do: epochs.(kind, model, 3..5)
+    widgets = for {kind, {w, _}} <- widgets, do: {kind, w}
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    for {kind, _} <- widgets, do: Tycho.stop({:midway, to_string(kind)})
+
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for {kind, _} <- widgets do
+      [live, last] =
+        for v <- ~w(live last), do: result["widgets"]["#{kind}-#{v}"]["content"]
+
+      assert live == last, "#{kind}\n\nlive: #{live}\n\nlast: #{last}"
+    end
+  end
+
   test "sharpness counts epochs from 1, and says when a run trains twice at once or ends in NaN",
        %{tmp_dir: dir} do
     model =
@@ -1374,6 +1468,14 @@ defmodule Tycho.BrowserTest do
         if tries == 0, do: flunk("the widget stopped at #{inspect(other)}")
         Process.sleep(5)
         caught_up(widget, epoch, tries - 1)
+    end
+  end
+
+  defp flush(ref) do
+    receive do
+      {:runtime_broadcast, _, ^ref, _} -> flush(ref)
+    after
+      0 -> :ok
     end
   end
 

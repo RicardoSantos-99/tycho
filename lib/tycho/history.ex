@@ -2,7 +2,7 @@ defmodule Tycho.History do
   @moduledoc false
   # Snapshot history for widgets with an epoch slider. Instead of dropping the oldest
   # snapshots, it thins the older half (keeping the first one), so the slider still covers
-  # the whole training with bounded memory. Stored newest first; network.js has the same
+  # the whole training with bounded memory. Stored newest first; history.js has the same
   # rule for the browser side.
 
   def push(history, snap, max) do

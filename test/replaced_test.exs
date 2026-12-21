@@ -43,6 +43,35 @@ defmodule Tycho.ReplacedTest do
     Tycho.stop(:replaced_widget)
   end
 
+  # Livebook drops the events that come to a page before the state of the widget.
+  test "in the first seconds of a page the events also go straight to it" do
+    w = Tycho.Kino.Progress.new(id: :opening_widget, run: "o")
+    emit = &Tycho.emit(%{"loss" => 1.0}, %{type: :step, run: "o", epoch: 0, step: &1})
+    ref = w.ref
+
+    # Nobody there.
+    emit.(1)
+    assert_broadcast_event(w, "state", %{step: 1})
+    refute_receive {:event, "state", _, _}, 50
+
+    connect(w)
+    emit.(2)
+    assert_broadcast_event(w, "state", %{step: 2})
+    assert_receive {:event, "state", %{step: 2}, %{ref: ^ref}}
+
+    # Some seconds later the broadcast is enough.
+    :sys.replace_state(w.pid, fn state ->
+      update_in(state.ctx.assigns.tycho_opening, fn opening ->
+        Map.new(opening, fn {client, until} -> {client, until - 60_000} end)
+      end)
+    end)
+
+    emit.(3)
+    assert_broadcast_event(w, "state", %{step: 3})
+    refute_receive {:event, "state", %{step: 3}, _}, 50
+    Tycho.stop(:opening_widget)
+  end
+
   test "Curves, drawn by Kino.VegaLite, says it under its chart" do
     frame = Kino.Frame.new(placeholder: false)
     Tycho.Kino.Curves.replaced(frame)

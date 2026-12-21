@@ -6,7 +6,11 @@ defmodule Tycho.Kino.Assets do
   # time and recompiles the widget when it changes.
   #
   # It also gives the widget what it says when another one takes its place as the
-  # listener of a training (the same `id:` and `run:`): see `listening/2`.
+  # listener of a training (the same `id:` and `run:`): see `listening/2`; and its own
+  # `broadcast_event/3`, for the pages that open during a training.
+
+  # Only the widgets call these, and they are compiled only with Kino there.
+  @compile {:no_warn_undefined, Kino.JS.Live.Context}
 
   @dir __DIR__
 
@@ -17,8 +21,47 @@ defmodule Tycho.Kino.Assets do
         Module.put_attribute(__MODULE__, :inline_assets, {name, File.read!(path)})
       end
 
+      import Kino.JS.Live.Context, except: [broadcast_event: 3]
+      import Tycho.Kino.Assets, only: [broadcast_event: 3]
+
       @before_compile Tycho.Kino.Assets
     end
+  end
+
+  # For how long after a page opens the events also go straight to it.
+  @opening 5_000
+
+  @doc """
+  Kino's `broadcast_event/3`, that a page still opening does not miss.
+
+  A page gets the state of the widget and then its events, but the two take different ways
+  through Livebook, and it drops an event that comes before the state: an epoch of a fast
+  training would be missing from a page opened midway, or its end. So, in the first seconds
+  of a page, each event also goes to it by the way the state goes, which keeps the order. It
+  can then come twice: what a page does with an event has to come out the same when it does.
+  """
+  def broadcast_event(ctx, event, payload) do
+    Kino.JS.Live.Context.broadcast_event(ctx, event, payload)
+    now = System.monotonic_time(:millisecond)
+
+    for {client, until} <- ctx.assigns[:tycho_opening] || %{}, now < until do
+      Kino.JS.Live.Context.send_event(ctx, client, event, payload)
+    end
+
+    :ok
+  end
+
+  @doc "Takes note of the page that connects."
+  def opening(ctx) do
+    now = System.monotonic_time(:millisecond)
+
+    still =
+      for {client, until} <- ctx.assigns[:tycho_opening] || %{}, now < until, into: %{} do
+        {client, until}
+      end
+
+    opening = Map.put(still, ctx.origin, now + @opening)
+    Kino.JS.Live.Context.assign(ctx, tycho_opening: opening)
   end
 
   @doc """
@@ -72,13 +115,13 @@ defmodule Tycho.Kino.Assets do
 
       def handle_connect(ctx) do
         if ctx.assigns[:tycho_replaced], do: send(self(), :tycho_replaced)
-        super(ctx)
+        ctx |> Tycho.Kino.Assets.opening() |> super()
       end
 
       if unquote(info?), do: defoverridable(handle_info: 2)
 
       def handle_info(:tycho_replaced, ctx) do
-        Kino.JS.Live.Context.broadcast_event(ctx, "tycho_replaced", Tycho.Kino.Assets.replaced())
+        broadcast_event(ctx, "tycho_replaced", Tycho.Kino.Assets.replaced())
         {:noreply, Kino.JS.Live.Context.assign(ctx, tycho_replaced: true)}
       end
 

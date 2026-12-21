@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+* A page opened, or reloaded, in the middle of a training could show epochs twice ("11
+  epochs" of a training of 8): `Tycho.Kino.Calibration`, `Conv`, `Examples`, `Slices` and
+  `Regression` send their epochs in groups, and those of the group on its way were already
+  in what the page opened with. Each epoch is now there once, in every panel that keeps
+  its epochs. A training loop of your own that repeats an epoch number without a new
+  `:start` shows the last one of each number.
+* And it could miss some: Livebook drops what a widget sends to a page that has not got the
+  widget's state yet (up to 15% of the openings, at 10 events a second). An epoch was then
+  missing from that page, or the end of the training. In the first seconds of a page the
+  events now also go to it by the way the state goes. The charts drawn by Kino.VegaLite
+  (`Tycho.Kino.Curves`, `Boundary` and `Compare`) can still miss a point: opening the page
+  again brings it.
 * Two trainings at once under the same name, or both without one, were taken for one in
   the widgets that follow one training: their epochs were mixed in the same charts. They
   are now told apart by the process that trains them: a widget follows one, leaves the
