@@ -24,6 +24,9 @@ defmodule Tycho.Checkpoint do
   count of its own starts that count again. `epochs: n` is `n` more epochs, counted from the
   checkpoint's: a training of 8 resumed at epoch 3 ends where it did with `epochs: 4`.
 
+  `epoch:` counts from 0, as the events do; the panels count from 1, so the checkpoint they
+  show at epoch 4 is `epoch: 3` here.
+
   A checkpoint holds the whole step state of the loop (for an Adam optimizer, about
   three times the size of the weights), so `best:` keeps one each time the metric
   improves: early in a training that is almost every epoch (16 of 30 epochs in a regression

@@ -339,6 +339,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
            previous_epoch: nil,
            error: nil,
            left: nil,
+           ended: nil,
            follow: Follow.new()
          })
        )}
@@ -359,7 +360,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          },
          history: Enum.reverse(a.history),
          error: a.error,
-         left: a.left
+         left: a.left,
+         ended: a.ended
        }, ctx}
     end
 
@@ -384,14 +386,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           ctx |> assign(follow: follow) |> reset(kept) |> show(meta, weights)
 
         {:keep, follow} ->
-          ctx |> assign(follow: follow) |> show(meta, weights)
+          ctx
+          |> assign(follow: follow)
+          |> Follow.ended(meta, ctx.assigns.history == [])
+          |> show(meta, weights)
       end
     end
 
     defp reset(ctx, history) do
       broadcast_event(ctx, "reset", %{history: Enum.reverse(history)})
       same = length(history) == length(ctx.assigns.history)
-      ctx = assign(ctx, history: history, error: nil)
+      ctx = assign(ctx, history: history, error: nil, ended: nil)
       if same and history != [], do: ctx, else: assign(ctx, previous: nil, previous_epoch: nil)
     end
 

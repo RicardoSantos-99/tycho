@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+* Epochs are counted from 1 in everything a person reads: the panels and their charts
+  (Runs, Report, Flight, Health, Calibration, Slices, Regression, Threshold, Examples,
+  Performance, Progress, Diagnosis), the alerts, the findings and the log. The terminal
+  already did. The events, `Tycho.Checkpoint.load/2` (`epoch:`) and `Tycho.Fork.fork/3`
+  (`at:`) still count from 0, as Axon does: a checkpoint shown at epoch 4 is `epoch: 3`.
+* A training that ends before the end of its first epoch no longer leaves nine panels
+  waiting for it (Histograms, Gradient flow, Confusion, Decision, Examples, Calibration,
+  Threshold, Slices, Regression): they say that it ended, until another training starts.
+* Compare colors its runs as the other panels do (their eight hues, then the same eight
+  lighter), so that a run has one color everywhere. It used Tableau's twenty, which
+  differed from the fourth run on.
+* The 3D views (Search, Embeddings, Landscape, Sharpness, Race) leave out a tick that
+  would touch another label: the ends of two axes could meet at a corner ("0.11.0e-4"),
+  and an axis name could cover its own ticks.
+* Health, Curves and Progress say which training they show when others came before it (a
+  recording of several replayed, or trainings in a row): the earlier ones are not in them,
+  and a NaN in one of those went unsaid. Health also names the run it shows.
+* The runs table shows a float hyperparameter to four significant digits (a search drew
+  0.0036178211394820557), the whole value in its tip; its chart puts a single epoch in the
+  middle in place of adding an epoch that is not there.
+
 ## 0.4.0 (2026-12-21)
 
 Every widget and analysis was checked again on real trainings, in a real Livebook. Worth

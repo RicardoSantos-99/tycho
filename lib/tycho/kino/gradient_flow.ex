@@ -106,7 +106,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          frozen: [],
          nothing: nil,
          error: nil,
-         left: nil
+         left: nil,
+         ended: nil
        )}
     end
 
@@ -133,7 +134,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           ctx |> assign(follow: follow) |> reset(kept) |> show(meta, weights)
 
         {:keep, follow} ->
-          ctx |> assign(follow: follow) |> show(meta, weights)
+          ctx
+          |> assign(follow: follow)
+          |> Follow.ended(meta, ctx.assigns.columns == [])
+          |> show(meta, weights)
       end
     end
 
@@ -144,7 +148,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           previous: nil,
           previous_epoch: nil,
           nothing: nil,
-          error: nil
+          error: nil,
+          ended: nil
         )
 
       broadcast_event(ctx, "reset", view(ctx))
@@ -308,7 +313,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         by_name: a.order == nil,
         nothing: a.nothing,
         error: a.error,
-        left: a.left
+        left: a.left,
+        ended: a.ended
       }
     end
   end

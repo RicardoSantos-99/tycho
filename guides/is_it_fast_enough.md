@@ -52,7 +52,7 @@ The widget follows one run: a new run starts it over. When several train at once
 (`Tycho.Fork`), give it `run:`; without, each figure is from the run that reported last,
 and it says so.
 
-The first step is kept apart: it compiles the model. Epoch 0's validation and gradients
+The first step is kept apart: it compiles the model. The first epoch's validation and gradients
 also include compiling them. On a GPU a step can return before its computation ends,
 so part of the compute may show up between steps (not measured: our tests ran on a
 CPU, where EXLA returns once the step is done). The memory is the BEAM's: tensors on

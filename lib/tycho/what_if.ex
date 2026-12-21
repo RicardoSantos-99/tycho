@@ -613,7 +613,7 @@ defmodule Tycho.WhatIf do
         "#{name(r.metric)} by #{signed(r.diff)} on average over #{r.n} " <>
         "pair#{plural(r.n)}#{spread_text(r)}."
     else
-      "The branches started after epoch #{r.epoch}; waiting for their first epoch."
+      "The branches started after epoch #{r.epoch + 1}; waiting for their first epoch."
     end
   end
 

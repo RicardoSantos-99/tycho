@@ -159,7 +159,7 @@ defmodule Tycho.CalibrationTest do
     ids = Enum.map(r.findings, & &1.id)
     assert "confidence_outgrew" in ids and "overconfident" in ids and "temperature" in ids
     outgrew = Enum.find(r.findings, &(&1.id == "confidence_outgrew"))
-    assert outgrew.title =~ "epoch 1" and outgrew.level == "warning"
+    assert outgrew.title =~ "epoch 2" and outgrew.level == "warning"
     assert r.temperature.t > 1.5
 
     # The accuracy fell, but temperature scaling takes back most of the NLL's rise: still
@@ -335,7 +335,7 @@ defmodule Tycho.CalibrationTest do
     few = [2.4 | List.duplicate(0.4, 9)]
     maybe = outgrew(first ++ [epoch(2, 0.8, 0.60, 0.42, parts: few)])
     assert maybe.level == "info"
-    assert maybe.title == "Confidence may have outgrown correctness from epoch 1"
+    assert maybe.title == "Confidence may have outgrown correctness from epoch 2"
     assert maybe.detail =~ "a few of the 1000 examples made most of that rise"
 
     # In a model that is right as often as it says, that is nothing to tell; when all the
@@ -348,8 +348,8 @@ defmodule Tycho.CalibrationTest do
 
     # A widget behind a fast training skips epochs: the lowest may be one of those.
     few = [epoch(0, 0.8, 0.50, 0.50), epoch(8, 0.8, 0.40, 0.40), epoch(16, 0.8, 0.60, 0.42)]
-    assert outgrew(few).title =~ "from about epoch 8"
-    assert outgrew(few).detail =~ "lowest at epoch 8 (0.400), of the epochs measured, and is"
+    assert outgrew(few).title =~ "from about epoch 9"
+    assert outgrew(few).detail =~ "lowest at epoch 9 (0.400), of the epochs measured, and is"
 
     # Its probabilities became less extreme, or are not extreme enough: not that.
     assert outgrew(first ++ [epoch(2, 0.8, 0.60, 0.42, t: 0.7)]) == nil
@@ -555,9 +555,9 @@ defmodule Tycho.CalibrationTest do
     end
 
     # Once a training, and not once an epoch.
-    assert log =~ "Tycho.Calibration: epoch 1 could not be measured, and is left out"
-    refute log =~ "epoch 2"
-    assert log =~ "Tycho.Regression: epoch 6 could not be measured"
+    assert log =~ "Tycho.Calibration: epoch 2 could not be measured, and is left out"
+    refute log =~ "epoch 3"
+    assert log =~ "Tycho.Regression: epoch 7 could not be measured"
   end
 end
 

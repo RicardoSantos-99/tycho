@@ -857,7 +857,7 @@ defmodule Tycho.Residuals do
   end
 
   defp epoch(nil), do: "the start"
-  defp epoch(e), do: "epoch #{e}"
+  defp epoch(e), do: "epoch #{e + 1}"
 
   # What was not looked for is not told to be fine.
   defp sound(%{n: n} = s, _setup) when n < @enough do

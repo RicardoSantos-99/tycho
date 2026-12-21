@@ -189,14 +189,15 @@ train.(result.best.config, "best of the search", 60)
 The default ends the 60 epochs at about 55% validation accuracy, still learning slowly.
 Which configuration wins changes from one run of this notebook to the next: four trials run
 at a time, so which ones are stopped depends on which finish first, and every training draws
-its own weights. In our runs the best had a learning rate of 0.10, 0.13 or 0.20.
+its own weights. In our runs the best learning rate was anywhere from 0.036 to 0.20, so
+read what follows against the one yours found.
 
-Around 0.10 it reaches 99% within 7 to 16 epochs and ends at 97 to 99% (six trainings); look at its dashed curve
-near the end: the validation loss creeps up while the training loss goes to almost zero.
+A best at 0.10 or below reaches 99%: retrained at 0.10, in six trainings, within 7 to 16
+epochs, ending at 97 to 99%. Look at its dashed curve near the end: the validation loss creeps up while the training loss goes to almost zero.
 That is the start of overfitting (see the overfitting notebook): with the learning rate
 settled, `early_stop` on the validation loss is the next thing to add.
 
-At 0.20, near the top of the range, it touches 98 to 99% too, but over 60 epochs it is
+A best at 0.20, near the top of the range, touches 98 to 99% too, but over 60 epochs it is
 unsettled: in six trainings it ended between 83% and 98%, its validation loss back up from
 its lowest, 0.05 to 0.14, to 0.26 to 0.62. The search kept the best epoch of 30, and a learning rate that high
 is good for a while, not for long. Retrain the best configuration and look before keeping

@@ -409,7 +409,7 @@ defmodule Tycho.Flight do
 
   defp with_text(r) do
     head =
-      "At step #{r.step} (epoch #{r.epoch}) the loss of the batch was " <>
+      "At step #{r.step} (epoch #{r.epoch + 1}) the loss of the batch was " <>
         "#{Tycho.WhatIf.num(r.ratio)}× the median of the steps before. "
 
     %{k: k, share: share} = r.carry

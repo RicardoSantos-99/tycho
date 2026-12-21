@@ -990,7 +990,7 @@ defmodule Tycho.Calibration do
   defp around(%{epoch: e}), do: epoch_name(e)
 
   defp epoch_name(nil), do: "the start"
-  defp epoch_name(e), do: "epoch #{e}"
+  defp epoch_name(e), do: "epoch #{e + 1}"
 
   # 99.96% is not 100.0%: with a rare class, all that matters is in what is left.
   defp pct(v) when v > 0.999 and v < 1, do: "#{min(Float.round(v * 100, 2), 99.99)}%"

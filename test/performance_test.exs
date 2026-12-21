@@ -52,7 +52,7 @@ defmodule Tycho.PerformanceTest do
     # An epoch whose validation takes as long as its steps.
     p = Performance.observe(p, epoch(0, %{validation: 1.2}))
     s = Performance.summary(p)
-    assert s.window == "epoch 0"
+    assert s.window == "epoch 1"
     assert hd(s.findings).id == "after_epoch"
     assert hd(s.findings).detail =~ "the validation"
 
@@ -123,7 +123,7 @@ defmodule Tycho.PerformanceTest do
     assert %{runs: ["b", "a"], run: nil} = Performance.summary(p)
 
     p = Performance.observe(p, at.(epoch(0, %{}), "b"))
-    assert %{runs: ["b", "a"], run: "b", window: "epoch 0"} = Performance.summary(p)
+    assert %{runs: ["b", "a"], run: "b", window: "epoch 1"} = Performance.summary(p)
 
     # One after the other: a start starts over.
     p = Performance.observe(p, %{type: :start, run: "c"})

@@ -152,14 +152,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       {:ok,
        ctx
        |> assign(opts)
-       |> assign(history: [], key: 0, error: nil, follow: Follow.new(), left: nil)}
+       |> assign(history: [], key: 0, error: nil, follow: Follow.new(), left: nil, ended: nil)}
     end
 
     @impl true
     def handle_connect(ctx) do
       a = ctx.assigns
       epochs = a.history |> Enum.reverse() |> Enum.map(& &1.view)
-      {:ok, Map.merge(a.client, %{epochs: epochs, error: a.error, left: a.left}), ctx}
+
+      {:ok, Map.merge(a.client, %{epochs: epochs, error: a.error, left: a.left, ended: a.ended}),
+       ctx}
     end
 
     @impl true
@@ -174,12 +176,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           {:noreply, assign(ctx, follow: follow, left: left)}
 
         {:keep, follow} ->
-          {:noreply, ctx |> assign(follow: follow) |> epoch(meta, params)}
+          ctx = ctx |> assign(follow: follow) |> Follow.ended(meta, ctx.assigns.history == [])
+          {:noreply, epoch(ctx, meta, params)}
 
         # Another training, or the same one going on from an epoch: it starts over.
         {_clear_or_goes_on, follow} ->
           broadcast_event(ctx, "reset", %{})
-          ctx = assign(ctx, follow: follow, left: nil, history: [], error: nil)
+          ctx = assign(ctx, follow: follow, left: nil, history: [], error: nil, ended: nil)
           {:noreply, epoch(ctx, meta, params)}
       end
     end

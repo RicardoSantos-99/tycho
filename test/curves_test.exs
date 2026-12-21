@@ -82,11 +82,18 @@ defmodule Tycho.Kino.CurvesTest do
     Tycho.emit(%{}, %{type: :start, run: "next", epochs: 3})
     epoch("next", 0, 2.0, 2.1)
     assert [%{value: 2.0}] = points(by_step)
-    assert Kino.Frame.get_items(notes) == []
+
+    # Not left out, but said to have come before.
+    assert [%{text: "Shows next, the latest training: killed before it is not shown" <> _}] =
+             Kino.Frame.get_items(notes)
 
     Tycho.emit(%{}, %{type: :start, epochs: 3})
     Tycho.emit(%{"loss" => 3.0}, %{type: :step, epoch: 0, step: 1})
     assert [%{value: 3.0}] = points(by_step)
+
+    assert [%{text: "Shows a run without a name, the latest training: killed and next" <> _}] =
+             Kino.Frame.get_items(notes)
+
     Tycho.stop(:curves_test)
   end
 

@@ -306,7 +306,7 @@ defmodule Tycho.RegressionTest do
 
       rows = Enum.to_list(0..299)
       f = Regression.analyze(observations, y, rows).findings
-      assert get(f, "error_rose").title == "The error was lower at epoch 2"
+      assert get(f, "error_rose").title == "The error was lower at epoch 3"
 
       assert get(f, "error_rose").level == "warning"
 
@@ -330,7 +330,7 @@ defmodule Tycho.RegressionTest do
 
       f = get(Regression.analyze(observations, y, Enum.to_list(0..299)).findings, "error_rose")
       assert f.level == "info"
-      assert f.title == "The error was lower at epoch 0, on these examples"
+      assert f.title == "The error was lower at epoch 1, on these examples"
       assert f.detail =~ "A few of them make most of the rise"
       assert f.detail =~ ~r/now \(\+\d+%\)/
     end

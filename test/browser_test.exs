@@ -845,21 +845,22 @@ defmodule Tycho.BrowserTest do
     end
 
     late = page.("late", 0, [{0, 1.0}, {1, 0.5}, {2, :nan}, {3, :nan}, {4, :nan}, {5, :nan}])
-    assert late =~ "late completed NaN at epoch 2"
+    assert late =~ "late completed NaN at epoch 3"
     assert late =~ "6 epochs"
     # The table: the last value, the best before, and when it was lost; the curve too.
-    assert late =~ ~r/loss NaN 0\.5 epoch 1 NaN from epoch 2/
-    assert late =~ "loss NaN from epoch 2"
+    assert late =~ ~r/loss NaN 0\.5 epoch 2 NaN from epoch 3/
+    assert late =~ "loss NaN from epoch 3"
 
-    # Resumed after epoch 2: three epochs, to the end planned.
+    # Resumed after its third epoch: three epochs, to the end planned (the page counts
+    # epochs from 1, the events from 0).
     resumed = page.("resumed", 3, [{3, 0.4}, {4, 0.3}, {5, 0.2}])
-    assert resumed =~ "epochs 3 to 5"
+    assert resumed =~ "epochs 4 to 6"
     refute resumed =~ "of 6"
     refute resumed =~ "NaN"
 
     # Stopped after its first: one of the epochs planned.
     stopped = page.("stopped", 3, [{3, 0.4}])
-    assert stopped =~ "epoch 3 of 6"
+    assert stopped =~ "epoch 4 of 6"
   end
 
   # The neurons are computed in the page, by network.js.

@@ -166,9 +166,10 @@ defmodule Tycho.Diagnosis do
   defp level(l) when is_map_key(@levels, l), do: l
   defp level(_), do: "info"
 
+  # The alerts count epochs from 1, as people read them; the events from 0.
   defp epoch_of(where) when is_binary(where) do
     case Regex.run(~r/epoch (\d+)/, where) do
-      [_, e] -> String.to_integer(e)
+      [_, e] -> String.to_integer(e) - 1
       _ -> nil
     end
   end

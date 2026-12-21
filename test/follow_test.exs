@@ -34,6 +34,28 @@ defmodule Tycho.Kino.FollowTest do
     assert f.run == "b"
   end
 
+  test "one after another: the earlier ones are said, each once" do
+    a = process()
+    run = fn name -> [{[type: :start, run: name], a}, {[type: :done, run: name], a}] end
+    {_, f} = events(Follow.new(), run.("a"))
+    assert Follow.shown(f) == nil
+
+    {_, f} = events(f, run.("b") ++ run.("a") ++ run.("c"))
+    assert f.before == ["b", "a"]
+
+    assert Follow.shown(f) ==
+             "Shows c, the latest training: b and a before it are not shown here (run: picks one)."
+
+    {_, f} = events(f, Enum.flat_map(1..30, &run.("trial #{&1}")))
+
+    assert Follow.shown(f) ==
+             "Shows trial 30, the latest training: 32 others before it are not shown here " <>
+               "(run: picks one)."
+
+    {_, f} = events(Follow.new(), [{[type: :start], a}, {[type: :done], a}] ++ run.("x"))
+    assert Follow.shown(f) =~ "Shows x, the latest training: a run without a name before it is"
+  end
+
   test "one cut short is over with its process, or when its process starts another" do
     a = process()
     {[:clear], f} = events(Follow.new(), [{[type: :start, run: "a"], a}])

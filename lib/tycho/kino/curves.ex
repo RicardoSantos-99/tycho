@@ -82,6 +82,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
 
         {:clear, follow} ->
           Kino.Frame.clear(w.notes)
+          shown(follow, w.notes)
           s |> clear(w.chart) |> Map.put(:follow, follow) |> draw(measurements, meta, w)
 
         {_, follow} ->
@@ -105,6 +106,13 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     end
 
     defp draw(s, _measurements, _meta, _w), do: s
+
+    # Which training it shows, when it followed others before (a recording replayed).
+    defp shown(follow, notes) do
+      if text = Follow.shown(follow), do: Kino.Frame.append(notes, Kino.Markdown.new(text))
+    catch
+      :exit, _ -> :ok
+    end
 
     defp left_out(name, follow, notes) do
       text = Follow.left_out(name, follow) <> " `Tycho.Kino.Compare` shows several side by side."

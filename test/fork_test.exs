@@ -752,7 +752,7 @@ defmodule Tycho.Kino.ForkTest do
 
     assert v.learning_rate == 0.005
 
-    assert [%{error: true}, %{at: "epoch 1, step 12", text: "learning rate 0.01 → 0.005"}] =
+    assert [%{error: true}, %{at: "epoch 2, step 12", text: "learning rate 0.01 → 0.005"}] =
              v.changes
 
     assert v.checkpoints == 1 and v.last_checkpoint == %{epoch: 1, reason: "requested"}

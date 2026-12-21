@@ -39,6 +39,26 @@ defmodule Tycho.Kino.ProgressTest do
     assert %{status: "stopped", elapsed: 5000, eta: nil, step: 50} = v
   end
 
+  test "trainings in a row: it says which one it shows, and the ones before" do
+    s =
+      Enum.reduce(["a", "b", "a", "c"], Progress.fresh(nil), fn run, s ->
+        s = Progress.apply_event(s, 0, %{}, %{type: :start, epochs: 1, run: run})
+        assert Progress.view(s, 0).shown == nil or s.run == run
+        Progress.apply_event(s, 1, %{}, %{type: :done, run: run, status: :completed})
+      end)
+
+    assert s.before == ["b", "a"]
+
+    assert Progress.view(s, 1).shown ==
+             "Shows c, the latest training: b and a before it are not shown here (run: picks one)."
+
+    # The same training run again is not another one.
+    s = Progress.apply_event(Progress.fresh(nil), 0, %{}, %{type: :start, run: "a"})
+    s = Progress.apply_event(s, 1, %{}, %{type: :done, run: "a", status: :completed})
+    s = Progress.apply_event(s, 2, %{}, %{type: :start, run: "a"})
+    assert Progress.view(s, 2).shown == nil
+  end
+
   test "a pause is not how long an epoch takes" do
     s = Progress.fresh(10) |> Progress.apply_event(0, %{}, %{type: :start, run: "a"})
 

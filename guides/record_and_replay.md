@@ -107,6 +107,11 @@ another name, to set it next to today's run. `Tycho.Runs.replay/2` does the same
 runs from `Tycho.Runs.list/2`, and `Tycho.Runs.events/1` (or
 `Tycho.Recorder.read/1`, for a whole file) gives the events for your own analysis.
 
+Compare shows every run replayed. The panels that follow one training at a time (Health,
+Curves, Progress, and those of the model: Confusion, Histograms...) start over at each
+run and end with the last one; Health, Curves and Progress say which one they show and which came
+before. `only: "adam"` replays one run, or `run: "adam"` keeps a panel on it.
+
 On Axon 0.9, a run halted by `Axon.Loop.early_stop/3` only ends with a `:done` event
 when it is run with `Tycho.Axon.run/4`: use it, or `until: :stop`.
 

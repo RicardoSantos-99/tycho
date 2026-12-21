@@ -164,6 +164,13 @@ GPU memory. Convolutional networks are slow on the default backend: use EXLA
 (`Nx.global_default_backend(EXLA.Backend)`), as in
 [the convolutions guide](convolutions.md).
 
+## Counting epochs
+
+The panels, the terminal and the report count epochs from 1: "epoch 1" is the first. The
+events and the functions count them from 0, as Axon does: the first epoch's `meta.epoch` is
+0, and so are `epoch:` of `Tycho.Checkpoint.load/2` and `at:` of `Tycho.Fork.fork/3`. A
+checkpoint a panel shows at epoch 4 is loaded with `epoch: 3`.
+
 ## Axon 0.9
 
 Axon 0.9 changed `Axon.Loop.run/4`: it returns the loop state instead of the model

@@ -120,6 +120,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       %{
         fresh(state.fixed_total)
         | run: meta[:run] || state.run,
+          before: before(state, meta[:run] || state.run),
           pid: pid,
           # A replay of a run stopped long ago: only what is asked from now on counts.
           asked: asked,
@@ -148,7 +149,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         # The run it followed has ended, and this one was not training beside it (a genetic
         # algorithm, which has no start event, after an Axon training): from where it is.
         state.status in ~w(done stopped failed) and not MapSet.member?(state.beside, name(run)) ->
-          event(%{fresh(state.fixed_total) | run: run}, t, measurements, meta)
+          event(
+            %{fresh(state.fixed_total) | run: run, before: before(state, run)},
+            t,
+            measurements,
+            meta
+          )
 
         # Another training at the same time: one at a time, or both would be mixed. Not even
         # once the one it followed ends: after a Stop, a panel that went on to show another
@@ -157,6 +163,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           %{state | beside: MapSet.put(state.beside, name(run))}
       end
     end
+
+    # The trainings shown before this one, to say that the panel has only the last.
+    defp before(%{status: "waiting"} = state, _run), do: state.before
+
+    defp before(state, run),
+      do: Tycho.Kino.Follow.before(state.before, name(state.run), name(run))
 
     defp twin?(state, run, pid, meta) do
       Map.get(meta, :type) in [:step, :epoch, :generation, :done] and is_pid(pid) and
@@ -304,6 +316,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         checkpoints: [],
         # The runs heard of while it followed another one.
         beside: MapSet.new(),
+        # The trainings it showed before this one.
+        before: [],
         # The process its start came from, and others under the same name.
         pid: nil,
         twins: MapSet.new()
@@ -313,8 +327,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp change_text(m) do
       at =
         if m[:step],
-          do: "epoch #{m[:epoch]}, step #{m[:step]}",
-          else: "end of epoch #{m[:epoch]}"
+          do: "epoch #{(m[:epoch] || 0) + 1}, step #{m[:step]}",
+          else: "end of epoch #{(m[:epoch] || 0) + 1}"
 
       text =
         case m do
@@ -409,6 +423,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       %{
         run: state.run && to_string(state.run),
+        shown: Tycho.Kino.Follow.shown(state),
         status: state.status,
         epoch: state.epoch,
         completed: state.completed,

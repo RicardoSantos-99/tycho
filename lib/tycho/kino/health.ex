@@ -162,7 +162,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           ),
         checks: assigns.health.checks,
         halted: assigns.halted,
-        left: assigns.left
+        left: assigns.left,
+        # Which training it shows, when it followed others before (a recording replayed).
+        run: assigns.follow.run,
+        shown: Follow.shown(assigns.follow)
       }
     end
   end

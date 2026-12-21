@@ -36,7 +36,7 @@ defmodule Tycho.HealthTest do
 
   test "NaN in a training that only reports epochs" do
     s = Health.new() |> epochs([{0, %{"loss" => 0.7}}, {1, %{"loss" => :infinity}}])
-    assert [%{id: "nan", level: "critical", since: "epoch 1", title: title}] = Health.alerts(s)
+    assert [%{id: "nan", level: "critical", since: "epoch 2", title: title}] = Health.alerts(s)
     assert title == "loss became NaN or infinite"
     # Out of nowhere, it is the data that is looked at first; after a climb, the rate.
     assert hd(Health.alerts(s)).hint =~ "Check the data"
@@ -102,12 +102,12 @@ defmodule Tycho.HealthTest do
     s = epoch.(s, 0, k.(0.5, 0.1))
 
     assert nan.(s) =~
-             ~r/^It was 0\.6000 just before\. The weights are still numbers at epoch 0, so/
+             ~r/^It was 0\.6000 just before\. The weights are still numbers at epoch 1, so/
 
     refute nan.(s) =~ "does not recover"
     # The steps in between know nothing newer.
-    assert nan.(steps(s, [:nan], 4)) =~ "still numbers at epoch 0"
-    assert nan.(epoch.(s, 1, k.(0.4, 0.1))) =~ "still numbers at epoch 1"
+    assert nan.(steps(s, [:nan], 4)) =~ "still numbers at epoch 1"
+    assert nan.(epoch.(s, 1, k.(0.4, 0.1))) =~ "still numbers at epoch 2"
 
     # One bias is enough.
     s = epoch.(s, 2, k.(0.4, :nan))
@@ -132,7 +132,7 @@ defmodule Tycho.HealthTest do
     assert "diverging" in ids(s)
     s = steps(s, [0.9], 10)
     refute "diverging" in ids(s)
-    assert [%{id: "diverging", active: false, since: "step 9 (epoch 0)"}] = Health.alerts(s)
+    assert [%{id: "diverging", active: false, since: "step 9 (epoch 1)"}] = Health.alerts(s)
     # It stays said for as long as the loss stays up there.
     up = Health.new() |> steps(List.duplicate(1.0, 5) ++ List.duplicate(8.0, 100))
     assert "diverging" in ids(up)
@@ -211,7 +211,7 @@ defmodule Tycho.HealthTest do
       |> epochs(for {e, v} <- worse, do: {e, %{"loss" => 0.5 - e, "validation_loss" => v}})
 
     assert [%{id: "overfitting", detail: detail}] = Health.alerts(s)
-    assert detail =~ "best at epoch 2 (-2.0000) and is -0.9000 now, while"
+    assert detail =~ "best at epoch 3 (-2.0000) and is -0.9000 now, while"
   end
 
   test "repeated spikes and a noisy flat loss" do
@@ -272,8 +272,8 @@ defmodule Tycho.HealthTest do
           do: {e, %{"loss" => t, "validation_loss" => v}}
 
     s = Health.new() |> epochs(rows)
-    assert [%{id: "overfitting", since: "epoch 4", detail: detail}] = Health.alerts(s)
-    assert detail =~ "best at epoch 1"
+    assert [%{id: "overfitting", since: "epoch 5", detail: detail}] = Health.alerts(s)
+    assert detail =~ "best at epoch 2"
     assert hd(Health.alerts(s)).hint =~ "look at the validation accuracy first"
 
     # The loss climbs with the answers still improving: stopping would throw them away.
@@ -285,7 +285,7 @@ defmodule Tycho.HealthTest do
     end
 
     better = with_accuracy.([0.6, 0.7, 0.74, 0.77, 0.78])
-    assert better.detail =~ "was 70.0% at epoch 1 and is 78.0% now"
+    assert better.detail =~ "was 70.0% at epoch 2 and is 78.0% now"
     assert better.hint =~ "do not stop there"
     assert with_accuracy.([0.6, 0.7, 0.7, 0.69, 0.68]).hint =~ "Stop earlier"
   end
@@ -320,7 +320,7 @@ defmodule Tycho.HealthTest do
              run.([1.0 | List.duplicate(0.5, 9)])
 
     assert title == "The validation loss went up, perhaps by chance"
-    assert detail =~ "best at epoch 1 (0.5000) and is 0.5500 now (+10%)"
+    assert detail =~ "best at epoch 2 (0.5000) and is 0.5500 now (+10%)"
     # Percents while they say something, and then how many times.
     rows = Enum.with_index([{0.9, 0.9}, {0.7, 0.5}, {0.6, 4.0e9}, {0.5, 4.0e9}, {0.4, 4.0e9}])
 
@@ -343,7 +343,7 @@ defmodule Tycho.HealthTest do
       |> epochs(for {l, e} <- Enum.with_index(losses), do: {e, %{"loss" => l}})
     end
 
-    assert [%{id: "diverging", since: "epoch 2", detail: detail}] =
+    assert [%{id: "diverging", since: "epoch 3", detail: detail}] =
              Health.alerts(run.([1.0, 0.8, 900.0]))
 
     assert detail == "It is 900.0000, more than 100× the 1.0000 it started at."
@@ -437,7 +437,7 @@ defmodule Tycho.HealthTest do
     up = [8.0, 8.0, 8.0]
     s = Health.new() |> steps([1.0, 1.0, 1.0, 1.0, 1.0] ++ up ++ [0.9] ++ up)
 
-    assert [%{id: "diverging", active: true, since: "step 12 (epoch 0)", count: 1}] =
+    assert [%{id: "diverging", active: true, since: "step 12 (epoch 1)", count: 1}] =
              Health.alerts(s)
   end
 
@@ -567,7 +567,7 @@ defmodule Tycho.HealthTest do
     # A third of the layer: it was silent.
     s = dead.(s, 1, 2)
     assert active.(s) == [{"some_dead", "info"}]
-    assert [%{detail: detail, since: "epoch 1"}] = Health.alerts(s)
+    assert [%{detail: detail, since: "epoch 2"}] = Health.alerts(s)
     assert detail =~ "dense_0 2/6 (33%) output zero on every one of the 90 rows"
 
     s = dead.(s, 2, 3)
@@ -766,6 +766,38 @@ defmodule Tycho.Kino.HealthTest do
     Tycho.emit(%{}, %{type: :done, run: "mid", status: :halted})
     assert_broadcast_event(w, "state", %{checks: 3})
     Tycho.stop(:health_count)
+  end
+
+  test "a recording of three trainings replayed: it says which one it shows" do
+    path =
+      Path.join(System.tmp_dir!(), "health_three_#{System.unique_integer([:positive])}.tycho")
+
+    rec = Tycho.record(path, until: :stop, git: false)
+
+    for {run, losses} <- [{"a", [1.0, 0.8]}, {"b", [1.0, :nan]}, {"c", [1.0, 0.9]}] do
+      Tycho.emit(%{}, %{type: :start, run: run, epochs: 2})
+
+      for {loss, e} <- Enum.with_index(losses),
+          do: Tycho.emit(%{"loss" => loss}, %{type: :epoch, run: run, epoch: e})
+
+      Tycho.emit(%{}, %{type: :done, run: run, status: :completed})
+    end
+
+    Tycho.Recorder.stop(rec)
+
+    # The middle one became NaN: not in the last one, which the widget shows.
+    w = Tycho.Kino.Health.new(id: :health_three)
+    connect(w)
+    Tycho.replay(path)
+    :sys.get_state(w.pid)
+    got = connect(w)
+    assert got.run == "c" and got.alerts == []
+
+    assert got.shown ==
+             "Shows c, the latest training: a and b before it are not shown here (run: picks one)."
+
+    File.rm(path)
+    Tycho.stop(:health_three)
   end
 
   test "the widget stops the run on the alerts in halt_on" do

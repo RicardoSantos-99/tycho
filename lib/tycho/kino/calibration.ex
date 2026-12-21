@@ -113,6 +113,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          run: nil,
          follow: Follow.new(),
          left: nil,
+         ended: nil,
          x: opts.x,
          labels: opts.labels,
          few: opts.few,
@@ -135,7 +136,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          epochs: Enum.reverse(a.epochs),
          findings: a.findings,
          error: a.error,
-         left: a.left
+         left: a.left,
+         ended: a.ended
        }), ctx}
     end
 
@@ -151,7 +153,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           {:noreply, assign(ctx, follow: follow, left: left)}
 
         {:keep, follow} ->
-          {:noreply, ctx |> assign(follow: follow) |> epoch(meta, params)}
+          ctx = ctx |> assign(follow: follow) |> Follow.ended(meta, ctx.assigns.epochs == [])
+          {:noreply, epoch(ctx, meta, params)}
 
         # Another training, or the same one going on from an epoch: it starts over.
         {_clear_or_goes_on, follow} ->
@@ -161,6 +164,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             assign(ctx,
               follow: follow,
               left: nil,
+              ended: nil,
               observations: [],
               epochs: [],
               pending: [],

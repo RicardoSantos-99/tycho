@@ -257,7 +257,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          # The epochs left out since the last one that was not.
          broken: [],
          follow: Follow.new(),
-         left: nil
+         left: nil,
+         ended: nil
        )}
     end
 
@@ -270,7 +271,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          columns: columns,
          stats: ctx.assigns.stats,
          error: ctx.assigns.error,
-         left: ctx.assigns.left
+         left: ctx.assigns.left,
+         ended: ctx.assigns.ended
        }), ctx}
     end
 
@@ -289,7 +291,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           {:noreply, assign(ctx, follow: follow, left: left)}
 
         {:keep, follow} ->
-          {:noreply, ctx |> assign(follow: follow) |> take(meta, data)}
+          ctx =
+            ctx |> assign(follow: follow) |> Follow.ended(meta, ctx.assigns.observations == [])
+
+          {:noreply, take(ctx, meta, data)}
 
         # Another training, or the same one going on from an epoch: it starts over.
         {_clear_or_goes_on, follow} ->
@@ -299,6 +304,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             assign(ctx,
               follow: follow,
               left: nil,
+              ended: nil,
               observations: [],
               pending: [],
               stats: nil,

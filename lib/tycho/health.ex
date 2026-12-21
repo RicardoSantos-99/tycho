@@ -174,9 +174,9 @@ defmodule Tycho.Health do
   defp where(%{type: :step} = m),
     do:
       if(m[:step], do: "step #{m[:step]}", else: "a step") <>
-        if(m[:epoch], do: " (epoch #{m[:epoch]})", else: "")
+        if(m[:epoch], do: " (epoch #{m[:epoch] + 1})", else: "")
 
-  defp where(%{epoch: e}) when e != nil, do: "epoch #{e}"
+  defp where(%{epoch: e}) when e != nil, do: "epoch #{e + 1}"
   defp where(_), do: "an epoch"
 
   ## Steps
@@ -778,7 +778,7 @@ defmodule Tycho.Health do
           worse = if signed?(state), do: "", else: " (#{rise(v / bv)})"
 
           detail =
-            "Validation loss was best at epoch #{be} (#{fmt(bv)}) and is #{fmt(v)} now#{worse}, while the training loss kept falling (#{fmt(bt)} → #{fmt(t)})." <>
+            "Validation loss was best at epoch #{be + 1} (#{fmt(bv)}) and is #{fmt(v)} now#{worse}, while the training loss kept falling (#{fmt(bt)} → #{fmt(t)})." <>
               accuracy_text(state.accuracy[be], state.accuracy[e], be)
 
           if by_the_rows?(state.parts[be], state.parts[e]) do
@@ -859,7 +859,8 @@ defmodule Tycho.Health do
   end
 
   defp accuracy_text(before, now, epoch) when is_number(before) and is_number(now),
-    do: " The validation accuracy was #{pct(before)} at epoch #{epoch} and is #{pct(now)} now."
+    do:
+      " The validation accuracy was #{pct(before)} at epoch #{epoch + 1} and is #{pct(now)} now."
 
   defp accuracy_text(_, _, _), do: ""
 

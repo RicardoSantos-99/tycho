@@ -33,11 +33,15 @@ defmodule Tycho.Follow do
     error ->
       unless Process.put({__MODULE__, id}, true) do
         Logger.warning(
-          "#{who}: epoch #{inspect(meta[:epoch])} could not be measured, and is left out: " <>
+          "#{who}: #{name(meta[:epoch])} could not be measured, and is left out: " <>
             Exception.message(error)
         )
       end
 
       :ok
   end
+
+  # Counted from 1, as the panels count them.
+  defp name(e) when is_integer(e), do: "epoch #{e + 1}"
+  defp name(_), do: "an epoch"
 end

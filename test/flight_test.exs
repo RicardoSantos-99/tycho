@@ -109,7 +109,7 @@ defmodule Tycho.FlightTest do
     assert %{target: target, prediction: prediction} = hd(r.examples)
     assert is_float(target) and is_float(prediction) and abs(target) > 10
     assert [%{name: _, norm: _} | _] = r.layers
-    assert r.text =~ "At step 31 (epoch 0) the loss of the batch was"
+    assert r.text =~ "At step 31 (epoch 1) the loss of the batch was"
     assert r.text =~ "1 of its 16 examples carries"
     assert r.text =~ "row 5 alone"
 
@@ -451,7 +451,7 @@ defmodule Tycho.Kino.FlightTest do
     assert x.carry == %{k: 1, share: 0.9} and hd(x.layers).name == "2"
 
     assert x.text ==
-             "At step 31 (epoch 0) the loss of the batch was 9× the median of the steps " <>
+             "At step 31 (epoch 1) the loss of the batch was 9× the median of the steps " <>
                "before. 1 of its 4 examples carries 90% of that step's gradient: example 41 " <>
                "alone 90%, with a loss of 30 where the median example of the batch has 0.2. " <>
                "The example with the largest loss, example 43 (50), carries 2% of the " <>

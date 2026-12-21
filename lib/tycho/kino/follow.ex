@@ -10,9 +10,13 @@ defmodule Tycho.Kino.Follow do
   # Two trainings under the same name (or both without one) are told apart by their process:
   # another process with the name of the one followed, while that one trains, is a second
   # training, left out as well.
+  #
+  # One that starts after the one followed ended takes its place: the earlier ones are kept by
+  # name in `before`, for a widget to say that it shows the latest (a recording replayed, or
+  # several trainings in a row).
 
   @doc "Nothing followed yet."
-  def new, do: %{run: nil, pid: nil, active: false, left: [], twins: []}
+  def new, do: %{run: nil, pid: nil, active: false, left: [], twins: [], before: []}
 
   @doc """
   What to do with an event that `pid` sent:
@@ -57,11 +61,41 @@ defmodule Tycho.Kino.Follow do
         {:goes_on, %{f | pid: pid, active: true}}
 
       type == :start or not same ->
-        {:clear, %{new() | run: run, pid: pid, active: true}}
+        {:clear, %{new() | run: run, pid: pid, active: true, before: before(f, run)}}
 
       true ->
         {:keep, %{f | pid: pid}}
     end
+  end
+
+  defp before(%{pid: nil} = f, _run), do: f.before
+  defp before(f, run), do: before(f.before, f.run, run)
+
+  @doc """
+  The trainings followed before `new`, the latest last, when `old` (followed until now) gives
+  its place to it: one trained again counts once.
+  """
+  def before(list, old, new),
+    do: Enum.reject(list, &(&1 in [old, new])) ++ List.delete([old], new)
+
+  @doc """
+  What a widget that shows one training at a time says when others came before it: which
+  one it shows, and that the earlier ones (by name, up to four) are not in it. `nil` when it
+  followed only one.
+  """
+  def shown(%{before: []}), do: nil
+
+  def shown(f) do
+    {names, verb} =
+      case Enum.map(f.before, &named/1) do
+        [one] -> {one, "is"}
+        # A search is dozens of them.
+        many when length(many) > 4 -> {"#{length(many)} others", "are"}
+        many -> {Enum.join(Enum.drop(many, -1), ", ") <> " and " <> List.last(many), "are"}
+      end
+
+    "Shows #{named(f.run)}, the latest training: #{names} before it #{verb} not shown " <>
+      "here (run: picks one)."
   end
 
   @doc "Whether a training starts from where another stopped (a resumed state)."
@@ -77,6 +111,25 @@ defmodule Tycho.Kino.Follow do
     "#{name} trains at the same time as #{name(f.run)}, and is not shown here: this " <>
       "widget follows one training (run: picks which)."
   end
+
+  # The one function here that needs Kino: the rest compiles, and is tested, without it.
+  if Code.ensure_loaded?(Kino.JS.Live) do
+    @doc """
+    When the training followed ends (the `meta` of its `:done`) and the widget has none of its
+    epochs (`none?`), what it says in place of waiting for the first: sent to the page as
+    "ended", and kept in `:ended` for a page opened later. Otherwise `ctx` as it was.
+    """
+    def ended(ctx, %{type: :done}, true) do
+      text = "#{name(ctx.assigns.follow.run)} ended before the end of its first epoch."
+      Kino.JS.Live.Context.broadcast_event(ctx, "ended", text)
+      Kino.JS.Live.Context.assign(ctx, ended: text)
+    end
+
+    def ended(ctx, _meta, _none?), do: ctx
+  end
+
+  defp named(nil), do: "a run without a name"
+  defp named(run), do: to_string(run)
 
   defp name(nil), do: "A run without a name"
   defp name(run), do: to_string(run)

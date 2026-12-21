@@ -103,8 +103,8 @@ defmodule Tycho.Kino.CompareTest do
     Tycho.emit(%{"loss" => 1.0, "acc" => 0.5}, %{type: :step, step: 1, run: "both"})
     Process.sleep(50)
 
-    assert colors(loss) == [{"only loss", "#1f77b4"}, {"both", "#ff7f0e"}]
-    assert colors(acc) == [{"both", "#ff7f0e"}]
+    assert colors(loss) == [{"only loss", "#257de0"}, {"both", "#f47230"}]
+    assert colors(acc) == [{"both", "#f47230"}]
     Tycho.stop(:test_compare)
   end
 

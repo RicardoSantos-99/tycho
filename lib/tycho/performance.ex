@@ -196,7 +196,7 @@ defmodule Tycho.Performance do
   # The last finished epoch; before one ends, the last 20 intervals.
   defp window(%{epochs: [_ | _] = epochs}) do
     e = List.last(epochs)
-    if e.steps > 0, do: {"epoch #{e.epoch}", e}
+    if e.steps > 0, do: {"epoch #{(e.epoch || 0) + 1}", e}
   end
 
   defp window(%{intervals: []}), do: nil

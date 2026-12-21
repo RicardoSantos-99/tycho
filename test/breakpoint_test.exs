@@ -135,7 +135,7 @@ defmodule Tycho.BreakpointTest do
 
     v = Tycho.Kino.Progress.view(s, 1)
     assert v.control == "pause"
-    assert [%{at: "end of epoch 4", text: "paused at a breakpoint: Plateau"}] = v.changes
+    assert [%{at: "end of epoch 5", text: "paused at a breakpoint: Plateau"}] = v.changes
   end
 
   defp collect_epochs(acc) do

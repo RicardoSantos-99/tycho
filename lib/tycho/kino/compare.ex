@@ -18,8 +18,8 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     and in the tooltip. Trained again under the same name, a run replaces what it had;
     two trainings at once under the same name (or none) get a line each, the second as
     `"a (2)"`.
-    Each run keeps its color in every chart, in the order the runs came (twenty colors,
-    the last ten lighter ones of the first ten), and a click on a run in the legend picks
+    Each run keeps its color in every chart, in the order the runs came (the eight of the
+    other panels, then the same eight lighter: sixteen), and a click on a run in the legend picks
     it out of the others. For runs already recorded, `Tycho.Kino.Runs` lists them to pick
     and compare.
 
@@ -40,10 +40,11 @@ if Code.ensure_loaded?(Kino.VegaLite) do
 
     alias VegaLite, as: Vl
 
-    # A color for each run, in the order the runs appear, kept whatever comes after: ten
-    # hues, then the same ten lighter (Tableau's 20).
-    @palette ~w(#1f77b4 #ff7f0e #2ca02c #d62728 #9467bd #8c564b #e377c2 #7f7f7f #bcbd22 #17becf
-                #aec7e8 #ffbb78 #98df8a #ff9896 #c5b0d5 #c49c94 #f7b6d2 #c7c7c7 #dbdb8d #9edae5)
+    # A color for each run, in the order the runs appear, kept whatever comes after: the
+    # eight hues of the other panels (SERIES in ui.js), so that a run has the same color
+    # here as there, then the same eight halfway to white.
+    @palette ~w(#257de0 #f47230 #00b894 #f2a600 #ee7fac #008a17 #6a4ce2 #ec4647
+                #92bef0 #fab898 #80dcca #f8d280 #f6bfd6 #80c48b #b4a6f0 #f6a2a3)
 
     def new(opts \\ []) do
       Tycho.Args.options!(

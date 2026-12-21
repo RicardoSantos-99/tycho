@@ -191,7 +191,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          history: [],
          nothing: nil,
          error: nil,
-         left: nil
+         left: nil,
+         ended: nil
        )}
     end
 
@@ -224,7 +225,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           ctx |> assign(follow: follow) |> reset(meta.epoch) |> show(meta, params)
 
         {:keep, follow} ->
-          ctx |> assign(follow: follow) |> show(meta, params)
+          ctx
+          |> assign(follow: follow)
+          |> Follow.ended(meta, ctx.assigns.history == [])
+          |> show(meta, params)
       end
     end
 
@@ -234,12 +238,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             before != nil and is_integer(s.epoch) and s.epoch < before,
             do: s
 
-      ctx = assign(ctx, history: kept, nothing: nil, error: nil)
+      ctx = assign(ctx, history: kept, nothing: nil, error: nil, ended: nil)
       broadcast_event(ctx, "reset", Map.put(notes(ctx), :before, before))
       ctx
     end
 
-    defp notes(ctx), do: Map.take(ctx.assigns, [:nothing, :error, :left])
+    defp notes(ctx), do: Map.take(ctx.assigns, [:nothing, :error, :left, :ended])
 
     defp note(ctx, notes) do
       next = assign(ctx, notes)

@@ -493,7 +493,7 @@ defmodule Tycho.Terminal do
       for a <- fresh do
         since =
           cond do
-            a.source == "health" -> from_one(a.since)
+            a.source == "health" -> a.since
             a.epoch != nil -> "#{a.source}, epoch #{shown(a.epoch)}"
             true -> a.source
           end
@@ -609,15 +609,9 @@ defmodule Tycho.Terminal do
     end
   end
 
-  # The epochs in the terminal's lines count from 1 ("epoch 1/3"): so do the others it
-  # writes, and the places the health checks name ("step 40 (epoch 0)" is its first).
+  # The epochs in the terminal's lines count from 1 ("epoch 1/3"), as in the panels.
   defp shown(epoch) when is_integer(epoch), do: epoch + 1
   defp shown(epoch), do: epoch
-
-  defp from_one(text) when is_binary(text),
-    do: Regex.replace(~r/\bepoch (\d+)/, text, fn _, n -> "epoch #{String.to_integer(n) + 1}" end)
-
-  defp from_one(other), do: other
 
   # Metrics that stopped being numbers: the first epoch they did, while they still are not.
   defp lost(lost, m, epoch, config) do
