@@ -46,7 +46,11 @@ loss did not clearly fall).
 ## The optimizer race
 
 ```elixir
-Tycho.Kino.Race.new(:rosenbrock, sgd: 1.0e-3, momentum: 1.0e-3, adam: 0.05)
+Tycho.Kino.Race.new(
+  :rosenbrock,
+  [sgd: 1.0e-3, momentum: 1.0e-3, nesterov: 1.0e-3, rmsprop: 0.01, adam: 0.05],
+  steps: 1000
+)
 ```
 
 ![Five optimizers racing on the Rosenbrock function](images/race.png)
@@ -54,8 +58,9 @@ Tycho.Kino.Race.new(:rosenbrock, sgd: 1.0e-3, momentum: 1.0e-3, adam: 0.05)
 Why does Adam behave differently from SGD with momentum? Watch them on a function you can
 see. One ball per optimizer rolls down a 2D function, on a map with contour lines or in
 3D, and a scoreboard judges each run: reached a minimum (and at which step), stuck in a
-local minimum or at a saddle (from the curvature where it stopped), diverged, or still
-moving. Click the map to start everyone from another point; slide each learning rate;
+local minimum or at a saddle (it stopped where the slope is zero; the curvature there says
+which), diverged, or still moving (a run crawling on a slope, however slowly, is still
+moving). Click the map to start everyone from another point; slide each learning rate;
 switch the function.
 
 The built-in functions each show one difficulty: `:rosenbrock` (a long curved valley),

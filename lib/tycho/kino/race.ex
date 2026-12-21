@@ -33,6 +33,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def new(function, optimizers, opts \\ []) do
       Tycho.Args.options!(opts, ~w(start steps tolerance)a, "Tycho.Kino.Race.new/3")
       f = Race.resolve(function)
+      {start, steps, tolerance} = Race.settings!(f, opts)
       # lr0: the learning rate given, the middle of its slider.
       list = optimizers |> Race.optimizers() |> Enum.map(&Map.put(&1, :lr0, &1.learning_rate))
 
@@ -41,9 +42,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         choices: if(is_atom(function), do: Race.functions(), else: []),
         f: f,
         optimizers: list,
-        start: Keyword.get(opts, :start, f.start),
-        steps: Keyword.get(opts, :steps, 500),
-        tolerance: Keyword.get(opts, :tolerance, 0.01)
+        start: start,
+        steps: steps,
+        tolerance: tolerance
       })
     end
 
@@ -61,13 +62,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       {:noreply, ctx |> assign(start: {x * 1.0, y * 1.0}) |> compute(false)}
     end
 
-    def handle_event("lr", %{"name" => name, "lr" => lr}, ctx) when is_number(lr) and lr > 0 do
-      list =
-        Enum.map(ctx.assigns.optimizers, fn o ->
-          if o.name == name, do: %{o | learning_rate: lr * 1.0}, else: o
-        end)
+    # By its place in the list: two optimizers can have the same name.
+    def handle_event("lr", %{"i" => i, "lr" => lr}, ctx)
+        when is_integer(i) and i >= 0 and is_number(lr) and lr > 0 do
+      case Enum.at(ctx.assigns.optimizers, i) do
+        nil ->
+          {:noreply, ctx}
 
-      {:noreply, ctx |> assign(optimizers: list) |> compute(false)}
+        _ ->
+          list = List.update_at(ctx.assigns.optimizers, i, &%{&1 | learning_rate: lr * 1.0})
+          {:noreply, ctx |> assign(optimizers: list) |> compute(false)}
+      end
     end
 
     def handle_event("function", %{"name" => name}, ctx) do

@@ -72,6 +72,32 @@ defmodule Tycho.RaceTest do
     assert run.status == :moving and run.at == nil
   end
 
+  test "slowing down on a slope is still moving, not stuck" do
+    # LAMB's trust ratio shrinks its steps as the point nears the origin: it settles at
+    # (0.001, 0), where the gradient is 2. Adam pressed against a slope of Beale's
+    # function settles where the curvature is a saddle's, but the gradient is 0.2.
+    for {f, opts, start} <- [
+          {:rosenbrock, [lamb: 0.05], nil},
+          {:beale, [adam: 0.015], {1.05, -3.74}}
+        ] do
+      race = Race.run(f, opts, steps: 400, start: start || Race.resolve(f).start)
+      [run] = race.runs
+
+      assert run.status == :moving and run.kind == nil,
+             "#{f}: #{inspect(Map.take(run, [:status, :at, :kind]))}"
+
+      [a, b] = Enum.take(run.points, -2)
+      assert Enum.take(a, 2) != Enum.take(b, 2)
+    end
+  end
+
+  test "adamw decays the weights, adam does not" do
+    # The first step of Adam is lr times the sign of the gradient; AdamW adds lr · 0.01 · p.
+    [adam, adamw] = Race.run(bowl(), [adam: 0.1, adamw: 0.1], steps: 1).runs
+    assert_in_delta hd(Enum.at(adam.points, 1)), 0.9, 1.0e-5
+    assert_in_delta hd(Enum.at(adamw.points, 1)), 1 - 0.1 * (1 + 0.01), 1.0e-5
+  end
+
   test "several optimizers, any Polaris optimizer by function" do
     race =
       Race.run(:himmelblau,
@@ -95,6 +121,38 @@ defmodule Tycho.RaceTest do
     assert_raise ArgumentError, ~r/unknown function/, fn -> Race.run(:nope, sgd: 0.1) end
     assert_raise ArgumentError, ~r/unknown optimizer/, fn -> Race.run(:saddle, foo: 0.1) end
     assert_raise ArgumentError, ~r/range/, fn -> Race.function(fn x, _ -> x end, x: {1, 0}) end
+
+    for {opts, message} <- [
+          {[steps: 0], ~r/steps: must be an integer of 1 or more/},
+          {[steps: -5], ~r/steps/},
+          {[steps: 2.5], ~r/steps/},
+          {[tolerance: 0], ~r/tolerance: must be a number above 0 and below 1/},
+          {[tolerance: 2], ~r/tolerance/},
+          {[start: {50, 50}], ~r/start: .* is off the map/},
+          {[start: [1, 1]], ~r/start: expects points/}
+        ] do
+      assert_raise ArgumentError, message, fn -> Race.run(:saddle, [sgd: 0.01], opts) end
+
+      assert_raise ArgumentError, message, fn ->
+        Tycho.Kino.Race.new(:saddle, [sgd: 0.01], opts)
+      end
+    end
+
+    for optimizers <- [[sgd: 0], [sgd: -0.01], [sgd: :x], [sgd: {1, 2}], []] do
+      assert_raise ArgumentError, ~r/learning rate|optimizer/, fn ->
+        Race.run(:saddle, optimizers)
+      end
+    end
+
+    assert_raise ArgumentError, ~r/function of two tensors/, fn ->
+      Race.function(fn x -> x end, x: {-1, 1}, y: {-1, 1})
+    end
+
+    assert_raise ArgumentError, ~r/minima: expects points/, fn ->
+      Race.function(fn x, _ -> x end, x: {-1, 1}, y: {-1, 1}, minima: [1])
+    end
+
+    assert_raise ArgumentError, ~r/resolution/, fn -> Race.surface(:saddle, 1) end
   end
 end
 
@@ -104,6 +162,21 @@ defmodule Tycho.Kino.RaceTest do
   import Kino.Test
 
   setup :configure_livebook_bridge
+
+  test "each learning-rate slider moves its own optimizer, names alike or not" do
+    widget = Tycho.Kino.Race.new(:saddle, [sgd: 0.01, sgd: 0.05], steps: 20)
+    _ = connect(widget)
+    assert_broadcast_event(widget, "race", %{race: %{runs: [_, _]}}, 5000)
+
+    push_event(widget, "lr", %{"i" => 1, "lr" => 0.002})
+
+    assert_broadcast_event(
+      widget,
+      "race",
+      %{race: %{runs: [%{lr: 0.01, lr0: 0.01}, %{lr: 0.002, lr0: 0.05}]}},
+      5000
+    )
+  end
 
   test "runs the race, and again on each change" do
     widget = Tycho.Kino.Race.new(:himmelblau, [sgd: 0.01, adam: 0.1], steps: 50)
@@ -120,7 +193,7 @@ defmodule Tycho.Kino.RaceTest do
     assert sgd.lr == 0.01 and sgd.lr0 == 0.01 and length(sgd.points) <= 51
     assert Enum.all?(first.race.minima, fn [_, _, f] -> abs(f) < 1.0e-3 end)
 
-    push_event(widget, "lr", %{"name" => "sgd", "lr" => 0.002})
+    push_event(widget, "lr", %{"i" => 0, "lr" => 0.002})
     assert_broadcast_event(widget, "race", %{race: %{runs: [%{lr: 0.002, lr0: 0.01}, _]}}, 5000)
 
     push_event(widget, "start", %{"x" => 1.0, "y" => 1.0})

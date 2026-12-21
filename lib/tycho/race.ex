@@ -42,14 +42,20 @@ defmodule Tycho.Race do
   A list of `{name, learning_rate}` with a known name: `:sgd`, `:momentum` (SGD with
   momentum 0.9), `:nesterov`, `:adagrad`, `:rmsprop`, `:adam`, `:adamw`, `:adabelief`,
   `:yogi`, `:radam`, `:lamb`; or of `{name, {fun, opts}}` with any Polaris optimizer:
-  `{"adam β1 0.5", {&Polaris.Optimizers.adam/1, learning_rate: 0.05, b1: 0.5}}`.
+  `{"adam β1 0.5", {&Polaris.Optimizers.adam/1, learning_rate: 0.05, b1: 0.5}}` (without
+  `:learning_rate`, 1.0e-3). A learning rate is a number above 0.
+
+  Each is Polaris's with its own defaults, except `:adamw`, given a weight decay of 0.01
+  (PyTorch's default): with Polaris's, 0, it walks exactly as `:adam`. And
+  `:adabelief`, in Polaris 0.2.0, also walks as `:adam`: its second moment is the
+  gradient's own, where AdaBelief's is the gradient's distance from its running mean.
 
   ## Options
 
-    * `:start`: `{x, y}` (default: the function's);
-    * `:steps`: how many steps (default 500);
+    * `:start`: `{x, y}`, on the map (default: the function's);
+    * `:steps`: how many steps, 1 or more (default 500);
     * `:tolerance`: a run has reached a minimum when it is within this fraction of the
-      map's diagonal from it (default 0.01).
+      map's diagonal from it, above 0 and below 1 (default 0.01).
 
   ## Result
 
@@ -58,11 +64,15 @@ defmodule Tycho.Race do
   `[[x, y, f(x, y)], ...]` from the start, and `status` is
 
     * `:reached`: within the tolerance of a minimum, first at step `at`;
-    * `:stuck`: settled from step `at` on away from any minimum; `kind` says
-      `:local_minimum` or `:saddle` (from the curvature there);
+    * `:stuck`: settled from step `at` on, at a point where the slope is zero (a Newton
+      step from its last point, with the gradient and the curvature there, stays within
+      the tolerance) away from any known minimum; `kind` says `:local_minimum` or
+      `:saddle` (from the curvature there);
     * `:diverged`: the value stopped being finite or the point flew far off the map, at
       step `at` (the points stop before it);
-    * `:moving`: none of these by the last step.
+    * `:moving`: none of these by the last step. A run that has slowed to a crawl where
+      the slope is not zero, along a flat valley or with steps that shrank, is still
+      moving: given more steps, it goes on.
   """
 
   defmodule Function do
@@ -77,7 +87,7 @@ defmodule Tycho.Race do
     adagrad: {&Polaris.Optimizers.adagrad/1, []},
     rmsprop: {&Polaris.Optimizers.rmsprop/1, []},
     adam: {&Polaris.Optimizers.adam/1, []},
-    adamw: {&Polaris.Optimizers.adamw/1, []},
+    adamw: {&Polaris.Optimizers.adamw/1, [decay: 0.01]},
     adabelief: {&Polaris.Optimizers.adabelief/1, []},
     yogi: {&Polaris.Optimizers.yogi/1, []},
     radam: {&Polaris.Optimizers.radam/1, []},
@@ -106,15 +116,27 @@ defmodule Tycho.Race do
     {x0, x1} = range!(opts, :x)
     {y0, y1} = range!(opts, :y)
 
+    minima =
+      case Keyword.get(opts, :minima, []) do
+        list when is_list(list) -> Enum.map(list, &point!(&1, :minima))
+        other -> raise ArgumentError, "minima: must be a list of {x, y}, got: #{inspect(other)}"
+      end
+
     %Function{
       name: to_string(Keyword.get(opts, :name, "f(x, y)")),
       fun: fun,
       x: {x0, x1},
       y: {y0, y1},
-      minima: Enum.map(Keyword.get(opts, :minima, []), &point/1),
-      start: point(Keyword.get(opts, :start, {x0 + 0.1 * (x1 - x0), y1 - 0.1 * (y1 - y0)})),
+      minima: minima,
+      start:
+        point!(Keyword.get(opts, :start, {x0 + 0.1 * (x1 - x0), y1 - 0.1 * (y1 - y0)}), :start),
       log: Keyword.get(opts, :log, false)
     }
+  end
+
+  def function(fun, _opts) do
+    raise ArgumentError,
+          "Tycho.Race.function/2: expects a function of two tensors, x and y, got: #{inspect(fun)}"
   end
 
   defp range!(opts, key) do
@@ -124,7 +146,10 @@ defmodule Tycho.Race do
     end
   end
 
-  defp point({x, y}), do: {x * 1.0, y * 1.0}
+  defp point!({x, y}, _key) when is_number(x) and is_number(y), do: {x * 1.0, y * 1.0}
+
+  defp point!(other, key),
+    do: raise(ArgumentError, "#{key}: expects points {x, y} of numbers, got: #{inspect(other)}")
 
   @doc false
   def resolve(%Function{} = f), do: f
@@ -213,12 +238,14 @@ defmodule Tycho.Race do
 
   @doc false
   def optimizers(list) do
+    if Enum.empty?(list), do: raise(ArgumentError, "give at least one optimizer")
+
     for {name, spec} <- list do
       case spec do
         lr when is_number(lr) ->
           case Map.fetch(@optimizers, name) do
             {:ok, {fun, opts}} ->
-              %{name: to_string(name), learning_rate: lr * 1.0, fun: fun, opts: opts}
+              %{name: to_string(name), learning_rate: rate!(name, lr), fun: fun, opts: opts}
 
             :error ->
               raise ArgumentError,
@@ -226,25 +253,71 @@ defmodule Tycho.Race do
           end
 
         {fun, opts} when is_function(fun, 1) and is_list(opts) ->
-          lr = Keyword.get(opts, :learning_rate, 1.0e-3)
-
           %{
             name: to_string(name),
-            learning_rate: lr * 1.0,
+            learning_rate: rate!(name, Keyword.get(opts, :learning_rate, 1.0e-3)),
             fun: fun,
             opts: Keyword.delete(opts, :learning_rate)
           }
+
+        other ->
+          raise ArgumentError,
+                "#{name}: expects a learning rate or {fun, opts} with a Polaris optimizer, got: #{inspect(other)}"
       end
     end
+  end
+
+  # A rate of 0 never moves and a negative one climbs: neither is a race.
+  defp rate!(_name, lr) when is_number(lr) and lr > 0, do: lr * 1.0
+
+  defp rate!(name, lr),
+    do:
+      raise(
+        ArgumentError,
+        "#{name}: the learning rate must be a number above 0, got: #{inspect(lr)}"
+      )
+
+  @doc false
+  # The options of a race, checked: {start, steps, tolerance}.
+  def settings!(%Function{} = f, opts) do
+    {x0, x1} = f.x
+    {y0, y1} = f.y
+    {x, y} = point!(Keyword.get(opts, :start, f.start), :start)
+
+    unless x >= x0 and x <= x1 and y >= y0 and y <= y1,
+      do:
+        raise(
+          ArgumentError,
+          "start: #{inspect({x, y})} is off the map, x #{inspect(f.x)} and y #{inspect(f.y)}"
+        )
+
+    steps =
+      case Keyword.get(opts, :steps, 500) do
+        n when is_integer(n) and n >= 1 ->
+          n
+
+        other ->
+          raise ArgumentError, "steps: must be an integer of 1 or more, got: #{inspect(other)}"
+      end
+
+    tolerance =
+      case Keyword.get(opts, :tolerance, 0.01) do
+        t when is_number(t) and t > 0 and t < 1 ->
+          t
+
+        other ->
+          raise ArgumentError,
+                "tolerance: must be a number above 0 and below 1, got: #{inspect(other)}"
+      end
+
+    {{x, y}, steps, tolerance}
   end
 
   @doc "Runs the race (see the moduledoc)."
   def run(function, optimizers, opts \\ []) do
     Tycho.Args.options!(opts, ~w(start steps tolerance)a, "Tycho.Race.run/3")
     f = resolve(function)
-    start = point(Keyword.get(opts, :start, f.start))
-    steps = Keyword.get(opts, :steps, 500)
-    tolerance = Keyword.get(opts, :tolerance, 0.01)
+    {start, steps, tolerance} = settings!(f, opts)
 
     runs =
       optimizers
@@ -331,16 +404,18 @@ defmodule Tycho.Race do
         Map.merge(base, %{status: :diverged, at: diverged})
 
       true ->
-        # Settled: the last fifth of the run, at least, within a tenth of the tolerance.
-        # A run crawling along a flat valley moves more than that; a run in a minimum
-        # does not move at all.
+        # Settled: the last fifth of the run, at least, within a tenth of the tolerance,
+        # at a point where the slope is zero. A run crawling along a flat valley can move
+        # less than that, and a run whose steps shrank (Adagrad's, LAMB's near the origin)
+        # too: only the gradient tells them from a run in a minimum.
         settled = settled_at(points, tol / 10)
+        [x, y, _] = final
 
-        if settled != nil and settled <= 0.8 * (length(points) - 1) do
-          [x, y, _] = final
-          Map.merge(base, %{status: :stuck, at: settled, kind: kind(f, x, y)})
+        with true <- settled != nil and settled <= 0.8 * (length(points) - 1),
+             {kind, off} when off <= tol <- critical(f, x, y) do
+          Map.merge(base, %{status: :stuck, at: settled, kind: kind})
         else
-          Map.merge(base, %{status: :moving, at: nil})
+          _ -> Map.merge(base, %{status: :moving, at: nil})
         end
     end
   end
@@ -362,28 +437,45 @@ defmodule Tycho.Race do
   defp hypot(a, b), do: :math.sqrt(a * a + b * b)
 
   @doc false
-  # The curvature at a point, from the Hessian by finite differences of the gradient: a
-  # saddle has curvatures of opposite signs.
-  def kind(f, x, y) do
+  # The point where the slope is zero next to (x, y), by one Newton step: `{kind, how
+  # far}`. The curvature is the Hessian, by finite differences of the gradient; a saddle
+  # has curvatures of opposite signs. A flat curvature puts it infinitely far.
+  def critical(f, x, y) do
     grad = Nx.Defn.jit(fn p -> Nx.Defn.grad(p, loss_fun(f)) end)
+    at = fn x, y -> grad.(Nx.tensor([x, y], type: :f32)) |> Nx.to_flat_list() end
     h = 1.0e-3 * diagonal(f)
 
     column = fn dx, dy ->
-      plus = grad.(Nx.tensor([x + dx, y + dy], type: :f32))
-      minus = grad.(Nx.tensor([x - dx, y - dy], type: :f32))
-      plus |> Nx.subtract(minus) |> Nx.divide(2 * h) |> Nx.to_flat_list()
+      Enum.zip_with(at.(x + dx, y + dy), at.(x - dx, y - dy), &((&1 - &2) / (2 * h)))
     end
 
     [a, c] = column.(h, 0.0)
     [b, d] = column.(0.0, h)
-    det = a * d - (b + c) / 2 * ((b + c) / 2)
-    if det < 0, do: :saddle, else: :local_minimum
+    s = (b + c) / 2
+    det = a * d - s * s
+    [gx, gy] = at.(x, y)
+    kind = if det < 0, do: :saddle, else: :local_minimum
+
+    cond do
+      not finite?(det) or not finite?(gx) or not finite?(gy) -> {kind, :infinity}
+      # Flat, no slope at all: on a plateau, where it is.
+      gx == 0 and gy == 0 -> {kind, 0.0}
+      det == 0 -> {kind, :infinity}
+      true -> {kind, hypot((d * gx - s * gy) / det, (a * gy - s * gx) / det)}
+    end
   end
 
   @doc """
   The function over a grid, for drawing: `%{xs, ys, zs}`, with `zs` as rows (one per `y`).
   """
   def surface(function, resolution \\ 61) do
+    unless is_integer(resolution) and resolution >= 2,
+      do:
+        raise(
+          ArgumentError,
+          "resolution: must be an integer of 2 or more, got: #{inspect(resolution)}"
+        )
+
     f = resolve(function)
     {x0, x1} = f.x
     {y0, y1} = f.y

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+* `Tycho.Race`: a run was stuck when it settled, and its kind came from the sign of the
+  curvature alone. A run that only slowed down, SGD or Adagrad crawling along a flat
+  valley, LAMB with its steps shrinking near the origin, or Adam pressed against a slope
+  on Beale's function, was called stuck in a local minimum or at a saddle, with a
+  gradient up to 2.3: in two sets of 495 races, 16 of the 94 runs called stuck and 30 of
+  the 108. A run is now stuck only where the slope is zero (one Newton step from its last
+  point stays within the tolerance), and otherwise still moving: given more steps, they
+  move on (on Rosenbrock, Adam, Yogi and Adagrad reach the minimum).
+* `Tycho.Race`: `:adamw` walked exactly as `:adam`, since Polaris's weight decay is 0 by
+  default: it now has a decay of 0.01, as in PyTorch. `:adabelief` also walks as `:adam`
+  in Polaris 0.2.0 (its second moment is the gradient's own): the docs say so.
+* `Tycho.Race.run/3` and `Tycho.Kino.Race.new/3`: `steps: 0` gave a race of one point
+  called stuck and negative steps crashed with a `MatchError`; a tolerance of 0 or below
+  never reached anything; a learning rate of 0 or below, no optimizers, a start off the
+  map or not a pair, and a spec that is not a rate or `{fun, opts}` gave a wrong race or
+  an unclear crash. They now raise when the race is made, the widget's too. In
+  `Tycho.Race.function/2`, minima or a start that are not points, and a function of the
+  wrong arity, raise a clear error; `Tycho.Race.surface/2` checks its resolution.
+* `Tycho.Kino.Race`: two optimizers of the same name shared their learning-rate slider:
+  moving one set both. Each slider now moves its own.
+
 * `flight:` (`Tycho.Axon.attach/2` and `run.start()` in Python): a step was a spike when
   its loss was 4 times the median of the steps before. The losses of a classifier's
   batches are skewed (one with a hard example costs several times the median one), so on
