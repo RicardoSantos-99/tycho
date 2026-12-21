@@ -888,6 +888,47 @@ defmodule Tycho.BrowserTest do
     end
   end
 
+  test "the samples count epochs from 1, and say their scale, what was skipped and what is missing",
+       %{tmp_dir: dir} do
+    params = %{"d" => %{"k" => Nx.tensor(1.0)}}
+    t = &Nx.tensor/1
+
+    widgets = [
+      rows:
+        K.Samples.new(fn _ -> [{"a", t.([1, 2]), t.([1.0, 2.0])}, {"b", 2, "2"}] end,
+          id: :rows,
+          run: "samples"
+        ),
+      unit:
+        K.Samples.new(fn _ -> Nx.iota({1, 2, 2}) |> Nx.divide(4) end, id: :unit, run: "samples"),
+      own: K.Samples.new(fn _ -> Nx.iota({1, 2, 2}) |> Nx.add(3.0) end, id: :own, run: "samples"),
+      slow: K.Samples.new(fn _ -> Process.sleep(300) end, id: :slow, run: "samples"),
+      none: K.Samples.new(fn _ -> "x" end, id: :none, run: "none")
+    ]
+
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    for e <- 0..2, do: Tycho.emit(%{}, %{run: "samples", type: :epoch, epoch: e, params: params})
+    Tycho.emit(%{}, %{run: "none", type: :epoch, epoch: 0})
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    for {kind, _} <- widgets, do: Tycho.stop(kind)
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = &result["widgets"]["#{&1}-#{variant}"]["content"]
+      assert said.(:rows) =~ "epoch 3"
+      refute said.(:rows) =~ "epoch 0"
+      assert said.(:rows) =~ "1 / 2 right"
+      assert said.(:rows) =~ ~s(b 2 "2" ✗)
+      assert said.(:unit) =~ "Black is 0 and white is 1, in every epoch."
+      assert said.(:own) =~ "Each epoch is scaled to its own lowest value (black, here 3)"
+      assert said.(:slow) =~ "1 epoch was skipped while samples were being made"
+      assert said.(:none) =~ "This training sends no weights"
+      refute said.(:none) =~ "waiting for training"
+    end
+  end
+
   test "the confusion matrix of one wrong in many, of a row of NaN, and of a class with no rows",
        %{tmp_dir: dir} do
     # Class 1 where the input is above a half, and class 0 elsewhere.

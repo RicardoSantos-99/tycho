@@ -95,9 +95,12 @@ end)
 ![The answers of a network that learned to add two-digit numbers](images/samples.png)
 
 The function gets the weights as `Axon.predict/4` takes them and runs at the start and
-after every epoch, in the background (an epoch that ends while it runs is skipped). It
-returns text, `{input, output}` or `{input, output, expected}` tuples (each output marked
-right or wrong, the epoch scored), or a tensor of images. One epoch at a time with a
+after every epoch, in the background (an epoch that ends while it runs is skipped, and
+the widget says how many were). It returns text, `{input, output}` or
+`{input, output, expected}` tuples (each output marked right or wrong, compared by value,
+tensors by their numbers, and the epoch scored), or a tensor of images. Images between 0
+and 1 (or -1 and 1, or 0 and 255) are drawn on that one scale at every epoch, so their
+greys compare; others are scaled per epoch, and the widget says so. One epoch at a time with a
 slider, or all of them as a timeline: one row per epoch, so each answer can be followed
 as it forms, and changes stand out.
 

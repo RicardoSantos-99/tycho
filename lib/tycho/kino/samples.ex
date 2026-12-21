@@ -25,7 +25,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     per epoch, so an answer can be followed as it forms).
 
     The function runs in the background: training does not wait for it. If an epoch ends
-    while it is still running, that epoch is skipped (the latest waiting one runs next).
+    while it is still running, that epoch is skipped (the latest waiting one runs next), and
+    the widget says how many were skipped and how long the function takes.
+
+    Images are drawn on a scale that stays the same from one epoch to the next when their
+    values allow it: 0 to 1, -1 to 1, or 0 to 255 for integers. Others are scaled to the
+    lowest and highest value of each epoch, and the widget says so. An output and its
+    expected value are compared by value: tensors by their numbers, `2.0` as `2`.
+
+    It follows one training at a time: another that trains meanwhile is left out, and the
+    widget says so. One that goes on from an epoch keeps the samples before it; a new one
+    starts over.
 
     Options:
       * `:every`: make samples every N epochs (default 1);
@@ -41,35 +51,31 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "samples.js"
 
     alias Tycho.{History, Image, Predict}
+    alias Tycho.Kino.Follow
 
     @doc "See the moduledoc."
     def new(fun, opts \\ [])
 
     def new(fun, opts) when is_function(fun, 1) or is_function(fun, 2) do
       Tycho.Args.options!(opts, ~w(every image keep run id)a, "Tycho.Kino.Samples.new/2")
-      every = Keyword.get(opts, :every, 1)
+      every = positive!(:every, Keyword.get(opts, :every, 1))
+      keep = positive!(:keep, Keyword.get(opts, :keep, 200))
+      image!(opts[:image])
 
       widget =
-        Kino.JS.Live.new(__MODULE__, %{
-          fun: fun,
-          image: opts[:image],
-          keep: Keyword.get(opts, :keep, 200)
-        })
+        Kino.JS.Live.new(__MODULE__, %{fun: fun, image: opts[:image], keep: keep, every: every})
 
       Tycho.listen(
         Keyword.get(opts, :id, :tycho_samples),
-        fn _measurements, meta ->
-          case meta do
-            %{type: :start, params: params} when params != nil ->
-              Kino.JS.Live.cast(widget, {:start, params})
+        fn
+          _measurements, %{type: type} = meta when type in [:start, :epoch, :done] ->
+            Kino.JS.Live.cast(
+              widget,
+              {:event, Map.take(meta, [:type, :run, :epoch]), self(), meta[:params]}
+            )
 
-            %{type: :epoch, params: params, epoch: epoch} when params != nil ->
-              if rem(epoch + 1, every) == 0,
-                do: Kino.JS.Live.cast(widget, {:epoch, epoch, params})
-
-            _ ->
-              :ok
-          end
+          _, _ ->
+            :ok
         end,
         Tycho.Kino.Assets.listening(widget, opts)
       )
@@ -83,6 +89,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
               "got: #{inspect(other)}"
     end
 
+    defp positive!(_key, n) when is_integer(n) and n > 0, do: n
+
+    defp positive!(key, other),
+      do: raise(ArgumentError, "#{key}: must be a positive integer, got: #{inspect(other)}")
+
+    defp image!(image) when image in [nil, true, false], do: :ok
+
+    defp image!({h, w} = image) when is_integer(h) and is_integer(w) and h > 0 and w > 0,
+      do: image
+
+    defp image!({h, w, c} = image)
+         when is_integer(h) and is_integer(w) and h > 0 and w > 0 and c in [1, 3],
+         do: image
+
+    defp image!(other) do
+      raise ArgumentError,
+            "image: must be {h, w} or {h, w, c} (c 1 or 3), true or false, got: #{inspect(other)}"
+    end
+
     @impl true
     def init(opts, ctx) do
       {:ok,
@@ -90,10 +115,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          fun: opts.fun,
          image: opts.image,
          keep: opts.keep,
+         every: opts.every,
          entries: [],
          key: 0,
          worker: nil,
-         waiting: nil
+         waiting: nil,
+         skipped: 0,
+         follow: Follow.new(),
+         nothing: nil,
+         left: nil
        )}
     end
 
@@ -101,24 +131,85 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def handle_connect(ctx), do: {:ok, view(ctx.assigns), ctx}
 
     @impl true
-    def handle_cast({:start, params}, ctx) do
-      # A new run: what was still being made for the previous one is dropped.
-      with {ref, _epoch, pid} <- ctx.assigns.worker do
+    def handle_cast({:event, meta, pid, params}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          ctx = assign(ctx, follow: follow)
+          {:noreply, note(ctx, left: Follow.left_out(name, follow))}
+
+        {:clear, follow} ->
+          ctx = ctx |> assign(follow: follow, left: nil) |> restart(nil)
+          {:noreply, sample(ctx, meta, params)}
+
+        # The same one, from an epoch: what it had until there stays, and its weights at
+        # the start are those of the epoch before, already made.
+        {:goes_on, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> restart(meta.epoch)}
+
+        {:keep, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> sample(meta, params)}
+      end
+    end
+
+    defp sample(ctx, %{type: :start}, params) when params in [nil, %{}], do: ctx
+
+    defp sample(ctx, %{type: type}, params)
+         when type in [:start, :epoch] and params in [nil, %{}] do
+      note(ctx,
+        nothing:
+          "This training sends no weights, so there are no samples to make: see params: of " <>
+            "Tycho.Axon.attach/2 or of Tycho.Loop."
+      )
+    end
+
+    # A training that goes on from an epoch starts with the weights of the one before.
+    defp sample(ctx, %{type: :start} = meta, params) do
+      epoch = if Follow.goes_on?(meta), do: meta.epoch - 1
+      ctx |> note(nothing: nil) |> run(epoch, params)
+    end
+
+    defp sample(ctx, %{type: :epoch, epoch: epoch}, params) do
+      ctx = note(ctx, nothing: nil)
+      if rem(epoch + 1, ctx.assigns.every) == 0, do: run(ctx, epoch, params), else: ctx
+    end
+
+    defp sample(ctx, _meta, _params), do: ctx
+
+    # A new training drops what was still being made for the one before; one that goes on
+    # from `before` keeps the samples of the epochs before it.
+    defp restart(ctx, before) do
+      with {ref, _epoch, pid, _t} <- ctx.assigns.worker do
         Process.demonitor(ref, [:flush])
         Process.exit(pid, :kill)
       end
 
-      ctx = assign(ctx, entries: [], waiting: nil, worker: nil)
+      kept =
+        if before,
+          do: Enum.filter(ctx.assigns.entries, &(&1.epoch == nil or &1.epoch < before)),
+          else: []
+
+      ctx = assign(ctx, entries: kept, waiting: nil, worker: nil, skipped: 0, nothing: nil)
       broadcast_event(ctx, "reset", view(ctx.assigns))
-      {:noreply, run(ctx, nil, params)}
+      ctx
     end
 
-    def handle_cast({:epoch, epoch, params}, ctx), do: {:noreply, run(ctx, epoch, params)}
+    defp note(ctx, notes) do
+      next = assign(ctx, notes)
+      notes = Map.take(next.assigns, [:nothing, :left])
+
+      if notes != Map.take(ctx.assigns, [:nothing, :left]),
+        do: broadcast_event(next, "notes", notes)
+
+      next
+    end
 
     @impl true
     def handle_info(
           {:DOWN, ref, :process, _, reason},
-          %{assigns: %{worker: {ref, epoch, _}}} = ctx
+          %{assigns: %{worker: {ref, epoch, _, started}}} = ctx
         ) do
       entry =
         case reason do
@@ -127,7 +218,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         end
 
       key = ctx.assigns.key + 1
-      entry = Map.merge(entry, %{key: key, epoch: epoch})
+      ms = System.monotonic_time(:millisecond) - started
+      entry = Map.merge(entry, %{key: key, epoch: epoch, ms: ms})
 
       ctx =
         assign(ctx,
@@ -140,7 +232,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       broadcast_event(ctx, "entry", %{
         entry: entry,
         keys: Enum.map(ctx.assigns.entries, & &1.key),
-        busy: ctx.assigns.waiting != nil
+        skipped: ctx.assigns.skipped
       })
 
       ctx =
@@ -155,9 +247,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def handle_info(_msg, ctx), do: {:noreply, ctx}
 
     # One run at a time; an epoch that ends meanwhile waits, and replaces any that was
-    # already waiting.
-    defp run(%{assigns: %{worker: {_, _, _}}} = ctx, epoch, params),
-      do: assign(ctx, waiting: {epoch, params})
+    # already waiting, which is then skipped.
+    defp run(%{assigns: %{worker: {_, _, _, _}}} = ctx, epoch, params) do
+      skipped = ctx.assigns.skipped + if ctx.assigns.waiting, do: 1, else: 0
+      assign(ctx, waiting: {epoch, params}, skipped: skipped)
+    end
 
     defp run(ctx, epoch, params) do
       %{fun: fun, image: image} = ctx.assigns
@@ -171,20 +265,29 @@ if Code.ensure_loaded?(Kino.JS.Live) do
               show(out, image)
             rescue
               e -> %{kind: "error", message: Exception.message(e)}
+            catch
+              :throw, value -> %{kind: "error", message: "the function threw #{inspect(value)}"}
+              :exit, why -> %{kind: "error", message: "the function exited: #{inspect(why)}"}
             end
 
           exit({:shutdown, {:samples, shown}})
         end)
 
       broadcast_event(ctx, "busy", %{epoch: epoch})
-      assign(ctx, worker: {ref, epoch, pid})
+      assign(ctx, worker: {ref, epoch, pid, System.monotonic_time(:millisecond)})
     end
 
     defp view(a) do
+      busy = with {_, e, _, t} <- a.worker, do: {e, t}, else: (_ -> nil)
+
       %{
         entries: Enum.reverse(a.entries),
-        busy: match?({_, _, _}, a.worker),
-        busy_epoch: with({_, e, _} <- a.worker, do: e, else: (_ -> nil))
+        busy: busy != nil,
+        busy_epoch: busy && elem(busy, 0),
+        busy_ms: busy && System.monotonic_time(:millisecond) - elem(busy, 1),
+        skipped: a.skipped,
+        nothing: a.nothing,
+        left: a.left
       }
     end
 
@@ -199,9 +302,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         nil ->
           %{kind: "text", items: [inspect(t)]}
 
-        images ->
+        _ ->
           Tycho.Args.finite!(t, "the pixels of these images")
-          %{kind: "images", images: images}
+          lo = t |> Nx.reduce_min() |> Nx.to_number()
+          hi = t |> Nx.reduce_max() |> Nx.to_number()
+          range = range(lo, hi, Nx.Type.integer?(Nx.type(t)))
+          images = Image.option(t, image, range)
+          %{kind: "images", images: images, range: [lo, hi], fixed: range && Tuple.to_list(range)}
       end
     end
 
@@ -228,6 +335,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     def show(other, _image), do: %{kind: "text", items: [inspect(other, pretty: true, limit: 50)]}
 
+    # A scale that stays the same from one epoch to the next, when the values allow one.
+    defp range(lo, hi, _integer) when lo >= 0 and hi <= 1, do: {0, 1}
+    defp range(lo, hi, _integer) when lo >= -1 and hi <= 1, do: {-1, 1}
+    defp range(lo, hi, true) when lo >= 0 and hi <= 255, do: {0, 255}
+    defp range(_lo, _hi, _integer), do: nil
+
     defp row?({_, _}), do: true
     defp row?({_, _, _}), do: true
     defp row?(%{output: _}), do: true
@@ -241,10 +354,26 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp row(%{output: output} = m) do
       base = %{input: m[:input] && text(m[:input]), output: text(output)}
 
-      if Map.has_key?(m, :expected),
-        do: Map.merge(base, %{expected: text(m.expected), ok: m.expected == output}),
-        else: base
+      cond do
+        not Map.has_key?(m, :expected) ->
+          base
+
+        value(m.expected) == value(output) ->
+          Map.merge(base, %{expected: text(m.expected), ok: true})
+
+        # Different, though written the same (2 and "2"): as Elixir writes them.
+        text(m.expected) == base.output ->
+          %{base | output: inspect(output, limit: 20)}
+          |> Map.merge(%{expected: inspect(m.expected, limit: 20), ok: false})
+
+        true ->
+          Map.merge(base, %{expected: text(m.expected), ok: false})
+      end
     end
+
+    # Tensors by their numbers, whatever their backend or type.
+    defp value(%Nx.Tensor{} = t), do: Nx.to_list(t)
+    defp value(other), do: other
 
     defp text(s) when is_binary(s), do: s
     defp text(%Nx.Tensor{} = t), do: t |> Nx.to_flat_list() |> inspect(limit: 20)

@@ -81,14 +81,17 @@ defmodule Tycho.Image do
   @doc false
   # The examples of `x` as `%{w, h, c, data}`, `data` being one base64 string of
   # `h · w · c` bytes (row by row, channels last) per example.
-  def encode(x, layout \\ nil) do
+  # `range`, `{lo, hi}`, fixes the values drawn black and white (the others are clipped).
+  def encode(x, layout \\ nil, range \\ nil) do
     {h, w, c, order} =
       if is_tuple(layout) and tuple_size(layout) == 4, do: layout, else: layout(x, layout)
 
     n = Nx.axis_size(x, 0)
     x = x |> Nx.as_type(:f32) |> finite()
-    lo = x |> Nx.reduce_min() |> Nx.to_number()
-    hi = x |> Nx.reduce_max() |> Nx.to_number()
+
+    {lo, hi} =
+      range || {x |> Nx.reduce_min() |> Nx.to_number(), x |> Nx.reduce_max() |> Nx.to_number()}
+
     span = if hi > lo, do: hi - lo, else: 1.0
 
     images =
@@ -130,9 +133,9 @@ defmodule Tycho.Image do
   # The `:image` option of a widget: nil (images when x looks like images: one axis or
   # more besides the batch and the guess works), false (none), true (guess, or raise) or
   # a layout.
-  def option(x, nil), do: if(guess(x), do: encode(x))
-
-  def option(_x, false), do: nil
-  def option(x, true), do: encode(x)
-  def option(x, layout), do: encode(x, layout)
+  def option(x, image, range \\ nil)
+  def option(x, nil, range), do: if(guess(x), do: encode(x, nil, range))
+  def option(_x, false, _range), do: nil
+  def option(x, true, range), do: encode(x, nil, range)
+  def option(x, layout, range), do: encode(x, layout, range)
 end

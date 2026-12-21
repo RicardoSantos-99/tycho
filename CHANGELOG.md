@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+* `Tycho.Kino.Samples`: outputs and expected values that were tensors were never right, so a
+  model that answered in tensors scored 0 at every epoch: they are compared by their numbers,
+  and `2` against `"2"`, wrong although both read 2, is shown as Elixir writes them. Images
+  were stretched to the lowest and highest value of each epoch, so an untrained
+  autoencoder's flat grey was drawn as black and white noise and no two epochs compared:
+  values between 0 and 1, -1 and 1, or 0 and 255 are drawn on that one scale, and the widget
+  says which scale it uses. Epochs skipped while the function ran went unsaid: the widget
+  says how many, how long the function takes, and how long it has been running. Two
+  trainings at once were mixed, and one resumed from a checkpoint erased the epochs before
+  it and called its first samples the start: it follows one, says which it leaves out, keeps
+  the epochs until the checkpoint and names the epoch it goes on from. With no weights in
+  the events it waited forever: it says why. A function that threw or exited showed an
+  internal stack: it says what was thrown. `every:` of 0 or 1.5 stopped the widget without
+  a word, and `every:` or `keep:` below 1 and a wrong `image:` were taken: they raise. In
+  the timeline, an epoch of another kind says what it was instead of a blank. Epochs count
+  from 1.
+
 * `Tycho.Kino.Attention`: in cross-attention, `tokens:` cut the keys too, to the number of
   queries: a map of 5 queries over 9 keys was drawn 5 by 5, without a word. The keys are cut
   only when they are the queries' positions, and `keys:` takes a list per row. Two trainings
