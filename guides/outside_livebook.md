@@ -106,7 +106,8 @@ Of a folder it shows the newest training, and the next one when it starts. The r
 again as the recording grows, while a page is open to show it: every two seconds, or less often
 when it takes long to write, so as not to slow a training on the same machine down. The new one takes the place of the old one without
 moving the reader; once they press something in it (a tab, an epoch), it waits, and a button says
-what is new. Pause and Stop reach the training through the recording's `.control` file, as from
+what is new. Pause, Stop and the learning rate (of a training that lets it be changed:
+`Tycho.Control.change/2`) reach the training through the recording's `.control` file, as from
 `Tycho.Remote.tail/2`.
 
 The page is served to this machine only. For a training on another, run it there and open a tunnel

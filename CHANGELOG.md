@@ -74,16 +74,18 @@
 * Recording to a file damaged in the middle could erase the rest of it: once in some 250 times,
   what was left of a frame there looked like a last write that was cut, which is taken off
   before anything is appended. It is now always refused, as it was the other times.
+* A training that never says it starts (a loop by hand that sends only its epochs), run after
+  another one, was drawn over it. Its epochs going back now tell it, in every widget.
 * The callback of the Hugging Face Trainer counted the epochs and the steps from 0 again when the
   training was resumed from a checkpoint (`resume_from_checkpoint=`).
 * `Tycho.diagnose/2` on a recording reads the predictions it has: it said "Nothing serious found"
   of a classifier whose report showed that it was overconfident. `Tycho.Predictions.read/2` takes
-* A training that never says it starts (a loop by hand that sends only its epochs), run after
-  another one, was drawn over it. Its epochs going back now tell it, in every widget.
   a run of `Tycho.Runs.list/2` too.
 * The charts of the report have a log scale, on from the start when the first values of a loss are
   so far above the rest that it would be drawn as a flat line. On a log scale, there and in Curves
   and Compare, the smoothing is of the logarithms.
+* The report marks what was changed while it trained (the learning rate, a breakpoint, a fork) on
+  its charts, as Curves does. `Tycho.Run` has a new key, `:learning_rate`.
 * The report left out what its panels find in the predictions when anything else (a loss spike)
   had been found during the training.
 * **What a model generates, from the training itself**: `run.samples(images_or_texts)` in Python and
@@ -93,7 +95,8 @@
 * **"The samples are all alike"**, an alert of `Tycho.Health` for a GAN that collapsed to one drawing or a
   model that answers the same to every prompt: the losses of the first look as those of one that learns.
 * **A training followed in the browser, with no notebook**: `Tycho.Report.serve/2` gives a page
-  with the report of a training that goes on with it, with Pause and Stop. The reader stays where
+  with the report of a training that goes on with it, with Pause, Stop and its learning rate, which
+  can be halved or doubled there. The reader stays where
   they were, and once they press something in it, it waits until asked for what is new.
 * **`tycho.find_lr`**: the learning-rate range test for PyTorch, with the rule of `Tycho.LRFinder` and
   its warnings. The model, the optimizer and the random generators are put back as they were, so

@@ -224,6 +224,39 @@ defmodule Tycho.ReportTest do
     assert Enum.map(sections, & &1["id"]) == ~w(diagnosis health performance)
   end
 
+  test "what was changed while it trained is marked", %{tmp_dir: dir} do
+    path = Path.join(dir, "changed.tycho")
+    recorder = Tycho.record(path, run: "changed")
+    Tycho.emit(%{}, %{type: :start, run: "changed", epochs: 2, learning_rate: 0.01})
+
+    change = fn change -> Tycho.emit(%{}, Map.merge(%{type: :change, run: "changed"}, change)) end
+
+    for e <- 0..1 do
+      for s <- 1..4 do
+        Tycho.emit(%{"loss" => 1 / (e * 4 + s)}, %{
+          type: :step,
+          run: "changed",
+          epoch: e,
+          step: e * 4 + s
+        })
+
+        if e == 1 and s == 1 do
+          rate = %{change: :learning_rate, epoch: 1, step: 5}
+          change.(Map.merge(rate, %{value: 0.005, previous: 0.01}))
+          change.(Map.put(rate, :error, "it cannot"))
+          change.(%{change: :checkpoint, epoch: 1, step: 5, reason: "asked"})
+        end
+      end
+
+      Tycho.emit(%{"loss" => 0.5}, %{type: :epoch, run: "changed", epoch: e, step: e * 4 + 4})
+    end
+
+    Tycho.Recorder.stop(recorder)
+
+    assert [%{"at" => 1.25, "step" => 5, "text" => "learning rate 0.01 → 0.005"}] =
+             path |> Report.html(analyses: []) |> script("tv-report") |> Map.fetch!("changes")
+  end
+
   test "odd inputs raise with what to give", %{tmp_dir: dir} do
     path = record_run(dir)
     [run] = Runs.list(dir)

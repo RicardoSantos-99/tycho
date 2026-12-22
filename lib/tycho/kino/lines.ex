@@ -362,7 +362,7 @@ defmodule Tycho.Kino.Lines do
   def change(state, _name, %{error: _}, _at), do: state
 
   def change(state, name, meta, at) do
-    with %{} = run <- state.runs[name], text when is_binary(text) <- changed(meta) do
+    with %{} = run <- state.runs[name], text when is_binary(text) <- Tycho.Control.told(meta) do
       step = if is_integer(meta[:step]), do: meta.step, else: run.step
       epoch = if is_integer(meta[:epoch]), do: meta.epoch + 1, else: run.epoch
 
@@ -384,17 +384,6 @@ defmodule Tycho.Kino.Lines do
       _ -> state
     end
   end
-
-  defp changed(%{change: :learning_rate, value: v} = m) when is_number(v) do
-    if is_number(m[:previous]),
-      do: "learning rate #{number(m.previous)} → #{number(v)}",
-      else: "learning rate → #{number(v)}"
-  end
-
-  defp changed(%{change: :break} = m), do: "paused at a breakpoint: #{m[:title]}"
-  defp changed(%{change: :fork, variants: vs}) when is_list(vs), do: "forked into #{length(vs)}"
-  # A checkpoint changes nothing.
-  defp changed(_), do: nil
 
   # The rules of Tycho.Health that need no more than the metrics.
   defp checked({state, run}, measurements, meta) do
@@ -619,21 +608,12 @@ defmodule Tycho.Kino.Lines do
   end
 
   # A hyperparameter: 0.009000000000000001, the sum of a schedule or a search, as 0.009.
-  defp value(v) when is_float(v), do: number(v)
+  defp value(v) when is_float(v), do: Tycho.Control.number(v)
   defp value(v) when is_binary(v), do: v
   defp value(v) when is_atom(v) and v not in [nil, true, false], do: Atom.to_string(v)
   defp value(v), do: inspect(v)
 
   # Six digits.
-  defp number(v) when is_float(v) do
-    v
-    |> :erlang.float_to_binary([{:scientific, 5}])
-    |> String.to_float()
-    |> :erlang.float_to_binary([:short])
-  end
-
-  defp number(v), do: to_string(v)
-
   ## What the widgets share
 
   @doc """

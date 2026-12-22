@@ -143,7 +143,7 @@ defmodule Tycho.Report do
 
     shown = for kind <- kinds, do: {kind, @widgets[kind]}
 
-    steps = steps(run, positive!(opts[:max_points], :max_points) || 2000)
+    {steps, changes} = steps(run, positive!(opts[:max_points], :max_points) || 2000)
     directions = Run.directions(Map.keys(steps), run.modes)
 
     header = %{
@@ -151,6 +151,7 @@ defmodule Tycho.Report do
       generated_at: DateTime.utc_now(),
       run: run |> Run.to_json() |> Map.update!(:directions, &Map.merge(directions, &1)),
       steps: steps,
+      changes: changes,
       smoothing: smoothing!(opts[:smoothing]),
       sections: for({kind, {_, t}} <- shown, do: %{id: to_string(kind), title: t})
     }
@@ -251,28 +252,63 @@ defmodule Tycho.Report do
             "unknown analysis #{inspect(kind)}; expected one of #{inspect(Keyword.keys(@widgets))}"
   end
 
-  defp steps(%Run{path: nil}, _max), do: %{}
+  # The metrics by step, `max` points of each, and what was changed while it trained.
+  defp steps(%Run{path: nil}, _max), do: {%{}, []}
 
   defp steps(run, max) do
-    run
-    |> Recorder.of_run()
-    |> Stream.filter(fn {_, _, meta} -> meta[:type] in [:start, :step] end)
-    |> Enum.reduce(%{}, fn
-      # The run started again: its steps count from 0 again.
-      {_, _, %{type: :start} = meta}, acc ->
-        if (meta[:epoch] || 0) > 0, do: acc, else: %{}
+    {points, ends, changes} =
+      run
+      |> Recorder.of_run()
+      |> Enum.reduce({%{}, %{}, []}, fn
+        # The run started again: its steps count from 0 again.
+        {_, _, %{type: :start} = meta}, acc ->
+          if (meta[:epoch] || 0) > 0, do: acc, else: {%{}, %{}, []}
 
-      {_, m, meta}, acc ->
-        Enum.reduce(m, acc, fn
-          {k, v}, acc when is_number(v) ->
-            Map.update(acc, to_string(k), [[meta[:step], v]], &[[meta[:step], v] | &1])
+        {_, m, %{type: :step} = meta}, {points, ends, changes} ->
+          {by_metric(points, m, meta[:step]), ends, changes}
 
-          _, acc ->
-            acc
-        end)
-    end)
-    |> Map.new(fn {k, points} -> {k, points |> Enum.reverse() |> thin(max)} end)
+        {_, _, %{type: :epoch, epoch: e, step: s}}, {points, ends, changes} ->
+          {points, Map.put(ends, e, s), changes}
+
+        {_, _, %{type: :change} = meta}, {points, ends, changes} ->
+          case Tycho.Control.told(meta) do
+            nil -> {points, ends, changes}
+            text -> {points, ends, [{meta[:epoch], meta[:step], text} | changes]}
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    {Map.new(points, fn {k, points} -> {k, points |> Enum.reverse() |> thin(max)} end),
+     for(
+       {e, s, text} <- Enum.reverse(changes),
+       do: %{step: s, at: within(e, s, ends), text: text}
+     )}
   end
+
+  defp by_metric(points, m, step) do
+    Enum.reduce(m, points, fn
+      {k, v}, points when is_number(v) ->
+        Map.update(points, to_string(k), [[step, v]], &[[step, v] | &1])
+
+      _, points ->
+        points
+    end)
+  end
+
+  # Where a step of epoch `e` goes on an axis where the end of an epoch is its number, from 1.
+  defp within(e, step, ends) when is_integer(e) and is_integer(step) do
+    from = if e == 0, do: 0, else: ends[e - 1]
+    to = ends[e]
+
+    if is_integer(from) and is_integer(to) and to > from,
+      do: e + min(1, max(0, (step - from) / (to - from))),
+      else: e + 0.5
+  end
+
+  defp within(e, _step, _ends) when is_integer(e), do: e + 0.5
+  defp within(_, _, _), do: nil
 
   defp thin(points, max) when length(points) <= max, do: points
 

@@ -6,7 +6,8 @@ defmodule Tycho.Report.Server do
   #   /        the page: a bar with where the training is, and the report under it, in a frame.
   #   /state   what the bar says, and the version of the report.
   #   /report  the report itself, the very one that Tycho.Report.write/3 writes.
-  #   /pause, /resume, /stop (POST)  asked of the training, through `<recording>.control`.
+  #   /pause, /resume, /stop, /rate?0.5 (POST)  asked of the training, through
+  #            `<recording>.control`; the last one, its learning rate times 0.5.
   #
   # The report is written again when the recording grew and a page is there to show it, in a
   # process of its own, and at most a twentieth of the time goes to it: the training may be on this
@@ -37,6 +38,9 @@ defmodule Tycho.Report.Server do
   @resumed 5
 
   @ports 4040..4059
+
+  # What the page can multiply the learning rate by.
+  @rates %{"/rate?0.1" => 0.1, "/rate?0.5" => 0.5, "/rate?2" => 2, "/rate?10" => 10}
 
   @keys ~w(port run title analyses smoothing max_points)a
 
@@ -128,7 +132,9 @@ defmodule Tycho.Report.Server do
        error: nil,
        # What was asked of the training: {action, when}, and by which name the file knows it.
        order: nil,
-       name: nil
+       name: nil,
+       # The learning rate asked for, until the recording says that it changed: {times, before}.
+       rate: nil
      }}
   end
 
@@ -150,6 +156,7 @@ defmodule Tycho.Report.Server do
     {:reply,
      Map.merge(run, %{
        order: s.order && elem(s.order, 0),
+       rate: s.rate && elem(s.rate, 0),
        version: s.version,
        path: s.path,
        ago: ago,
@@ -165,7 +172,26 @@ defmodule Tycho.Report.Server do
     e in File.Error -> {:reply, {:error, Exception.message(e)}, s}
   end
 
-  def handle_call({:order, _}, _from, s), do: {:reply, {:error, "It is not training."}, s}
+  def handle_call(
+        {:rate, times},
+        _from,
+        %{run: %{status: "running", learning_rate: lr}} = s
+      )
+      when is_number(lr) do
+    change = {:change, :crypto.strong_rand_bytes(8), {:learning_rate_by, times}}
+    Recorder.append_control(s.file, s.name, change)
+    # Another one, asked before the first was seen: of the two.
+    {asked, before} = s.rate || {1, lr}
+    {:reply, :ok, %{s | rate: {asked * times, before}}}
+  rescue
+    e in File.Error -> {:reply, {:error, Exception.message(e)}, s}
+  end
+
+  def handle_call({:rate, _}, _from, %{run: %{status: "running"}} = s),
+    do: {:reply, {:error, "Its learning rate cannot be changed."}, s}
+
+  def handle_call({asked, _}, _from, s) when asked in [:order, :rate],
+    do: {:reply, {:error, "It is not training."}, s}
 
   @impl true
   def handle_info(:tick, s) do
@@ -180,10 +206,19 @@ defmodule Tycho.Report.Server do
 
     case result do
       {:ok, html, run, name} ->
-        order = if run.status == "running" and same?(run, s.run), do: s.order
+        on = run.status == "running" and same?(run, s.run)
 
         {:noreply,
-         %{s | html: html, run: run, name: name, version: s.version + 1, error: nil, order: order}}
+         %{
+           s
+           | html: html,
+             run: run,
+             name: name,
+             version: s.version + 1,
+             error: nil,
+             order: if(on, do: s.order),
+             rate: if(on, do: asked(s.rate, run.learning_rate))
+         }}
 
       # A recording that has nothing in it yet is no error: the page waits.
       {:error, message} ->
@@ -197,6 +232,14 @@ defmodule Tycho.Report.Server do
   end
 
   def handle_info(_, s), do: {:noreply, s}
+
+  # Done, in part, or still waiting.
+  defp asked({times, before}, lr) when is_number(lr) and lr != before do
+    left = times * before / lr
+    if abs(left - 1) > 0.01, do: {left, lr}
+  end
+
+  defp asked(rate, _lr), do: rate
 
   defp same?(run, before),
     do: before == nil or {run.file, run.name} == {before.file, before.name}
@@ -296,7 +339,8 @@ defmodule Tycho.Report.Server do
       file: Path.basename(run.path),
       status: to_string(run.status),
       epoch: last && last.epoch + 1,
-      epochs: run.epochs_planned
+      epochs: run.epochs_planned,
+      learning_rate: run.learning_rate
     }
   end
 
@@ -376,7 +420,10 @@ defmodule Tycho.Report.Server do
       method == :POST and headers["x-tycho"] == "1" and
           target in ["/pause", "/resume", "/stop"] ->
         "/" <> action = target
-        order(server, String.to_existing_atom(action))
+        order(server, {:order, String.to_existing_atom(action)})
+
+      method == :POST and headers["x-tycho"] == "1" and is_map_key(@rates, target) ->
+        order(server, {:rate, @rates[target]})
 
       true ->
         {"405 Method Not Allowed", "text/plain", "Only GET."}
@@ -385,8 +432,8 @@ defmodule Tycho.Report.Server do
 
   defp answer(_, _, _, _), do: {"400 Bad Request", "text/plain", "Only a path."}
 
-  defp order(server, action) do
-    case GenServer.call(server, {:order, action}) do
+  defp order(server, asked) do
+    case GenServer.call(server, asked) do
       :ok -> {"200 OK", "text/plain", "Asked."}
       {:error, message} -> {"409 Conflict", "text/plain", message}
     end
@@ -427,21 +474,22 @@ defmodule Tycho.Report.Server do
       header { position: fixed; inset: 0 0 auto 0; height: 36px; box-sizing: border-box; padding: 0 16px; display: flex; gap: 8px; align-items: center; border-bottom: 1px solid #e3e3e6; white-space: nowrap; overflow: hidden; }
       header .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #949494; }
       header .muted { color: #666; overflow: hidden; text-overflow: ellipsis; }
-      header button { flex: none; font: inherit; color: #191919; background: #fff; border: 1px solid #d2d2d7; border-radius: 6px; padding: 2px 10px; cursor: pointer; }
-      header button:hover { background: #f7f7f8; }
+      header button, header select { flex: none; font: inherit; color: #191919; background: #fff; border: 1px solid #d2d2d7; border-radius: 6px; padding: 2px 10px; cursor: pointer; }
+      header select { padding: 2px 4px; }
+      header button:hover, header select:hover { background: #f7f7f8; }
       header .new { color: #fff; background: #257de0; border-color: #257de0; }
       header .new:hover { background: #1f6cc4; }
       header .sure { color: #fff; background: #c42b2c; border-color: #c42b2c; }
       header .sure:hover { background: #a82324; }
       header .gap { flex: 1; }
-      header button[hidden] { display: none; }
+      header [hidden] { display: none; }
       iframe { position: fixed; inset: 36px 0 0 0; width: 100%; height: calc(100% - 36px); border: 0; background: #fff; }
       iframe.next { visibility: hidden; }
       main { padding: 80px 24px; text-align: center; color: #666; }
     </style>
     </head>
     <body>
-    <header><span class="dot"></span><b></b><span class="muted" role="status"></span><span class="gap"></span><button class="new" hidden></button><button class="pause" hidden>Pause</button><button class="stop" hidden>Stop</button></header>
+    <header><span class="dot"></span><b></b><span class="muted" role="status"></span><span class="gap"></span><button class="new" hidden></button><select class="rate" aria-label="Learning rate" title="Change the learning rate of the training, from its next step on" hidden></select><button class="pause" hidden>Pause</button><button class="stop" hidden>Stop</button></header>
     <main></main>
     <script>
     (() => {
@@ -463,9 +511,24 @@ defmodule Tycho.Report.Server do
         const later = !!s && touched && s.version !== shown;
         $(".new").hidden = !later;
         if (later) $(".new").textContent = `Show ${epoch || "what is new"}`;
+        rates(on && s.order !== "stop" ? s : null);
         $(".pause").hidden = $(".stop").hidden = !on || s.order === "stop";
         $(".pause").textContent = on && s.order === "pause" ? "Resume" : "Pause";
         $("main").textContent = shown ? "" : !s ? "" : s.error || `Waiting for ${s.path} to be written...`;
+      }
+
+      // The learning rate it has, and by how much to change it. Untouched while it is open.
+      const TIMES = { 0.1: "÷ 10", 0.5: "÷ 2", 2: "× 2", 10: "× 10" };
+      const digits = x => (x === 0 ? "0" : Math.abs(x) >= 1e-3 && Math.abs(x) < 1e4 ? String(+x.toPrecision(3)) : x.toExponential(2).replace(/\.?0+e/, "e"));
+      let rate = null;
+      function rates(s) {
+        const el = $(".rate"), lr = s && s.learning_rate;
+        el.hidden = typeof lr !== "number";
+        if (el.hidden) { rate = null; return; }
+        const now = `learning rate ${digits(lr)}${s.rate ? ` → ${digits(lr * s.rate)}...` : ""}`;
+        if (now === rate) return;
+        rate = now;
+        el.replaceChildren(new Option(now, ""), ...["0.1", "0.5", "2", "10"].map(t => new Option(`${TIMES[t]}: ${digits(lr * (s.rate || 1) * t)}`, t)));
       }
 
       // Where the reader is: the part of the report at the top of the window, and how far into it.
@@ -513,6 +576,13 @@ defmodule Tycho.Report.Server do
         if (last && r && r.ok) bar((last = { ...last, order: action === "resume" ? null : action }));
       };
       $(".pause").addEventListener("click", () => ask(last && last.order === "pause" ? "resume" : "pause"));
+      $(".rate").addEventListener("change", async e => {
+        const by = e.target.value;
+        e.target.value = "";
+        if (!by) return;
+        const r = await fetch(`/rate?${by}`, { method: "POST", headers: { "x-tycho": "1" } }).catch(() => null);
+        if (last && r && r.ok) bar((last = { ...last, rate: (last.rate || 1) * by }));
+      });
       // It cannot be undone: the second press, within some seconds, is the one that stops.
       let sure = null;
       const unsure = () => { clearTimeout(sure); sure = null; $(".stop").className = "stop"; $(".stop").textContent = "Stop"; };

@@ -120,6 +120,31 @@ defmodule Tycho.Control do
       )
 
   @doc false
+  # What a :change event says, to be marked on a chart; nil for what changes nothing (a checkpoint),
+  # or did not happen.
+  def told(%{error: _}), do: nil
+
+  def told(%{change: :learning_rate, value: v} = m) when is_number(v) do
+    if is_number(m[:previous]),
+      do: "learning rate #{number(m.previous)} → #{number(v)}",
+      else: "learning rate → #{number(v)}"
+  end
+
+  def told(%{change: :break} = m), do: "paused at a breakpoint: #{m[:title]}"
+  def told(%{change: :fork, variants: vs}) when is_list(vs), do: "forked into #{length(vs)}"
+  def told(_), do: nil
+
+  @doc false
+  def number(v) when is_float(v) do
+    v
+    |> :erlang.float_to_binary([{:scientific, 5}])
+    |> String.to_float()
+    |> :erlang.float_to_binary([:short])
+  end
+
+  def number(v), do: to_string(v)
+
+  @doc false
   def take_changes(run) do
     taken = Process.get({__MODULE__, :taken, key(run)}, MapSet.new())
 

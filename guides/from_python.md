@@ -219,7 +219,8 @@ tycho runs runs                  # the trainings recorded in a folder
 
 `watch` opens a page at `http://localhost:4040` with the widgets of a report: the curves, the
 alerts, where the time goes, the layers, and what the predictions tell. It goes on with the
-training, keeps the reader where they were, and has Pause and Stop. Of a folder it shows the
+training, keeps the reader where they were, and has Pause, Stop and, when `run.start` was given the
+`optimizer=`, its learning rate, to be halved or doubled from the next step on. Of a folder it shows the
 newest training. On a GPU server, it is seen from a laptop through a tunnel:
 `ssh -L 4040:localhost:4040 gpu-box`.
 
@@ -309,13 +310,13 @@ Tycho.Kino.Examples.new(run: "resnet")
 * **Numbers**: `values=` what the model predicts, and the targets in place of the labels, both
   in the unit to be read (undo the scaling first). They feed `Tycho.Kino.Regression` and
   `Tycho.Kino.Slices`.
-* **The rows themselves**, `inputs=`: with them, a click on a cell of the confusion matrix
 * **An answer for each position**, of a segmentation or a tagger: `logits=` (or `probs=`) of
   shape `(n, classes, h, w)` or `(n, tokens, classes)`, and `labels` the class of each, as
   `cross_entropy` takes them. Those below 0, or 255 (`ignore_index`), are left out. The
   `validation_accuracy` and, of masks, the `validation_iou` (the overlap, averaged over the
   classes) are of all of them. Some thousands are sent, each as a row, without the pictures:
   more when a class is rare. For 40 masks of 256 x 256 and 21 classes that took 0.6 s on the CPU.
+* **The rows themselves**, `inputs=`: with them, a click on a cell of the confusion matrix
   shows its rows, and Slices searches for where the model fails ("the errors concentrate where
   age ≥ 63"). Rows of numbers, with the names of the columns in `features=` (a table of
   pandas has them), images, or a list of texts. They are sent once, and take 8 MB at most:

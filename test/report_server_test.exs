@@ -136,6 +136,40 @@ defmodule Tycho.ReportServerTest do
     assert sent == for(a <- [:pause, :resume, :stop], do: {:tycho_control, "sgd", a})
   end
 
+  test "the learning rate, of a training that lets it be changed", %{tmp_dir: dir} do
+    path = Path.join(dir, "adam.tycho")
+    recorder = record(path, "adam", 1)
+    {port, _} = serve(path)
+    assert %{"learning_rate" => nil} = until(port, &(&1["status"] == "running"))
+    assert {409, "Its learning rate" <> _} = ask(port, "POST", "/rate?0.5", "x-tycho": "1")
+
+    Tycho.emit(%{}, %{type: :start, run: "adam", epochs: 3, learning_rate: 0.01})
+    epoch("adam", 0)
+    until(port, &(&1["learning_rate"] == 0.01))
+    assert {405, _} = ask(port, "POST", "/rate?0.5")
+    assert {405, _} = ask(port, "POST", "/rate?1000", "x-tycho": "1")
+    assert {200, _} = ask(port, "POST", "/rate?0.5", "x-tycho": "1")
+    assert {200, _} = ask(port, "POST", "/rate?0.1", "x-tycho": "1")
+    assert %{"rate" => 0.05, "learning_rate" => 0.01} = state(port)
+
+    assert [{:learning_rate_by, 0.5}, {:learning_rate_by, 0.1}] =
+             for(
+               <<size::32, frame::binary-size(size) <- File.read!(path <> ".control")>>,
+               do: :erlang.binary_to_term(frame)
+             )
+             |> Enum.map(fn {:tycho_control, "adam", {:change, id, change}} when is_binary(id) ->
+               change
+             end)
+
+    # The first of the two, and then the other.
+    Tycho.emit(%{}, %{type: :change, run: "adam", change: :learning_rate, value: 0.005})
+    assert_in_delta until(port, &(&1["learning_rate"] == 0.005))["rate"], 0.1, 1.0e-9
+    Tycho.emit(%{}, %{type: :change, run: "adam", change: :learning_rate, value: 0.0005})
+    assert until(port, &(&1["learning_rate"] == 0.0005))["rate"] == nil
+    Recorder.stop(recorder)
+    assert [%{learning_rate: 0.0005}] = Tycho.Runs.list(dir)
+  end
+
   test "of a folder, the newest, and the next one when it starts", %{tmp_dir: dir} do
     a = record(Path.join(dir, "a.tycho"), "first", 3)
     Recorder.stop(a)

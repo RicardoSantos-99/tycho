@@ -21,6 +21,8 @@ defmodule Tycho.Run do
       last event, the time it was paused included);
     * `:epochs` (completed), `:epochs_planned`, `:steps`;
     * `:hyperparams`: given to `Tycho.Axon.attach/2` or `Tycho.record/2`;
+    * `:learning_rate`: of a training that lets it be changed (`Tycho.Control.change/2`), the
+      last one it was given;
     * `:metrics`: the last epoch's metrics; `:best`: per metric, `{value, epoch}` of the
       best epoch (lowest or highest, as `:modes` and then the metric's name say: see
       `Tycho.better?/4`);
@@ -65,6 +67,7 @@ defmodule Tycho.Run do
     :epochs_planned,
     :steps,
     :params,
+    :learning_rate,
     :topology,
     :architecture,
     :data,
@@ -210,7 +213,11 @@ defmodule Tycho.Run do
     |> put_new_value(:epochs_planned, Map.get(meta, :epochs))
     |> put_new_value(:params, params_count(meta))
     |> put_new_value(:forked_from, Map.get(meta, :forked_from))
+    |> rate(Map.get(meta, :learning_rate))
   end
+
+  defp by_type(run, :change, _values, %{change: :learning_rate} = meta),
+    do: rate(run, Map.get(meta, :value))
 
   # Epochs make the history; a run with generations only (Tycho.Genetic without a
   # topology) has its generations instead.
@@ -236,6 +243,10 @@ defmodule Tycho.Run do
   end
 
   defp by_type(run, _type, _values, _meta), do: run
+
+  # A start says it only when it can be changed.
+  defp rate(run, lr) when is_number(lr), do: Map.put(run, :learning_rate, lr)
+  defp rate(run, _), do: run
 
   # The step each epoch ended at: where another session goes on from it.
   defp ended_at(run, epoch, step) when is_integer(epoch) and is_integer(step),
@@ -276,6 +287,7 @@ defmodule Tycho.Run do
          hyperparams: Map.get(run, :hyperparams, %{}),
          modes: Map.get(run, :modes, %{}),
          params: Map.get(run, :params),
+         learning_rate: Map.get(run, :learning_rate),
          forked_from: Map.get(run, :forked_from),
          history: history,
          has: run.has |> MapSet.to_list() |> Enum.sort()
