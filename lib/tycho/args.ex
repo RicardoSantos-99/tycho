@@ -203,6 +203,15 @@ defmodule Tycho.Args do
     end
   end
 
+  @doc "Whether `y` has several labels a row: columns of 0 and 1 that are not one class per row."
+  def labels?(%Nx.Tensor{} = y),
+    do: targets(y) == :columns and not positions?(Nx.shape(y)) and yes_or_no?(y)
+
+  def labels?(_y), do: false
+
+  defp yes_or_no?(y),
+    do: y |> Nx.equal(0) |> Nx.logical_or(Nx.equal(y, 1)) |> Nx.all() |> true?()
+
   defp shares?(t) do
     positive = t |> Nx.greater_equal(0) |> Nx.all()
     off = t |> Nx.sum(axes: [1]) |> Nx.subtract(1) |> Nx.abs()

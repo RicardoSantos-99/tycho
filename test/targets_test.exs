@@ -77,6 +77,47 @@ defmodule Tycho.TargetsTest do
     assert Slices.find(off[[.., 0]], x[[.., 0]], x).metric == "mean absolute error"
   end
 
+  test "several labels are not measured as numbers without a word" do
+    {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {60, 3})
+    y = Nx.greater(x, 0)
+    p = Nx.multiply(y, 0.8)
+
+    for y <- [y, Nx.as_type(y, :f32)] do
+      assert Tycho.Args.labels?(y)
+
+      assert_raise ArgumentError, ~r/Tycho.Slices.*one class per row.*one label at a time/s, fn ->
+        Slices.find(p, y, x)
+      end
+
+      assert %{metric: "mean absolute error (output 1 of 3)"} = Slices.find(p, y, x, output: 1)
+      assert %{task: :regression} = Slices.find(p, y, x, task: :regression)
+    end
+
+    for y <- [@numbers, y[[.., 0]], Nx.tensor([[0, 1], [1, 0]]), Nx.tensor([[2, 1], [0, 0]])],
+        do: refute(Tycho.Args.labels?(y))
+
+    model = Axon.input("x", shape: {nil, 3}) |> Axon.dense(3, activation: :sigmoid)
+
+    assert_raise ArgumentError, ~r/one label at a time/, fn ->
+      Tycho.Kino.Embeddings.new(model, x, y, classes: ["a", "b", "c"])
+    end
+  end
+
+  test "targets of 0 and 1 are said to look like labels" do
+    y = Nx.tensor(for i <- 0..299, do: [rem(div(i, 3), 2), rem(div(i, 7), 2)])
+    p = Nx.add(0.1, Nx.multiply(y, 0.6))
+    ids = fn found -> Enum.map(found.findings, & &1.id) end
+
+    for found <- [Tycho.Regression.find(p, y), Tycho.Regression.find(p[[.., 0]], y[[.., 0]])] do
+      assert "yes_or_no" in ids.(found)
+      assert ids.(found) -- ~w(yes_or_no bias one_output holds_back goes_too_far) == []
+    end
+
+    assert "yes_or_no" in ids.(Tycho.Forecast.find(p, y))
+    refute "yes_or_no" in ids.(Tycho.Forecast.find(p, Nx.multiply(y, 3)))
+    refute "yes_or_no" in ids.(Tycho.Regression.find(p, Nx.multiply(y, 3)))
+  end
+
   test "one label at a time, as the error says" do
     {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {60, 3})
     y = Nx.greater(x, 0)

@@ -69,7 +69,8 @@ defmodule Tycho.Validation do
           "#{@who}: sends one answer for each row, and the targets have " <>
             "#{div(Nx.size(y), Nx.axis_size(y, 0))} columns that are not one-hot: several " <>
             "numbers a row, or several labels. The widgets that take the model and the data " <>
-            "read them (Tycho.Kino.Regression.new(model, x, y, output: 2))"
+            "read them: numbers with Tycho.Kino.Regression.new(model, x, y, output: 2), labels " <>
+            "one at a time, y[[.., 2]] with Axon.nx(model, & &1[[.., 2..2]])"
         )
   end
 

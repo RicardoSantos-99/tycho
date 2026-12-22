@@ -28,6 +28,16 @@
   * in words, inputs that have the answer, a model that repeats the last value, errors that lean
     to one side, drift, or come back at the same point of the season. They are in
     `Tycho.Kino.Diagnosis` too.
+* **Several labels a row** (columns of 0 and 1, more than one of them 1):
+  * the validation accuracy is no longer measured with `Axon.Metrics.accuracy`, which compares the
+    most probable label with the first of the row and counts any other as a mistake. A warning says
+    so once, and what to measure instead; asked for by name in `metrics:`, it raises;
+  * `Tycho.Slices` said the mean absolute error of the first label, as if it were a number: it
+    asks for one label at a time, as the confusion matrix does (with `output:` it still does);
+  * `Tycho.Regression` and `Tycho.Forecast` say that targets of only 0 and 1 look like labels, and the
+    first no longer advises the log of such a target.
+* `Tycho.Data`: in a feature that is mostly one number (ratings of who saw few films, counts of a
+  rare word), every other value was called extreme. Those far from its other values are.
 * **No widget needs `kino_vega_lite` any more**: `{:kino, "~> 0.19"}` is enough. `Tycho.Kino.LRFinder` and
   `Tycho.Kino.Boundary`, the last two that did, are panels of their own. The finder draws, once
   the test is over, the curve its suggestion was read from, and shows the test to a page opened midway.

@@ -224,22 +224,35 @@ defmodule Tycho.Residuals do
     }
 
     lost = no_better(s, setup)
+    labels? = Enum.all?(setup.targets, &(&1 in [0, 1, 0.0, 1.0]))
+
+    # What is left of a yes or no is large or small by what was said, and says nothing.
+    shape =
+      if labels?,
+        do: [yes_or_no()],
+        else: [funnel(s), few(s, setup), at_the_cap(s, setup), below_zero(s, setup)]
 
     found =
       [lost, bias(s, setup, observations)] ++
         patterns(s, setup, lost != nil and lost.level == "warning") ++
-        [
-          rose(observations, setup),
-          funnel(s),
-          few(s, setup),
-          at_the_cap(s, setup),
-          below_zero(s, setup)
-        ]
+        [rose(observations, setup) | shape]
 
     case Enum.reject(found, &is_nil/1) do
       [] -> [sound(s, setup)]
       found -> found
     end
+  end
+
+  defp yes_or_no do
+    finding(
+      "yes_or_no",
+      "info",
+      "The targets are only 0 and 1",
+      "They look like labels, and the errors here are read as those of numbers: a perfect 0.3, " <>
+        "for what happens three times in ten, is off by 0.3 or 0.7 in every row.",
+      "Tycho.Threshold, Tycho.Calibration and Tycho.Kino.Confusion read them as labels. Of several a " <>
+        "row, one at a time: y[[.., 0]], with that column of the model, Axon.nx(model, & &1[[.., 0..0]])."
+    )
   end
 
   # The residuals in the units the model is trained on, when they are others.

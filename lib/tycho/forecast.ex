@@ -57,7 +57,8 @@ defmodule Tycho.Forecast do
     * `bias`: too much or too little on average, by 30% of the RMSE or more;
     * `drift`: the errors move from one side to the other along the time of the data;
     * `season_missed`: too much or too little always at the same point of the season;
-    * `too_short`, `nothing_to_beat`: what could not be told, and why.
+    * `too_short`, `nothing_to_beat`: what could not be told, and why;
+    * `yes_or_no`: the targets are only 0 and 1, and may be labels instead of a series.
 
   While it trains, the widget reports them to `Tycho.Diagnosis` from the third epoch on.
 
@@ -860,6 +861,7 @@ defmodule Tycho.Forecast do
     residuals = Enum.zip_with(rows, setup.truth, fn p, y -> Enum.zip_with(p, y, &(&1 - &2)) end)
 
     [
+      labels(setup),
       future(setup),
       compared(residuals, setup),
       repeats(rows, setup),
@@ -871,6 +873,22 @@ defmodule Tycho.Forecast do
     |> List.flatten()
     |> Enum.reject(&is_nil/1)
     |> Enum.sort_by(&@levels[&1.level])
+  end
+
+  # (A series of 0 and 1, as whether it rains each hour, is one too.)
+  defp labels(%{truth: truth}) do
+    if Enum.all?(truth, fn row -> Enum.all?(row, &(&1 in [0, 1, 0.0, 1.0])) end),
+      do: %{
+        id: "yes_or_no",
+        level: "info",
+        title: "The targets are only 0 and 1",
+        detail:
+          "The columns of y are read here as the next steps of one series. If they are " <>
+            "different labels of a row, nothing said here is of them.",
+        hint:
+          "Labels are looked at one at a time: Tycho.Threshold and Tycho.Calibration, with " <>
+            "y[[.., 0]] and that column of the model, Axon.nx(model, & &1[[.., 0..0]])."
+      }
   end
 
   defp future(%{future: nil}), do: nil

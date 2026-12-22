@@ -197,6 +197,25 @@ defmodule Tycho.DataTest do
     end
   end
 
+  test "in a feature that is mostly one number, extreme is what is far from the others too" do
+    # Ratings of those who saw few films, counts of a rare word, and amounts mostly 0.
+    rating =
+      &if(rem(&1, 40) == 0, do: Enum.at([-0.6, 0.2, 0.6, 1.0], rem(div(&1, 40), 4)), else: 0)
+
+    count = &if(rem(&1, 50) == 7, do: 1 + rem(&1, 3), else: 0)
+    amount = &if(rem(&1, 9) == 0, do: 100 + rem(&1, 11), else: 0)
+    rows = fn change -> for i <- 0..999, do: change.(i, [rating.(i), count.(i), amount.(i)]) end
+    far = fn rows -> Data.check(Nx.tensor(rows, type: :f32)).features |> Enum.map(& &1.far) end
+
+    clean = rows.(fn _, row -> row end)
+    assert far.(clean) == [0, 0, 0]
+    assert find(Data.check(Nx.tensor(clean, type: :f32)), "outliers") == nil
+
+    typo = rows.(fn i, [a, b, c] -> if i == 500, do: [50.0, 90, 800], else: [a, b, c] end)
+    assert far.(typo) == [1, 1, 1]
+    assert find(Data.check(Nx.tensor(typo, type: :f32)), "outliers").level == "warning"
+  end
+
   test "how far a target is far goes with the rows, and one huge value is no drift" do
     {y, key} = Nx.Random.normal(Nx.Random.key(4), shape: {10_000})
     x = Nx.iota({10_000, 1})

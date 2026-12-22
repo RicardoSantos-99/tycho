@@ -62,6 +62,41 @@ data with labels changed on purpose.
 The [confusion matrix](generalizing.md) says which classes are mixed up, and shows the
 examples of each cell.
 
+## Several labels a row
+
+A film is a drama and a romance: `y` has a column of 0 and 1 for each label, and the network ends
+in a sigmoid for each. Classes are looked at one label at a time, with its column of `y` and of
+the model:
+
+```elixir
+k = Enum.find_index(genres, &(&1 == "Drama"))
+drama = Axon.nx(model, & &1[[.., k..k]])
+
+Tycho.Kino.Threshold.new(drama, x_val, y_val[[.., k]], classes: ["not Drama", "Drama"])
+```
+
+The same goes for the confusion matrix, the calibration, the slices, the examples and the
+attribution. The training is still of the whole model, and these follow it.
+
+`Axon.Loop.metric(:accuracy)` is of one class per row. Of several labels it compares the most
+probable one with the first of the row: on the genres of 337 films it said 51%, when that label was
+one of the film's in 69%. Measure the share of the labels that are right, with that of always
+saying no beside it, as most labels are 0 (there, 92% against 90%):
+
+```elixir
+right = fn y, p -> Nx.mean(Nx.equal(Nx.greater(p, 0.5), y)) end
+
+model
+|> Axon.Loop.trainer(:binary_cross_entropy, :adam)
+|> Axon.Loop.metric(right, "accuracy")
+|> Tycho.Axon.attach(
+  model: model,
+  loss: :binary_cross_entropy,
+  validation: {x_val, y_val},
+  metrics: [accuracy: right]
+)
+```
+
 ## One example in every widget
 
 Give the widgets the same tensor and they are linked (`Tycho.Selection`): an example

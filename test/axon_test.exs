@@ -221,6 +221,44 @@ defmodule Tycho.AxonTest do
     assert Map.has_key?(m, "loss")
   end
 
+  test "of several labels a row, the accuracy of one class per row is not measured" do
+    {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {20, 3})
+    y = Nx.greater(x, 0)
+    model = Axon.input("x", shape: {nil, 3}) |> Axon.dense(3, activation: :sigmoid)
+
+    run = fn opts ->
+      model
+      |> Axon.Loop.trainer(:binary_cross_entropy, :adam, log: 0, seed: 0)
+      |> Axon.Loop.metric(:accuracy)
+      |> Axon.Loop.metric(:precision)
+      |> Tycho.Axon.attach(
+        [model: model, loss: :binary_cross_entropy, validation: {x, y}, params: false] ++ opts
+      )
+      |> Axon.Loop.run([{x, y}], Axon.ModelState.empty(), epochs: 2)
+    end
+
+    said = ExUnit.CaptureLog.capture_log(fn -> run.([]) end)
+    assert said =~ "no validation accuracy is measured" and said =~ "the first of the row's"
+    assert length(String.split(said, "no validation accuracy")) == 2
+
+    for epoch <- 0..1 do
+      assert_received {:event, m, %{type: :epoch, epoch: ^epoch}}
+      assert is_map_key(m, "validation_precision") and is_map_key(m, "validation_loss")
+      refute is_map_key(m, "validation_accuracy")
+    end
+
+    for asked <- [[:accuracy], [accuracy: []]] do
+      assert_raise ArgumentError, ~r/attach\/2: metrics: .*one class per row/, fn ->
+        run.(metrics: asked)
+      end
+    end
+
+    right = fn y, p -> Nx.mean(Nx.equal(Nx.greater(p, 0.5), y)) end
+    assert ExUnit.CaptureLog.capture_log(fn -> run.(metrics: [accuracy: right]) end) == ""
+    assert_received {:event, %{"validation_accuracy" => a}, %{type: :epoch, epoch: 0}}
+    assert a >= 0 and a <= 1
+  end
+
   test "the validation loss by parts of its rows" do
     n = 64
     x = Nx.iota({n, 2}) |> Nx.divide(n)

@@ -53,6 +53,8 @@ defmodule Tycho.Regression do
       one of them is no better than always saying the average and the one looked at is);
     * `no_better`: an R² under 0.05: always saying the average would do as well, or almost (as
       `info`, when it is better by more than chance or there are too few examples to tell);
+    * `yes_or_no`: the targets are only 0 and 1. They look like labels, and `funnel`,
+      `few_hold_it`, `at_the_cap` and `below_zero` are not looked for;
     * `sound`: none of these, or (as `info`) too few examples, under 50, to look for patterns.
 
   Of a model with several outputs, each finding starts with the one it is about ("Output 5: ...").

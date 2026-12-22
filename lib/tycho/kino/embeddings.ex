@@ -190,6 +190,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp names!(names, y) do
       count = length(Tycho.Args.names!(names, "classes"))
 
+      # (Several labels a row: the error says how to give one.)
+      if Tycho.Args.labels?(y), do: Tycho.Examples.labels!(y, "Tycho.Kino.Embeddings")
+
       case {Tycho.Args.targets(y), Embeddings.labels(y, true)} do
         {_, {:values, _}} ->
           raise ArgumentError,

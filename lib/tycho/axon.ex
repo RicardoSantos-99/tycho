@@ -39,7 +39,8 @@ if Code.ensure_loaded?(Axon) do
       * `:metrics`: validation metrics: names of `Axon.Metrics` functions,
         `{name, opts}` (e.g. `{:accuracy, sparse: true}`) or `{"label", fun}` with
         `fun.(y, predicted)`. Default `:auto`: the training metrics that exist in
-        `Axon.Metrics`, with default options.
+        `Axon.Metrics`, with default options. Not `accuracy` when the targets have several
+        labels a row: Axon's compares the most probable one with the first of the row, only.
       * `:predictions`: `true`: what the model answers for the validation rows is sent too, at
         each epoch, so that a recording has it. Its report then shows the confusion matrix, the
         calibration and where the model fails, and `Tycho.Kino.Confusion.new(run: "mnist")` and
@@ -1215,6 +1216,9 @@ if Code.ensure_loaded?(Axon) do
           metrics = Keyword.get(opts, :metrics, :auto)
           by_parts = Nx.Defn.jit(&loss_by_parts(loss, &1, &2))
 
+          labels? = Tycho.Args.labels?(y)
+          if labels?, do: no_accuracy!(metrics)
+
           sender =
             if opts[:predictions] not in [nil, false],
               do: Tycho.Validation.sender!(model, x, y, opts[:predictions])
@@ -1224,6 +1228,7 @@ if Code.ensure_loaded?(Axon) do
 
             measured =
               metric_fns(metrics, train_metrics)
+              |> of_labels(labels? and metrics == :auto)
               |> Map.new(fn {label, fun} -> {"validation_" <> label, number(fun.(y, pred))} end)
               |> Map.put("validation_loss", number(loss.(y, pred)))
 
@@ -1240,6 +1245,33 @@ if Code.ensure_loaded?(Axon) do
 
           %{measure: measure, probe: probe, baseline: Tycho.Baseline.of(y)}
       end
+    end
+
+    # Axon's accuracy takes the largest target of a row as its class: of several labels that
+    # is the first, and a right answer for any other counts as wrong.
+    @one_label "Axon's accuracy takes one class per row, and the validation targets have several " <>
+                 "labels: it compares the most probable label with the first of the row's, and " <>
+                 "the others count as mistakes. The share of the labels that are right is " <>
+                 "metrics: [accuracy: fn y, p -> Nx.mean(Nx.equal(Nx.greater(p, 0.5), y)) end]"
+
+    defp no_accuracy!(metrics) when is_list(metrics) do
+      if Enum.any?(metrics, &(&1 == :accuracy or match?({:accuracy, o} when is_list(o), &1))),
+        do: raise(ArgumentError, "Tycho.Axon.attach/2: metrics: #{@one_label}")
+    end
+
+    defp no_accuracy!(_auto), do: :ok
+
+    defp of_labels(fns, false), do: fns
+
+    defp of_labels(fns, true) do
+      {accuracy, others} = Enum.split_with(fns, &(elem(&1, 0) == "accuracy"))
+
+      if accuracy != [] and Process.put({__MODULE__, :several_labels}, true) == nil do
+        require Logger
+        Logger.warning("Tycho.Axon.attach/2: no validation accuracy is measured. " <> @one_label)
+      end
+
+      others
     end
 
     @parts 10

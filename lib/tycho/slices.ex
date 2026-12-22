@@ -25,7 +25,9 @@ defmodule Tycho.Slices do
   For a classifier, the share of examples it gets wrong (the error rate); for a
   regression, the mean absolute error. The task is guessed from `y` (class indices or
   one-hot rows: classification; other numbers: regression); `task:` says it. Of a target with
-  several columns that are not one-hot, the first is measured (`output:` for another).
+  several numbers a row, the first is measured (`output:` for another). Several labels a row
+  (columns of 0 and 1) are given one at a time: `y[[.., 2]]`, with that column of the
+  predictions, or of the model, `Axon.nx(model, & &1[[.., 2..2]])`.
 
   Another error can be measured, the larger the worse: `error:` takes a function of a
   prediction and its truth, followed during training too, and `metric:` its name. It may be
@@ -284,6 +286,10 @@ defmodule Tycho.Slices do
 
     if opts[:output] == nil and Tycho.Args.targets(y) == :columns,
       do: Tycho.Args.one_answer!(Nx.shape(y), who, "y has shape")
+
+    # Several labels are not numbers: the error of the first, as one, would say little.
+    if opts[:output] == nil and Keyword.get(opts, :task, :auto) == :auto and Tycho.Args.labels?(y),
+      do: Tycho.Examples.labels!(y, who)
 
     case task!(y, Keyword.get(opts, :task, :auto), opts[:classes] != nil) do
       :classification -> {:classification, Tycho.Examples.labels!(y, who)}

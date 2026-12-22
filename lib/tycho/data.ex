@@ -19,7 +19,8 @@ defmodule Tycho.Data do
     * **features** (each value of a row; for images, the pixels as a whole): minimum,
       maximum, mean, standard deviation, a 20-bin histogram, NaN and infinite values,
       constant features (in the numbers given, or once in f32), values more than 6 standard
-      deviations from the mean, and features whose scales differ by more than 1000 times.
+      deviations from the mean (in a feature that is mostly one number, those far from its
+      other values too), and features whose scales differ by more than 1000 times.
       Among fewer than 38 rows no value can be that far: look at the histograms;
     * **codes for a missing value** (tables): the same number in 3 rows or more, at one end of a
       feature and apart from the rest: -999, 9999 and the like, -1 where all the others count
@@ -1135,6 +1136,7 @@ defmodule Tycho.Data do
         {hist, far, zmax} = spread(bin, lo, scale, mean, std, hist, 0, 0.0)
         # A flag that is rarely on is far from its mean, and not an extreme value.
         far = if far > 0 and two_values?(bin, lo, hi), do: 0, else: far
+        far = if far > 0, do: far_of_others(bin, n, mean, std, far), else: far
 
         %{
           count: n,
@@ -1146,6 +1148,32 @@ defmodule Tycho.Data do
           zmax: zmax,
           histogram: hist && Tuple.to_list(hist)
         }
+    end
+  end
+
+  # In a column that is mostly one number (the ratings of who saw few films, the counts of a
+  # rare word), any other is far from the mean: extreme are those far from the others too.
+  @few_others 50
+
+  defp far_of_others(bin, n, mean, std, far) do
+    values = for <<v::float-32-native <- bin>>, do: v
+    {most, times} = values |> Enum.frequencies() |> Enum.max_by(&elem(&1, 1))
+
+    if times * 2 <= n do
+      far
+    else
+      others = Enum.reject(values, &(&1 == most))
+      k = length(others)
+      usual = others |> Enum.map(&abs(&1 - most)) |> Enum.sort() |> Enum.at(div(k, 2))
+      m = Enum.sum(others) / k
+      sd = :math.sqrt((others |> Enum.map(&((&1 - m) ** 2)) |> Enum.sum()) / k)
+
+      Enum.count(others, fn v ->
+        ratio = abs(v - most) / usual
+
+        abs(v - mean) > @far * std and
+          (ratio > 10 or (k >= @few_others and ratio > 3 and abs(v - m) > @far * sd))
+      end)
     end
   end
 
