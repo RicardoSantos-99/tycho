@@ -72,6 +72,9 @@
 * `Tycho.diagnose/2` on a recording reads the predictions it has: it said "Nothing serious found"
   of a classifier whose report showed that it was overconfident. `Tycho.Predictions.read/2` takes
   a run of `Tycho.Runs.list/2` too.
+* The charts of the report have a log scale, on from the start when the first values of a loss are
+  so far above the rest that it would be drawn as a flat line. On a log scale, there and in Curves
+  and Compare, the smoothing is of the logarithms.
 * The report left out what its panels find in the predictions when anything else (a loss spike)
   had been found during the training.
 * **Images whose channels were read in the wrong order are told**: a reshape where it takes a
