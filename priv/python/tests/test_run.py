@@ -76,7 +76,11 @@ class Files(unittest.TestCase):
         last = max(i for i, f in enumerate(frames) if f[0] == "tycho_recording")
         steps = [f[2][A("step")] for f in frames[last + 1:] if f[2][A("type")] == "step"]
         self.assertEqual(steps, [1])
-        # One that goes on counts on.
+        # One that goes on counts on, in a process of its own too.
+        other = Run("a", path=self.path, git=False, every=1)
+        other.start(epochs=1, epoch=3, steps_per_epoch=4).step(loss=2.0)
+        self.assertEqual(recorded(self.path)[-1][2][A("step")], 13)
+        other.done()
         run.start(epochs=1, epoch=1)
         run.step(loss=2.0)
         self.assertEqual(recorded(self.path)[-1][2][A("step")], 2)

@@ -193,6 +193,19 @@ Install the package there, from PyPI (it is imported as `tycho`):
 pip install tycho-ml
 ```
 
+A training that goes on from a checkpoint, in another process and maybe another day, says
+from which epoch (counted from 0), in the same file and under the same name: both are then
+one run, in the table, the report and the diagnosis. The callbacks of Lightning and the
+Hugging Face Trainer say it by themselves.
+
+```python
+run = tycho.Run("big", path="/shared/runs/big.tycho")
+run.start(epoch=saved["epoch"] + 1, epochs=10, steps_per_epoch=len(loader), optimizer=optimizer)
+```
+
+From a checkpoint in the middle of an epoch, `step=` says how many steps had been done:
+the steps of that epoch until there are kept too.
+
 In a distributed training (`torchrun`, Lightning or the Hugging Face Trainer on several
 devices), give every process its `Run`, with the same `path`: the first one writes, and the
 loss recorded is its own. The first one also reads Pause, Stop and the learning rate, and

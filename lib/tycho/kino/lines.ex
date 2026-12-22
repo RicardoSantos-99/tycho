@@ -65,7 +65,7 @@ defmodule Tycho.Kino.Lines do
         add(state, name, meta, at)
 
       run ->
-        if Tycho.Kino.Follow.goes_on?(meta),
+        if Tycho.Kino.Follow.goes_on?(Map.take(meta, [:epoch])) or middle(run, meta) != nil,
           do: goes_on(state, run, meta, at),
           else: state |> drop(name) |> add(name, meta, at)
     end
@@ -134,14 +134,31 @@ defmodule Tycho.Kino.Lines do
     %{state | order: order, next: state.next + 1} |> put(told(run, meta))
   end
 
+  # The step it goes on from, and when it came, if that is in the middle of an epoch (see
+  # `Tycho.Runs`, which reads it so).
+  defp middle(run, %{epoch: epoch, step: from}) when is_integer(epoch) and is_integer(from) do
+    ends = for [e, step | _] <- points(run, {:ends, ""}), e <= epoch, is_integer(step), do: step
+    ended = Enum.max(ends, fn -> 0 end)
+
+    if from > ended and 2 * ((run.step || 0) - ended) >= from - ended do
+      times = for {{:step, _}, {_, ps}} <- run.lines, [_, t, _] <- [upto(ps, from)], do: t
+      {from, Enum.max(times, fn -> run.last_t || 0 end)}
+    end
+  end
+
+  defp middle(_run, _meta), do: nil
+
+  defp upto(points, step), do: Enum.find(points, fn [s | _] -> s <= step end)
+
   # The epochs from the one it goes on from are to come again.
   defp goes_on(state, run, meta, at) do
     kept = Enum.filter(points(run, {:ends, ""}), fn [epoch | _] -> epoch <= meta.epoch end)
 
     {step, t} =
-      case kept do
-        [[_, step, t] | _] -> {step, t}
-        [] -> {nil, nil}
+      case {middle(run, meta), kept} do
+        {{step, t}, _} -> {step, t}
+        {nil, [[_, step, t] | _]} -> {step, t}
+        {nil, []} -> {nil, nil}
       end
 
     # Its epochs were not told: nothing says what to leave out.

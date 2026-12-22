@@ -188,6 +188,42 @@ defmodule Tycho.Kino.CurvesTest do
     Tycho.stop(:curves_test)
   end
 
+  test "a training that goes on from the middle of an epoch keeps the steps until there" do
+    widget = Curves.new(id: :curves_test)
+
+    # Epochs of 10 steps, with an event at each 2.
+    train = fn from, to, start ->
+      Tycho.emit(%{}, Map.merge(%{type: :start, run: "a", epoch: div(from, 10)}, start))
+
+      for s <- (from + 2)..to//2 do
+        meta = %{type: :step, run: "a", epoch: div(s - 1, 10), step: s}
+        Tycho.emit(%{"loss" => 1.0 / s}, meta)
+
+        if rem(s, 10) == 0,
+          do: Tycho.emit(%{"loss" => 1.0 / s}, %{meta | type: :epoch})
+      end
+    end
+
+    steps = fn -> for {s, _} <- values(widget, "a", :step, "loss"), do: s end
+    epochs = fn -> for {e, _} <- values(widget, "a", :epoch, "loss"), do: e end
+
+    train.(0, 8, %{step: 0})
+    train.(6, 18, %{step: 6})
+    assert steps.() == Enum.to_list(2..18//2)
+    train.(14, 30, %{step: 14})
+    assert steps.() == Enum.to_list(2..30//2)
+    assert epochs.() == [1, 2, 3]
+    assert [%{name: "a", step: 30}] = connect(widget).runs
+
+    # From the end of an epoch, and from the first step again.
+    train.(20, 24, %{step: 20})
+    assert steps.() == Enum.to_list(2..24//2)
+    assert epochs.() == [1, 2]
+    train.(0, 4, %{step: 0})
+    assert steps.() == [2, 4]
+    assert epochs.() == []
+  end
+
   test "the options are checked, and the page gets them" do
     for {opts, message} <- [
           {[by: "step"], ~r/Curves.new\/1: by: is :step, :epoch or :time, got: "step"/},

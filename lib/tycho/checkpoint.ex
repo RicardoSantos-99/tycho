@@ -138,12 +138,12 @@ defmodule Tycho.Checkpoint do
   defp events(path, opts) do
     run = Tycho.Report.resolve(path, opts[:run])
 
-    run.path
-    |> Tycho.Recorder.stream(session: run.session)
+    run
+    |> Tycho.Recorder.of_run()
     # A follower that dropped the weights (`Tycho.Remote`, `params: false`) records
     # the event without its state: not a checkpoint to load.
     |> Stream.filter(fn {_, _, meta} ->
-      Map.get(meta, :type) == :checkpoint and Map.get(meta, :run) == run.name and
+      Map.get(meta, :type) == :checkpoint and
         is_map(Map.get(meta, :checkpoint))
     end)
     |> Enum.map(fn {_, _, meta} ->

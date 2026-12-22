@@ -162,6 +162,44 @@ defmodule Tycho.PredictionsTest do
     assert shown.opts.inputs == @names
   end
 
+  @tag :tmp_dir
+  test "the diagnosis of a recording says what the widgets find in them", %{tmp_dir: dir} do
+    x = x(400)
+
+    for {name, y, send, sources} <- [
+          {"classes", y(x), &classes(&1, inputs: x), ["calibration", "slices"]},
+          {"numbers", x[[.., 0]], &numbers(&1, inputs: x), ["regression"]}
+        ] do
+      path = Path.join(dir, name <> ".tycho")
+      rec = Tycho.record(path, until: :stop, git: false)
+      train(name, x, y, send.(name))
+      :sys.get_state(rec)
+      Tycho.Recorder.stop(rec)
+
+      found = Tycho.diagnose(path).findings
+      assert sources -- Enum.map(found, & &1.source) == []
+      assert Enum.all?(found, &(&1.source not in sources or &1.epoch == 2))
+
+      # As the report, whose widgets found them.
+      page = Tycho.Report.html(path)
+      for f <- found, f.source in sources, do: assert(page =~ f.title)
+
+      # What was said while it trained is not said again.
+      rec = Tycho.record(path, until: :stop, git: false)
+      said = [%{id: "x", level: "good", title: "Said then"}]
+
+      train(name, x, y, fn x, y, e ->
+        send.(name).(x, y, e)
+        for s <- sources, e == 2, do: Tycho.Diagnosis.report(s, said, run: name, epoch: e)
+      end)
+
+      :sys.get_state(rec)
+      Tycho.Recorder.stop(rec)
+      again = for f <- Tycho.diagnose(path).findings, f.source in sources, do: f.title
+      assert Enum.uniq(again) == ["Said then"]
+    end
+  end
+
   test "texts, and the names of the classes, from the training" do
     x = x(4)
 

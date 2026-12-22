@@ -235,7 +235,8 @@ defmodule Tycho.Diagnosis do
 
   @doc """
   The diagnosis of a recorded run (a `Tycho.Run` or a recording's path): its events
-  read again through `observe/3`. Options: `:run` (the name of the run, when a file
+  read again through `observe/3`, and the predictions it sent (`Tycho.Predictions`), through
+  `Tycho.Calibration`, `Tycho.Slices` and `Tycho.Regression`. Options: `:run` (the name of the run, when a file
   holds several; default the last one), and those of `new/1`. Returns `summary/1`.
   """
   def run(run, opts \\ []) do
@@ -243,14 +244,22 @@ defmodule Tycho.Diagnosis do
     run = Tycho.Report.resolve(run, opts[:run])
 
     state =
-      run.path
-      |> Tycho.Recorder.stream(session: run.session)
-      |> Stream.filter(fn {_, _, meta} -> Map.get(meta, :run) == run.name end)
+      run
+      |> Tycho.Recorder.of_run()
       |> Enum.reduce(new(Keyword.drop(opts, [:run])), fn {_, m, meta}, acc ->
         observe(acc, m, meta)
       end)
 
-    summary(state)
+    # What the training sent of its predictions says the rest, unless it was said then.
+    said = for %{source: source} <- findings(state), uniq: true, do: source
+
+    run
+    |> Tycho.Predictions.findings(said)
+    |> Enum.reduce(state, fn {source, epoch, found}, acc ->
+      meta = %{type: :findings, run: run.name, epoch: epoch, source: source, findings: found}
+      observe(acc, %{}, meta)
+    end)
+    |> summary()
   end
 
   @doc """

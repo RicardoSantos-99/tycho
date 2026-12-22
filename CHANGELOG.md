@@ -49,6 +49,20 @@
   * `Tycho.Predictions` sends the same from a loop in Elixir, and reads them back from a
     recording. The report and the runs table open these panels for a run that has them, and the
     report's diagnosis has what they find.
+* **A training that was cut and goes on from a checkpoint is one run**, when it is recorded in the
+  same file under the same name, from Elixir or from Python (`run.start(epoch=...)`, and the
+  callbacks by themselves). It was two: the report of the second had half of the epochs, and
+  its best one could be in the other half. The table, the report, `Tycho.diagnose/2`,
+  `Tycho.Checkpoint` and `Tycho.Runs.replay/2` read all of it, with an epoch that was done again
+  as it was the second time. A checkpoint in the middle of an epoch will do (`step=` in Python).
+  `Tycho.Run` has a new key, `:parts`.
+* The callback of the Hugging Face Trainer counted the epochs and the steps from 0 again when the
+  training was resumed from a checkpoint (`resume_from_checkpoint=`).
+* `Tycho.diagnose/2` on a recording reads the predictions it has: it said "Nothing serious found"
+  of a classifier whose report showed that it was overconfident. `Tycho.Predictions.read/2` takes
+  a run of `Tycho.Runs.list/2` too.
+* The report left out what its panels find in the predictions when anything else (a loss spike)
+  had been found during the training.
 * **Images whose channels were read in the wrong order are told**: a reshape where it takes a
   transpose scrambles every picture, and nothing fails (a small ResNet still got 58% of CIFAR-10
   right, and 80% once they were read as they are). `Tycho.Data.check/3` and `Tycho.Kino.Data` say it, and so does the diagnosis of a

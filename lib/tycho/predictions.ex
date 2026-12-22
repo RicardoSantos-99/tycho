@@ -130,7 +130,7 @@ defmodule Tycho.Predictions do
 
   @doc """
   The predictions in a recording, an entry for each epoch, of its last training (or of the
-  one named `:run`):
+  one named `:run`), or of a run of `Tycho.Runs.list/2`:
 
     * `:run`, `:epoch`;
     * `:task`: `:classification` or `:regression`;
@@ -140,12 +140,20 @@ defmodule Tycho.Predictions do
     * `:inputs`: the rows themselves (`nil` when the training sent none), or `:texts`;
     * `:classes` and `:features`: their names, if it gave them.
   """
-  def read(path, opts \\ []) when is_binary(path) do
-    Tycho.Args.options!(opts, [:run], "Tycho.Predictions.read/2")
-    wanted = opts[:run] && to_string(opts[:run])
+  def read(run, opts \\ [])
 
-    path
-    |> Tycho.Recorder.stream()
+  def read(%Tycho.Run{} = run, opts) do
+    Tycho.Args.options!(opts, [:run], "Tycho.Predictions.read/2")
+    run |> Tycho.Report.resolve(opts[:run]) |> Tycho.Recorder.of_run() |> last_training(nil)
+  end
+
+  def read(path, opts) when is_binary(path) do
+    Tycho.Args.options!(opts, [:run], "Tycho.Predictions.read/2")
+    path |> Tycho.Recorder.stream() |> last_training(opts[:run] && to_string(opts[:run]))
+  end
+
+  defp last_training(events, wanted) do
+    events
     |> Enum.reduce({nil, []}, fn {_, _, meta}, {run, found} ->
       name = meta[:run] && to_string(meta[:run])
 
@@ -162,6 +170,117 @@ defmodule Tycho.Predictions do
     end)
   end
 
+  @doc false
+  # The `x` and the options that a function of a model and its data takes, of the rows that a
+  # training sent. Without the rows themselves, all that is known of each is where it is in
+  # the data: there is nothing to search in that.
+  def rows(given, opts) do
+    n = length(given.index)
+
+    opts =
+      opts
+      |> Keyword.put(:samples, {:given, given.index, given.rows})
+      |> named(:classes, if(given.task == :classification, do: given.classes))
+
+    if given.inputs do
+      {given.inputs, named(opts, :features, given.features)}
+    else
+      x = given.index |> Nx.tensor(type: :f32) |> Nx.reshape({n, 1})
+      opts = Keyword.put(opts, :features, ["row"])
+
+      if given.texts,
+        do: {x, named(opts, :text, {:rows, given.texts})},
+        else: {x, opts |> Keyword.delete(:text) |> Keyword.put(:discover, false)}
+    end
+  end
+
+  defp named(opts, _key, nil), do: opts
+  defp named(opts, key, names), do: Keyword.put_new(opts, key, names)
+
+  @doc false
+  # What the widgets of predictions find in those of a recorded training, for its diagnosis:
+  # `[{source, epoch, findings}]`, but for the sources in `but`, which said it while it trained.
+  def findings(run, but \\ []) do
+    case run |> read() |> Enum.reverse() do
+      [] ->
+        []
+
+      [last | _] = sent ->
+        # The same rows as the last epoch's: the others cannot be compared with it.
+        sent = sent |> Enum.take_while(&same_rows?(&1, last)) |> Enum.reverse()
+        model = %Sent{task: last.task, outputs: Nx.axis_size(last.outputs, 1)}
+
+        sources =
+          if last.task == :classification,
+            do: [calibration: &calibration/5, slices: &slices/5],
+            else: [regression: &regression/5, slices: &slices/5]
+
+        for {source, find} <- sources,
+            to_string(source) not in but,
+            {x, opts} = rows(last, []),
+            # (No calibration of a classifier that has learned nothing to tell, and the like.)
+            found = attempt(fn -> find.(sent, model, x, last.y, opts) end),
+            found != [],
+            do: {source, last.epoch, found}
+    end
+  end
+
+  defp attempt(find) do
+    find.()
+  rescue
+    ArgumentError -> []
+  end
+
+  defp same_rows?(a, b),
+    do:
+      a.index == b.index and a.task == b.task and Nx.shape(a.outputs) == Nx.shape(b.outputs) and
+        Nx.to_binary(a.y) == Nx.to_binary(b.y)
+
+  defp calibration(sent, model, x, y, opts) do
+    {_, labels, _, few} = Tycho.Calibration.prepare!(model, x, y, opts, "Tycho.Predictions")
+
+    observed =
+      for s <- sent do
+        s.outputs
+        |> Tycho.Calibration.observe(labels, Keyword.take(opts, [:classes]))
+        |> Map.merge(%{epoch: s.epoch, few: few})
+      end
+
+    Tycho.Calibration.analyze(observed).findings
+  end
+
+  defp slices(sent, model, x, y, opts) do
+    alias Tycho.Slices
+    {setup, x} = Slices.prepare!(model, x, y, opts, "Tycho.Predictions")
+    predict = Slices.predictor(model, setup, opts)
+
+    entries =
+      for s <- sent do
+        errors = s.outputs |> predict.(x) |> Slices.measure(setup)
+        {errors |> Slices.observe(setup) |> Map.put(:epoch, s.epoch), errors}
+      end
+
+    {_, errors} = List.last(entries)
+    by_epoch = for {o, errors} <- entries, do: {o.epoch, Slices.pack(errors)}
+
+    found =
+      for slice <- Slices.discover(errors, setup),
+          do: Map.put(slice, :history, Slices.history(slice, setup, by_epoch))
+
+    entries |> Enum.map(&elem(&1, 0)) |> Slices.analyze(setup, found) |> Map.get(:findings)
+  end
+
+  # (As its widget: not before three epochs.)
+  defp regression([_, _, _ | _] = sent, model, x, y, opts) do
+    alias Tycho.Regression
+    {x, setup} = Regression.prepare!(model, x, y, opts)
+    observe = Regression.observer(model, setup, opts, setup.indices)
+    observed = for s <- sent, do: s.outputs |> observe.(x) |> Map.put(:epoch, s.epoch)
+    Regression.analyze(observed, setup.targets, setup.indices, setup: setup).findings
+  end
+
+  defp regression(_sent, _model, _x, _y, _opts), do: []
+
   defp name(run), do: run && to_string(run)
 
   defp before(found, name, epoch) when is_integer(epoch) and epoch > 0,
@@ -173,13 +292,10 @@ defmodule Tycho.Predictions do
   defp with_inputs(epochs) do
     {epochs, _} =
       Enum.map_reduce(epochs, nil, fn e, last ->
-        once = [:inputs, :texts, :classes, :features]
-
-        e =
-          if last && Enum.all?(once, &(e[&1] == nil)) && e.index == last.index,
-            do: Map.merge(e, Map.take(last, once)),
-            else: e
-
+        # Each is sent once, and the names of the classes maybe before the rows.
+        same? = last != nil and e.index == last.index and Nx.shape(e.y) == Nx.shape(last.y)
+        once = if same?, do: [:inputs, :texts, :classes, :features], else: []
+        e = Enum.reduce(once, e, fn key, e -> Map.update!(e, key, &(&1 || last[key])) end)
         {e, e}
       end)
 

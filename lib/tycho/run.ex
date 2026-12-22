@@ -9,6 +9,9 @@ defmodule Tycho.Run do
     * `:key`: unique: the file, the recording session and the run name;
     * `:name`: the `run:` of the training (`nil` if it had none);
     * `:path`, `:session`: where it is (a file can hold several recordings);
+    * `:parts`: the recording sessions its events are in: more than one when it was stopped
+      (or the machine was) and went on from an epoch, under the same name and in the same
+      file. They are one run, without the epochs that were done again;
     * `:status`: `:completed`, `:halted` (stopped early: early stopping, the Stop
       button), `:stopped` (the recorder was stopped before the training ended),
       `:running` (still being recorded, here), `:failed` (a `Tycho.Loop` that raised) or
@@ -71,6 +74,7 @@ defmodule Tycho.Run do
     :git,
     :note,
     :forked_from,
+    parts: [],
     events: 0,
     diverged: %{},
     hyperparams: %{},
@@ -190,13 +194,18 @@ defmodule Tycho.Run do
 
   defp step(run, meta) do
     case Map.get(meta, :step) do
-      s when is_integer(s) -> Map.update(run, :steps, s, &max(&1, s))
+      s when is_integer(s) -> run |> Map.update(:steps, s, &max(&1, s)) |> first_step(meta, s)
       _ -> run
     end
   end
 
+  defp first_step(run, %{type: :step}, s), do: Map.put_new(run, :first_step, s)
+  defp first_step(run, _meta, _s), do: run
+
   defp by_type(run, :start, _values, meta) do
     run
+    |> Map.put_new(:from, Map.get(meta, :epoch) || 0)
+    |> Map.put_new(:from_step, Map.get(meta, :step) || 0)
     |> put_new_value(:epochs_planned, Map.get(meta, :epochs))
     |> put_new_value(:params, params_count(meta))
     |> put_new_value(:forked_from, Map.get(meta, :forked_from))
@@ -210,6 +219,7 @@ defmodule Tycho.Run do
 
     run
     |> Map.put(:history, [entry | run.history])
+    |> ended_at(entry.epoch, Map.get(meta, :step))
     |> put_new_value(:params, params_count(meta))
   end
 
@@ -225,6 +235,12 @@ defmodule Tycho.Run do
   end
 
   defp by_type(run, _type, _values, _meta), do: run
+
+  # The step each epoch ended at: where another session goes on from it.
+  defp ended_at(run, epoch, step) when is_integer(epoch) and is_integer(step),
+    do: Map.update(run, :ends, %{epoch => step}, &Map.put(&1, epoch, step))
+
+  defp ended_at(run, _epoch, _step), do: run
 
   defp params_count(meta) do
     case Map.get(meta, :params_count) || Map.get(meta, :params) do
@@ -252,6 +268,10 @@ defmodule Tycho.Run do
          epochs: length(history),
          epochs_planned: Map.get(run, :epochs_planned),
          steps: Map.get(run, :steps),
+         from: Map.get(run, :from),
+         from_step: Map.get(run, :from_step),
+         first_step: Map.get(run, :first_step),
+         ends: Map.get(run, :ends, %{}),
          hyperparams: Map.get(run, :hyperparams, %{}),
          modes: Map.get(run, :modes, %{}),
          params: Map.get(run, :params),
@@ -337,6 +357,7 @@ defmodule Tycho.Run do
       name: run.name && to_string(run.name),
       file: run.path && Path.basename(run.path),
       session: run.session && to_string(run.session),
+      sessions: max(length(run.parts), 1),
       status: run.status && to_string(run.status),
       started_at: run.started_at && DateTime.to_iso8601(run.started_at),
       duration_ms: run.duration_ms,

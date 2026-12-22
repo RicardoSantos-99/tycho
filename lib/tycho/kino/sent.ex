@@ -264,7 +264,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       %{sent: s, follow: follow, left: left} = ctx.assigns
       fits!(module, s.task, given.task)
       model = %Predictions.Sent{task: given.task, outputs: columns(given)}
-      {x, opts} = data(given, s.opts)
+      {x, opts} = Predictions.rows(given, s.opts)
       setup = module.setup(model, x, given.y, opts)
       {:ok, ctx} = module.init(setup, ctx)
       ctx = ctx |> assign(sent: %{sent | text: nil}, follow: follow, left: left) |> again(false)
@@ -291,31 +291,6 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           "these are probabilities of classes, and #{inspect(module)} is of numbers: see " <>
             "Tycho.Kino.Confusion"
         )
-
-    # Without the rows themselves, all that is known of each is where it is in the data: there
-    # is nothing to search in that.
-    defp data(given, opts) do
-      n = length(given.index)
-
-      opts =
-        opts
-        |> Keyword.put(:samples, {:given, given.index, given.rows})
-        |> named(:classes, if(given.task == :classification, do: given.classes))
-
-      if given.inputs do
-        {given.inputs, named(opts, :features, given.features)}
-      else
-        x = given.index |> Nx.tensor(type: :f32) |> Nx.reshape({n, 1})
-        opts = Keyword.put(opts, :features, ["row"])
-
-        if given.texts,
-          do: {x, named(opts, :text, {:rows, given.texts})},
-          else: {x, opts |> Keyword.delete(:text) |> Keyword.put(:discover, false)}
-      end
-    end
-
-    defp named(opts, _key, nil), do: opts
-    defp named(opts, key, names), do: Keyword.put_new(opts, key, names)
 
     defp again(ctx, waiting) do
       s = ctx.assigns.sent

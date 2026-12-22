@@ -219,11 +219,9 @@ defmodule Tycho.Report do
   defp steps(%Run{path: nil}, _max), do: %{}
 
   defp steps(run, max) do
-    run.path
-    |> Recorder.stream(session: run.session)
-    |> Stream.filter(fn {_, _, meta} ->
-      meta[:type] in [:start, :step] and meta[:run] == run.name
-    end)
+    run
+    |> Recorder.of_run()
+    |> Stream.filter(fn {_, _, meta} -> meta[:type] in [:start, :step] end)
     |> Enum.reduce(%{}, fn
       # The run started again: its steps count from 0 again.
       {_, _, %{type: :start} = meta}, acc ->
@@ -260,9 +258,14 @@ defmodule Tycho.Report do
     base = {__MODULE__, make_ref()}
 
     # What they find in the predictions is for the report's own diagnosis, unless it was found,
-    # and recorded, while it trained.
+    # and recorded, while it trained (another source may have been: the loss spikes).
+    said =
+      if :findings in run.has,
+        do: for({_, _, %{type: :findings, source: s}} <- Recorder.of_run(run), uniq: true, do: s),
+        else: []
+
     findings = fn meta ->
-      if :findings not in run.has, do: tell(handlers(base), %{}, Map.put(meta, :run, as))
+      if meta.source not in said, do: tell(handlers(base), %{}, Map.put(meta, :run, as))
     end
 
     # What goes through a relay (the weights of each epoch) is held there, and thinned the
@@ -332,9 +335,8 @@ defmodule Tycho.Report do
   defp feed(run, as, base) do
     handlers = handlers(base)
 
-    run.path
-    |> Recorder.stream(session: run.session)
-    |> Stream.filter(fn {_, _, meta} -> Map.get(meta, :run) == run.name end)
+    run
+    |> Recorder.of_run()
     |> Enum.each(fn {_, m, meta} ->
       tell(handlers, m, Map.put(meta, :run, as))
     end)

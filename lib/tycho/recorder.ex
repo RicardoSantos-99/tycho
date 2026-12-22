@@ -313,14 +313,78 @@ defmodule Tycho.Recorder do
   end
 
   @doc false
-  def replay_session(path, session, name, opts) do
+  def replay_run(run, opts) do
     {speed, max_gap} = pace!(opts, "Tycho.Runs.replay/2")
     with {:ok, as} <- Keyword.fetch(opts, :as), do: name!(as, :as, "Tycho.Runs.replay/2")
 
-    path
-    |> stream(session: session, timed: speed == :instant)
-    |> Stream.filter(fn {_, _, meta} -> Map.get(meta, :run) == name end)
+    run
+    |> of_run(timed: speed == :instant)
     |> play(speed, max_gap, Keyword.fetch(opts, :as))
+  end
+
+  @doc false
+  # The events of a `Tycho.Run`. One that went on in another session (its `:parts`) is one
+  # training: without what was done again, the end of the earlier parts and the start of the
+  # later ones, and with its steps and its time counted on.
+  def of_run(run, opts \\ []) do
+    timed = Keyword.get(opts, :timed, false)
+
+    case run.parts do
+      [_, _ | _] = parts ->
+        first = hd(parts).session
+        parts = Map.new(parts, &{&1.session, &1})
+
+        run.path
+        |> sessions(timed)
+        |> Stream.flat_map(fn {id, event} ->
+          case parts do
+            %{^id => part} -> of_part(event, run.name, part, id == first)
+            _ -> []
+          end
+        end)
+
+      _ ->
+        run.path
+        |> stream(session: run.session, timed: timed)
+        |> Stream.filter(fn {_, _, meta} -> Map.get(meta, :run) == run.name end)
+    end
+  end
+
+  defp of_part({t, m, meta}, name, part, first?) do
+    type = Map.get(meta, :type)
+
+    if Map.get(meta, :run) != name or (type == :start and not first?) or
+         (type == :done and part.until != nil) or again?(part, meta) do
+      []
+    else
+      # (Between two parts nothing trained: that time is not the training's.)
+      meta =
+        for {k, by} <- [emitted_at: -part.gap, step: part.steps], reduce: meta do
+          %{^k => at} = meta when is_integer(at) -> %{meta | k => at + by}
+          meta -> meta
+        end
+
+      [{t && t + part.ms, m, meta}]
+    end
+  end
+
+  # Of an epoch that the next part did again.
+  defp again?(%{until: nil}, _meta), do: false
+
+  defp again?(part, meta) do
+    case meta do
+      %{epoch: epoch, step: step} when epoch == part.until and is_integer(step) ->
+        not part.middle or step > part.last
+
+      %{epoch: epoch} when is_integer(epoch) ->
+        epoch >= part.until
+
+      %{step: step} when is_integer(step) ->
+        step > part.last
+
+      _ ->
+        false
+    end
   end
 
   @doc false
@@ -384,11 +448,19 @@ defmodule Tycho.Recorder do
   `session: id`, only the events of that recording session (see `info/1`).
   """
   def stream(path, opts \\ []) do
-    recording!(path)
     session = Keyword.get(opts, :session)
-    # Played back all at once, each event says when it was recorded (as `Tycho.Remote`
-    # does), so the widgets that measure time show the training's, not the replay's.
-    timed = Keyword.get(opts, :timed, false)
+
+    path
+    |> sessions(Keyword.get(opts, :timed, false))
+    |> Stream.filter(fn {id, _} -> session in [nil, id] end)
+    |> Stream.map(&elem(&1, 1))
+  end
+
+  # The events, each with the session it is of. Played back all at once (`timed`), each says
+  # when it was recorded (as `Tycho.Remote` does), so the widgets that measure time show the
+  # training's, not the replay's.
+  defp sessions(path, timed) do
+    recording!(path)
 
     path
     |> frames()
@@ -403,13 +475,10 @@ defmodule Tycho.Recorder do
         {[], current}
 
       {t, m, meta}, {id, started} = current when is_integer(started) and is_integer(t) ->
-        {if(session in [nil, id],
-           do: [{t, m, Map.put_new(meta, :emitted_at, started + t)}],
-           else: []
-         ), current}
+        {[{id, {t, m, Map.put_new(meta, :emitted_at, started + t)}}], current}
 
       event, {id, _} = current ->
-        {if(session in [nil, id], do: [event], else: []), current}
+        {[{id, event}], current}
     end)
   end
 

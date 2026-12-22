@@ -98,8 +98,14 @@ defmodule Tycho.Kino.Follow do
       "here (run: picks one)."
   end
 
-  @doc "Whether a training starts from where another stopped (a resumed state)."
-  def goes_on?(meta), do: is_integer(meta[:epoch]) and meta[:epoch] > 0
+  @doc """
+  Whether a training starts from where another stopped (a resumed state): from an epoch, or
+  from a step in the middle of the first one.
+  """
+  def goes_on?(meta) do
+    is_integer(meta[:epoch]) and
+      (meta[:epoch] > 0 or (is_integer(meta[:step]) and meta[:step] > 0))
+  end
 
   @doc "How a widget says that `name` is not in it."
   def left_out({:twin, run}, _f) do

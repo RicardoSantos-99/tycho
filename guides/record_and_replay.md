@@ -59,6 +59,13 @@ makes a run of its own). Recordings made before these headers are read from
 their events and list the same way. The duration counts from the start to the last event,
 the time the run was paused included.
 
+A training that was cut (the machine went down, the night was over) and goes on from a
+checkpoint, recorded in the same file and under the same name, is one run: its
+history, steps and duration add up, and the table, the report, the diagnosis, the
+checkpoints and `Tycho.Runs.replay/2` have all of it. An epoch that was done again counts as
+it was the second time. One that starts from the middle of a training that ended is another
+way on from there, and a run of its own.
+
 `metrics` and `best` hold numbers only. A metric that became NaN or infinite is in
 `:diverged`, with the first epoch it was not a number (`%{"loss" => {3, :nan}}`), and the
 runs table shows it beside the status, so a run that blew up does not pass for one that

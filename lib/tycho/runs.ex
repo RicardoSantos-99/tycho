@@ -113,7 +113,8 @@ defmodule Tycho.Runs do
         do: %{},
         else: summaries_from_events(path, MapSet.new(missing))
 
-    Enum.flat_map(sessions, fn s ->
+    sessions
+    |> Enum.flat_map(fn s ->
       {runs, finished?} =
         case s.summary do
           nil -> {Map.get(computed, s.header.id, %{}), false}
@@ -123,8 +124,112 @@ defmodule Tycho.Runs do
       runs
       |> Enum.reject(fn {_name, r} -> r.events == 0 end)
       |> Enum.sort_by(fn {_name, r} -> r.first_ms end)
-      |> Enum.map(&build(path, s, &1, finished?))
+      |> Enum.map(fn {_name, summary} = named -> {build(path, s, named, finished?), summary} end)
     end)
+    |> Enum.reduce([], &go_on/2)
+    |> Enum.reverse()
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  # A training that goes on from an epoch in another session of the file (the process was
+  # killed, the machine went down, it was stopped and resumed the next day) is one run with
+  # the latest of its name that got to that epoch.
+  defp go_on({run, summary} = this, runs) do
+    # A recording from before the summaries said it: as its first epoch does.
+    from = Map.get(summary, :from) || (List.first(run.history) || %{epoch: nil}).epoch
+    step = Map.get(summary, :from_step) || 0
+
+    index =
+      if is_integer(from) and (from > 0 or step > 0) and run.forked_from == nil,
+        do:
+          Enum.find_index(runs, fn {r, of_r} ->
+            r.name == run.name and goes_on?(r, run, from, middle(r, of_r, from, step))
+          end)
+
+    if index,
+      do: [joined(Enum.at(runs, index), this, from, step) | List.delete_at(runs, index)],
+      else: [this | runs]
+  end
+
+  # The step it goes on from when that is in the middle of an epoch, as the checkpoints of a
+  # long training are: what the earlier one did of that epoch until there counts. Not when it
+  # did too little of it: the steps are counted in another way then.
+  defp middle(before, of_before, from, step) do
+    ended = ended(before, of_before, from)
+    if step > ended and 2 * ((before.steps || 0) - ended) >= step - ended, do: step
+  end
+
+  defp ended(_before, _of_before, 0), do: 0
+  defp ended(run, summary, from), do: Map.get(summary, :ends, %{})[from - 1] || run.steps || 0
+
+  # From the end of the one to the start of the other.
+  defp gap(%{started_at: %DateTime{} = a}, %{started_at: %DateTime{} = b}, ms),
+    do: DateTime.diff(b, a, :millisecond) - ms
+
+  defp gap(_, _, _), do: 0
+
+  # A training that ended is not cut short by another one from its middle: that is a second
+  # way on from there, and each is a run.
+  defp goes_on?(before, run, from, middle) do
+    last = Enum.max(for(%{epoch: e} when is_integer(e) <- before.history, do: e), fn -> -1 end)
+
+    before.status != :running and
+      if(from == 0, do: middle != nil, else: Enum.any?(before.history, &(&1.epoch == from - 1))) and
+      (before.status != :completed or last == from - 1) and
+      (before.params == nil or run.params == nil or before.params == run.params)
+  end
+
+  defp joined({before, of_before}, {run, summary}, from, step) do
+    history = Enum.filter(before.history, &(is_integer(&1.epoch) and &1.epoch < from))
+    # The steps may count from 0 again, or go on from those there were.
+    middle = middle(before, of_before, from, step)
+    done = middle || ended(before, of_before, from)
+    first = Map.get(summary, :first_step)
+    shift = if first && first <= done, do: done, else: 0
+    ms = before.duration_ms || 0
+    modes = Map.merge(before.modes, run.modes)
+    history = history ++ run.history
+    {final, best} = Run.final_and_best(history, modes)
+
+    joined = %{
+      run
+      | parts:
+          Enum.map(before.parts, fn p ->
+            # (nil, an atom, is larger than any number.)
+            if {from, done - p.steps} < {p.until, p.last},
+              do: %{p | until: from, last: done - p.steps, middle: middle != nil},
+              else: p
+          end) ++
+            [%{hd(run.parts) | steps: shift, ms: ms, gap: gap(before, run, ms)}],
+        started_at: before.started_at,
+        duration_ms: ms + (run.duration_ms || 0),
+        epochs: length(history),
+        epochs_planned: run.epochs_planned || before.epochs_planned,
+        steps: if(run.steps, do: max(run.steps + shift, done), else: before.steps),
+        params: run.params || before.params,
+        topology: run.topology || before.topology,
+        architecture: run.architecture || before.architecture,
+        data: run.data || before.data,
+        note: run.note || before.note,
+        tags: Enum.uniq(before.tags ++ run.tags),
+        artifacts: before.artifacts ++ run.artifacts,
+        forked_from: before.forked_from,
+        events: before.events + run.events,
+        hyperparams: Map.merge(before.hyperparams, run.hyperparams),
+        modes: modes,
+        history: history,
+        diverged: Run.diverged(history),
+        metrics: final,
+        best: best,
+        has: Enum.sort(Enum.uniq(before.has ++ run.has))
+    }
+
+    ends = for {e, s} <- Map.get(of_before, :ends, %{}), e < from, into: %{}, do: {e, s}
+
+    ends =
+      for {e, s} <- Map.get(summary, :ends, %{}), into: ends, do: {e, s + shift}
+
+    {joined, %{summary | history: history} |> Map.put(:ends, ends)}
   end
 
   defp sessions(frames) do
@@ -201,6 +306,11 @@ defmodule Tycho.Runs do
       name: name,
       path: path,
       session: header.id,
+      # Until which epoch and which step it counts (`middle`, that epoch until that step
+      # too), and from which step, ms and wall clock.
+      parts: [
+        %{session: header.id, until: nil, last: nil, middle: false, steps: 0, ms: 0, gap: 0}
+      ],
       status: status,
       started_at: started,
       ended_at: started && duration && DateTime.add(started, duration, :millisecond),
@@ -398,7 +508,7 @@ defmodule Tycho.Runs do
         )
 
     Enum.reduce(runs, 0, fn run, count ->
-      count + Recorder.replay_session(run.path, run.session, run.name, opts)
+      count + Recorder.replay_run(run, opts)
     end)
   end
 

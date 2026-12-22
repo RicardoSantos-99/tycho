@@ -156,11 +156,16 @@ class Run:
 
     def start(self, epochs=None, steps_per_epoch=None, optimizer=None, scheduler=None,
               hyperparams=None, epoch=0, train=None, state=None, flight=None, model=None,
-              validation_labels=None):
+              validation_labels=None, step=None):
         """The start of the training: how many epochs and steps per epoch (for the
         progress and the time left), the optimizer (its learning rate shows, and can be
         changed while it trains; a scheduler's base learning rates follow the change; of a
         list, as in a GAN, those of the first one).
+
+        `epoch`: the one it starts from (counted from 0), when it goes on from a checkpoint:
+        `epochs` more are trained. `step`: how many steps it had done, when the checkpoint is
+        not of the end of an epoch. In the file of the training that it goes on from, and
+        with its name, both are one run.
 
         `model` (a PyTorch module) has each epoch say what every layer got: the norm of its
         gradient, as the optimizers take it, how much of its weights changed, and how both
@@ -211,6 +216,8 @@ class Run:
             if n is not None and not (_integer(n) and n >= 1):
                 raise ValueError("%s: a number, 1 or more (None when it is not known), got: %r"
                                  % (what, n))
+        if step is not None and not (_integer(step) and step >= 0):
+            raise ValueError("step: how many steps were done before, 0 or more, got: %r" % (step,))
         optimizers = [o for o in _as_list(optimizer) if o is not None]
         optimizer = optimizers[0] if optimizers else None
         if any(not hasattr(o, "param_groups") for o in optimizers):
@@ -223,6 +230,11 @@ class Run:
             self.steps = 0
             self._interval, self._extra, self._epoch_losses = [], {}, []
             self._ended_epoch = self._at_epoch_end = False
+        elif self._started is None and self.steps == 0 and int(epoch) > 0 and steps_per_epoch:
+            # It goes on in another process: from the steps there were.
+            self.steps = int(epoch) * int(steps_per_epoch)
+        if step is not None:
+            self.steps = int(step)
         self.current_epoch = int(epoch)
         self.optimizer = optimizer
         self.schedulers = [s for s in _as_list(scheduler) if s is not None]

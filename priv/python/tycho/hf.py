@@ -66,13 +66,16 @@ class TychoCallback(TrainerCallback):
     def on_train_begin(self, args, state, control, model=None, optimizer=None, lr_scheduler=None,
                        **kwargs):
         epochs, steps = _plan(args, state)
+        at = _resumed(args, state, steps)
         trainer = _trainer()
         if trainer is not None:
             self.run._branches = lambda: _Branches(trainer)
             self._listen(trainer)
         self.run.start(
-            epochs=epochs,
+            epochs=epochs - at if epochs and epochs > at else None,
             steps_per_epoch=steps,
+            epoch=at,
+            step=state.global_step or None,
             optimizer=optimizer,
             scheduler=lr_scheduler,
             hyperparams={
@@ -387,6 +390,14 @@ def _plan(args, state):
     if epochs and state.max_steps and state.max_steps > 0:
         steps = math.ceil(state.max_steps / epochs)
     return epochs, steps
+
+
+def _resumed(args, state, steps):
+    """The epoch it starts from: 0, or that of the checkpoint it was resumed from, which may
+    be of a step in the middle of one."""
+    if steps and args.max_steps <= 0 and float(args.num_train_epochs).is_integer():
+        return state.global_step // steps  # as the Trainer does
+    return int(state.epoch or 0)  # its last epoch is not whole: the steps say less
 
 
 def _trainer():

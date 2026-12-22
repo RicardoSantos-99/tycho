@@ -496,6 +496,61 @@ class HuggingFaceTest(unittest.TestCase):
             self.assertAlmostEqual(change["value"], change["previous"] / 2)
             self.assertAlmostEqual(trainer.lr_scheduler.base_lrs[0], 0.025)
 
+    def test_resumed(self):
+        import torch
+        from transformers import Trainer, TrainingArguments
+
+        from tycho.hf import TychoCallback
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.net = torch.nn.Linear(4, 1)
+
+            def forward(self, x, labels=None):
+                out = self.net(x)
+                return {"loss": torch.nn.functional.mse_loss(out, labels), "logits": out}
+
+        x, y = data()  # 8 steps an epoch
+        rows = [{"x": x[i], "labels": y[i]} for i in range(len(x))]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "hf.tycho")
+
+            def train(resume=None, stop=None, **options):
+                class Cut(TychoCallback):
+                    def on_step_end(self, args, state, control, **kwargs):
+                        super().on_step_end(args, state, control, **kwargs)
+                        if state.global_step == stop:
+                            raise KeyboardInterrupt
+
+                args = TrainingArguments(
+                    output_dir=d, per_device_train_batch_size=8, eval_strategy="epoch",
+                    save_steps=4, logging_steps=1, report_to=[], use_cpu=True, disable_tqdm=True, **options)
+                trainer = Trainer(model=Model(), args=args, train_dataset=rows, eval_dataset=rows,
+                                  callbacks=[Cut("hf", path=path, git=False, every=1)])
+                try:
+                    trainer.train(resume_from_checkpoint=resume and os.path.join(d, resume))
+                except KeyboardInterrupt:
+                    pass
+                frames = [decode(f) for f in read_frames(path, 0)[0]]
+                last = max(i for i, f in enumerate(frames) if f[0] == Atom("tycho_recording"))
+                found = frames[last + 1:]
+                of = lambda kind: [meta for _, _, meta in found if meta["type"] == kind]
+                (start,), steps = of("start"), [meta["step"] for meta in of("step")]
+                ends = [meta["epoch"] for meta in of("epoch")]
+                return (start["epoch"], start["step"], start["epochs"]), steps, ends
+
+            _, steps, _ = train(stop=6, num_train_epochs=3)
+            self.assertEqual(steps, list(range(1, 6)))  # (the loss of the last one was not logged)
+            # From the middle of the first epoch, from the end of it, and of the second.
+            start, steps, ends = train("checkpoint-4", stop=10, num_train_epochs=3)
+            self.assertEqual((start, steps, ends), ((0, 4, 3), list(range(5, 10)), [0]))
+            start, steps, ends = train("checkpoint-8", stop=17, num_train_epochs=3)
+            self.assertEqual((start, steps, ends), ((1, 8, 3), list(range(9, 17)), [1]))
+            # Of a training planned in steps, whose last epoch is not whole.
+            start, steps, ends = train("checkpoint-12", max_steps=20)
+            self.assertEqual((start, steps[0], ends), ((1, 12, 3), 13, [1, 2]))
+
 
     def test_time_layers_and_labels(self):
         import torch

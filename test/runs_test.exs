@@ -185,6 +185,141 @@ defmodule Tycho.RunsTest do
     assert page =~ ~s("steps":{"loss":[[1,0.2],[2,0.2],[3,0.3]]})
   end
 
+  test "a training that goes on in another session of the file is one run", %{tmp_dir: dir} do
+    path = Path.join(dir, "resumed.tycho")
+    names = %{classes: ["no", "yes"]}
+
+    train = fn from, epochs, planned, opts ->
+      rec = Tycho.record(path, until: :stop, git: false, tags: opts[:tags] || [])
+      meta = %{run: "a", hyperparams: %{lr: opts[:lr] || 0.1}}
+      Tycho.emit(%{}, Map.merge(meta, %{type: :start, epoch: from, epochs: planned}))
+      # In Elixir the steps go on from those of the state; a loop of one's own may count anew.
+      first = opts[:first] || 0
+
+      for e <- from..(from + epochs - 1)//1 do
+        for s <- 1..2 do
+          step = first + (e - from) * 2 + s
+          Tycho.emit(%{"loss" => step / 1}, Map.merge(meta, %{type: :step, step: step, epoch: e}))
+        end
+
+        Tycho.emit(%{}, %{
+          type: :predictions,
+          run: "a",
+          epoch: e,
+          predictions:
+            Map.merge(if(e == from, do: names, else: %{}), %{
+              task: "classification",
+              shape: [4, 1],
+              outputs: Nx.to_binary(Nx.tensor([0.1, 0.2, 0.8, 0.9 - e / 10], type: :f32)),
+              y: Nx.to_binary(Nx.tensor([0, 1, 1, 1], type: :f32))
+            })
+        })
+
+        step = first + (e - from + 1) * 2
+        done = Map.merge(meta, %{type: :epoch, epoch: e, step: step})
+        Tycho.emit(%{"loss" => 1.0 / (step + e)}, done)
+      end
+
+      if opts[:cut],
+        do: Tycho.emit(%{"loss" => 99.0}, Map.merge(meta, %{type: :step, step: first + 99})),
+        else: Tycho.emit(%{}, Map.merge(meta, %{type: :done, status: :completed}))
+
+      :sys.get_state(rec)
+      Recorder.stop(rec)
+    end
+
+    epochs = fn run -> Enum.map(run.history, & &1.epoch) end
+    train.(0, 4, 6, cut: true, tags: ["x"])
+    # From epoch 3, one that was not the last: it is done again, with the steps from 0.
+    train.(3, 1, 6, cut: true, lr: 0.05)
+    # And from there, as Axon counts them.
+    train.(4, 2, 6, first: 8)
+
+    assert [run] = Runs.list(path)
+    assert epochs.(run) == [0, 1, 2, 3, 4, 5]
+    assert {run.status, run.epochs, run.epochs_planned, run.steps} == {:completed, 6, 6, 12}
+    assert run.hyperparams == %{lr: 0.1} and run.tags == ["x"]
+    assert length(run.parts) == 3
+    assert run.duration_ms <= DateTime.diff(run.ended_at, run.started_at, :millisecond) + 1
+
+    events = Enum.to_list(Recorder.of_run(run, timed: true))
+    of = fn type -> for {_, m, %{type: ^type} = meta} <- events, do: {m, meta} end
+    assert for({_, meta} <- of.(:step), do: meta.step) == Enum.to_list(1..12)
+    assert for({_, meta} <- of.(:epoch), do: {meta.epoch, meta.step}) == Enum.zip(0..5, 2..12//2)
+    assert [_] = of.(:start)
+    assert [_] = of.(:done)
+    times = for {t, _, _} <- events, do: t
+    assert times == Enum.sort(times)
+    clock = for {_, _, meta} <- events, do: meta.emitted_at
+    assert clock == Enum.sort(clock)
+
+    # What reads a run reads all of it.
+    page = Tycho.Report.html(run, analyses: [:confusion, :examples])
+    assert page =~ ~s("steps":{"loss":[[1,1.0],[2,2.0],[3,3.0],[4,4.0],[5,5.0],[6,6.0],[7,1.0])
+    assert page =~ "yes"
+    assert Tycho.diagnose(run).epoch == 5
+    sent = Tycho.Predictions.read(run)
+    assert Enum.map(sent, & &1.epoch) == [0, 1, 2, 3, 4, 5]
+    assert List.last(sent).classes == ["no", "yes"]
+
+    # A note is kept with it.
+    assert Runs.annotate(run, note: "two nights").note == "two nights"
+    assert [%{note: "two nights", epochs: 6}] = Runs.list(path)
+
+    # One that ended is not cut short by another way on from its middle: they are two. More
+    # epochs after its end are the same training.
+    train.(2, 2, 4, [])
+    assert [[2, 3], [0, 1, 2, 3, 4, 5]] = Enum.map(Runs.list(path), epochs)
+    File.rm!(path)
+    train.(0, 2, 2, [])
+    train.(2, 2, 4, [])
+    assert [[0, 1, 2, 3]] = Enum.map(Runs.list(path), epochs)
+  end
+
+  test "a training that goes on from the middle of an epoch", %{tmp_dir: dir} do
+    path = Path.join(dir, "long.tycho")
+
+    # Epochs of 10 steps, from a step to another, with an event at each 2.
+    train = fn from, to, status, opts ->
+      rec = Tycho.record(path, until: :stop, git: false)
+      meta = %{run: "a", epoch: opts[:epoch] || div(from, 10), step: opts[:step] || from}
+      Tycho.emit(%{}, Map.merge(meta, %{type: :start, epochs: 3}))
+
+      for s <- (from + 1)..to//1 do
+        e = div(s - 1, 10)
+        meta = %{run: "a", step: s, epoch: e}
+        if rem(s, 2) == 0, do: Tycho.emit(%{"loss" => 1.0 / s}, Map.put(meta, :type, :step))
+        if rem(s, 10) == 0, do: Tycho.emit(%{"loss" => 1.0 / s}, Map.put(meta, :type, :epoch))
+      end
+
+      if status, do: Tycho.emit(%{}, %{type: :done, run: "a", status: status})
+      :sys.get_state(rec)
+      Recorder.stop(rec)
+    end
+
+    steps = fn run -> for {_, _, %{type: :step, step: s}} <- Recorder.of_run(run), do: s end
+
+    # Cut in the first epoch, whose checkpoint is of step 6; and in the second, of step 15.
+    train.(0, 9, nil, [])
+    train.(6, 17, nil, [])
+    train.(15, 30, :completed, [])
+    assert [run] = Runs.list(path)
+    assert Enum.map(run.history, & &1.epoch) == [0, 1, 2]
+    assert {run.status, run.steps, length(run.parts)} == {:completed, 30, 3}
+    assert steps.(run) == Enum.to_list(2..30//2)
+
+    # A start that says a step no epoch got to: only the epochs are gone by.
+    File.rm!(path)
+    train.(0, 12, nil, [])
+    train.(10, 30, :completed, step: 100)
+    assert [run] = Runs.list(path)
+    assert steps.(run) == Enum.to_list(2..30//2)
+
+    # Trained again from the start: two.
+    train.(0, 30, :completed, [])
+    assert length(Runs.list(path)) == 2
+  end
+
   defp seen_after(path) do
     [run] = Runs.list(path)
     {Enum.map(run.history, &{&1.epoch, &1.metrics["loss"]}), run.hyperparams.lr, run.steps}
