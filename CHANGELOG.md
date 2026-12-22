@@ -56,6 +56,9 @@
   `Tycho.Checkpoint` and `Tycho.Runs.replay/2` read all of it, with an epoch that was done again
   as it was the second time. A checkpoint in the middle of an epoch will do (`step=` in Python).
   `Tycho.Run` has a new key, `:parts`.
+* Recording to a file damaged in the middle could erase the rest of it: once in some 250 times,
+  what was left of a frame there looked like a last write that was cut, which is taken off
+  before anything is appended. It is now always refused, as it was the other times.
 * The callback of the Hugging Face Trainer counted the epochs and the steps from 0 again when the
   training was resumed from a checkpoint (`resume_from_checkpoint=`).
 * `Tycho.diagnose/2` on a recording reads the predictions it has: it said "Nothing serious found"

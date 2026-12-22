@@ -121,6 +121,25 @@ class Files(unittest.TestCase):
         self.assertEqual(etf.ending(self.path), (os.path.getsize(self.path),) * 2)
         self.assertEqual(len(recorded(self.path)), kept)
 
+    def test_a_damaged_file_is_not_one_with_its_last_write_cut(self):
+        self.train()
+        with open(self.path, "rb") as f:
+            data = f.read()
+        step = max(1, len(data) // 4000)
+        for at in range(1, len(data), step):  # cut there, and then appended to
+            with open(self.path, "wb") as f:
+                f.write(data[:at] + data)
+            try:
+                whole, size = etf.ending(self.path)
+            except ValueError as error:
+                self.assertRegex(str(error), "damaged at byte|not a recording")
+            else:
+                self.assertLess(size - whole, 516)
+        for at in range(1000, len(data), step):  # and just cut
+            with open(self.path, "wb") as f:
+                f.write(data[:at])
+            self.assertEqual(etf.ending(self.path)[1], at)
+
     def test_the_first_process_of_several_writes(self):
         def train_as(**env):
             with unittest.mock.patch.dict(os.environ, {k: str(v) for k, v in env.items()}):

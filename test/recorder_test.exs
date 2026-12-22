@@ -104,6 +104,29 @@ defmodule Tycho.RecorderTest do
     end
   end
 
+  test "a damaged file is never taken for one with its last write cut", %{tmp_dir: dir} do
+    path = Path.join(dir, "damaged.tycho")
+    path |> record_epochs("first", 3) |> Recorder.stop()
+    data = File.read!(path)
+
+    # Wherever it was cut before being appended to: all of it stays, whether by chance the
+    # bytes in the middle look like the start of a write or not.
+    for at <- 1..(byte_size(data) - 1) do
+      File.write!(path, [binary_part(data, 0, at), data])
+
+      case Recorder.written(path) do
+        size when size == at + byte_size(data) -> :ok
+        size -> assert at + byte_size(data) - size < 516
+      end
+    end
+
+    # And a last write that was cut is seen wherever it was.
+    for at <- 1..(byte_size(data) - 1), at > 1000 do
+      File.write!(path, binary_part(data, 0, at))
+      assert Recorder.written(path) in (at - 2000)..at
+    end
+  end
+
   test "a file that is not a recording, or is damaged, is not written to", %{tmp_dir: dir} do
     notes = Path.join(dir, "notes.txt")
     File.write!(notes, "what I learned today")
@@ -114,8 +137,8 @@ defmodule Tycho.RecorderTest do
     path = Path.join(dir, "damaged.tycho")
     path |> record_epochs("first", 3) |> Recorder.stop()
     data = File.read!(path)
-    half = div(byte_size(data), 2)
-    File.write!(path, [binary_part(data, 0, half), data])
+    # (100 bytes are missing: what comes next is in the middle of the header of the other one.)
+    File.write!(path, [binary_part(data, 0, byte_size(data) - 100), data])
     before = File.read!(path)
     assert_raise ArgumentError, ~r/damaged at byte \d+/, fn -> Tycho.record(path) end
     assert File.read!(path) == before

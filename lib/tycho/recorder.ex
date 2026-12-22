@@ -549,19 +549,7 @@ defmodule Tycho.Recorder do
     if is_binary(head), do: tag(head)
   end
 
-  defp tag(<<131, 80, _size::32, deflated::binary>>) do
-    z = :zlib.open()
-
-    try do
-      :ok = :zlib.inflateInit(z)
-      {_, head} = :zlib.safeInflate(z, deflated)
-      tag(<<131, IO.iodata_to_binary(head)::binary>>)
-    catch
-      _, _ -> nil
-    after
-      :zlib.close(z)
-    end
-  end
+  defp tag(<<131, 80, _::binary>> = head), do: head |> inflated() |> tag()
 
   defp tag(<<131, 104, 3, t, n::16, name::binary-size(n), _::binary>>) when t in [100, 118],
     do: name
@@ -570,6 +558,23 @@ defmodule Tycho.Recorder do
     do: name
 
   defp tag(_), do: nil
+
+  # The first bytes of a term, inflated when it is compressed; nil when they cannot be.
+  defp inflated(<<131, 80, _size::32, deflated::binary>>) do
+    z = :zlib.open()
+
+    try do
+      :ok = :zlib.inflateInit(z)
+      {_, head} = :zlib.safeInflate(z, deflated)
+      <<131, IO.iodata_to_binary(head)::binary>>
+    catch
+      _, _ -> nil
+    after
+      :zlib.close(z)
+    end
+  end
+
+  defp inflated(head), do: head
 
   @doc false
   # Whether a file is a recording (an empty one is: nothing was written to it yet).
@@ -681,9 +686,26 @@ defmodule Tycho.Recorder do
   # 131 is what every Erlang term starts with.
   defp ending(file, offset, size) do
     case :file.pread(file, offset, 5) do
-      {:ok, <<n::32, 131>>} when offset + 4 + n <= size -> ending(file, offset + 4 + n, size)
-      {:ok, <<_::32, 131>>} -> {:cut, offset, size}
-      _ -> {:damaged, offset}
+      {:ok, <<n::32, 131>>} when offset + 4 + n <= size ->
+        ending(file, offset + 4 + n, size)
+
+      {:ok, <<_::32, 131>>} ->
+        if starts?(file, offset + 4, size), do: {:cut, offset, size}, else: {:damaged, offset}
+
+      _ ->
+        {:damaged, offset}
+    end
+  end
+
+  # Whether a last frame that is not all there is one: what follows it is cut away, and in a
+  # damaged file one byte in 256 is a 131 by chance. All of them are tuples of three.
+  defp starts?(file, at, size) do
+    {:ok, head} = :file.pread(file, at, 512)
+
+    case inflated(head) do
+      <<131, 104, 3, _::binary>> -> true
+      # Too little of it to tell, and to lose.
+      _ -> size - at < 512
     end
   end
 

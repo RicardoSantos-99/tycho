@@ -162,9 +162,10 @@ defmodule Tycho.Runs do
   defp ended(_before, _of_before, 0), do: 0
   defp ended(run, summary, from), do: Map.get(summary, :ends, %{})[from - 1] || run.steps || 0
 
-  # From the end of the one to the start of the other.
+  # From the end of the one to the start of the other, less the 2 ms that rounding each to a
+  # millisecond may add: the clock of the joined run never goes back.
   defp gap(%{started_at: %DateTime{} = a}, %{started_at: %DateTime{} = b}, ms),
-    do: DateTime.diff(b, a, :millisecond) - ms
+    do: DateTime.diff(b, a, :millisecond) - ms - 2
 
   defp gap(_, _, _), do: 0
 

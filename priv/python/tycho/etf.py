@@ -272,13 +272,28 @@ def ending(path):
             (n,) = struct.unpack(">I", head[:4].ljust(4, b"\0"))
             if offset == 0 and not _is_header(head, f.read(min(n, size) - 1) if n else b""):
                 raise ValueError("%s is not a recording of Tycho: record to another file" % path)
-            if len(head) == 5 and head[4] != VERSION:
+            cut = len(head) < 5 or offset + 4 + n > size
+            if len(head) == 5 and (head[4] != VERSION or cut and not _starts(f, offset + 4, size)):
                 raise ValueError("%s is damaged at byte %d, and nothing can be read after it: "
                                  "record to another file" % (path, offset))
-            if len(head) < 5 or offset + 4 + n > size:
+            if cut:
                 break
             offset += 4 + n
         return offset, size
+
+
+def _starts(f, at, size):
+    """Whether a last frame that is not all there is one: what follows it is cut away, and in a
+    damaged file one byte in 256 is a 131 by chance. All of them are tuples of three."""
+    f.seek(at)
+    head = f.read(512)
+    if head[1:2] == b"P":  # compressed
+        try:
+            head = head[:1] + zlib.decompressobj().decompress(head[6:], 2)
+        except zlib.error:
+            head = b""
+    # Of less than that there is too little to tell, and to lose.
+    return head[1:3] == b"h\x03" or size - at < 512
 
 
 def _is_header(head, rest):
