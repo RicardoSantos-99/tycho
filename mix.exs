@@ -52,12 +52,10 @@ defmodule Tycho.MixProject do
       # Nx and Axon: the versions the CI tests, the ones in mix.lock and the newest.
       {:nx, "~> 0.13 or ~> 1.0"},
       # Optional: code that only emits events, or reads recordings, needs none of them.
-      # Axon for its loops; Kino for the widgets, and Kino.VegaLite for the charts among
-      # them; Pythonx for a training in Python (0.4.11 stops freeing too early the objects
-      # sent with send_tagged_object).
+      # Axon for its loops; Kino for the widgets; Pythonx for a training in Python (0.4.11
+      # stops freeing too early the objects sent with send_tagged_object).
       {:axon, "~> 0.8", optional: true},
       {:kino, "~> 0.19", optional: true},
-      {:kino_vega_lite, "~> 0.1", optional: true},
       {:pythonx, "~> 0.4.11", optional: true},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]

@@ -31,7 +31,7 @@ defmodule Tycho.Report do
   half a million weights (the last epoch always): a network of 270,000 weights is drawn
   at its last epoch only. A metric that became NaN or infinite is said so, with the epoch,
   at the top, in the table and above its curve. The widgets need Kino in the project
-  (`{:kino, "~> 0.14"}`, or `kino_vega_lite`); without it the report has the header and
+  (`{:kino, "~> 0.19"}`); without it the report has the header and
   the curves only.
 
   Options:

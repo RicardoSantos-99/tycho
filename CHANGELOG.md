@@ -17,7 +17,10 @@
   * a page opened during the training gets every point.
 
   The options they had are the same. `new/1` returns the widget, where it returned a layout of
-  charts, and neither needs `kino_vega_lite` any more (LRFinder and Boundary still do).
+  charts.
+* **No widget needs `kino_vega_lite` any more**: `{:kino, "~> 0.19"}` is enough. `Tycho.Kino.LRFinder` and
+  `Tycho.Kino.Boundary`, the last two that did, are panels of their own. The finder draws, once
+  the test is over, the curve its suggestion was read from, and shows the test to a page opened midway.
 * **Embeddings is about four times faster on wide networks with EXLA**, and a page opened
   during the training no longer waits for the epoch being projected: the layers go out one at a
   time, the one on the screen first. On a U-Net of 20 layers of up to 32 768 values, a page

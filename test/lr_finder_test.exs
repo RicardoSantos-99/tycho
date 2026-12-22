@@ -103,29 +103,38 @@ defmodule Tycho.LRFinderTest do
     Tycho.stop(:test_lr)
   end
 
-  test "the chart marks the suggestion, or says that the loss did not fall" do
-    marks = &Tycho.Kino.LRFinder.marks/1
-    assert [%{lr: 0.01, label: "suggested 1.0e-02"}] = marks.(%{suggestion: 0.01, clear: true})
-    assert [%{lr: 0.01, label: label}] = marks.(%{suggestion: 0.01, clear: false})
-    assert label == "no clear fall: the suggestion is chance"
+  test "the chart marks the suggestion, or says what is wrong with it" do
+    mark = &Tycho.Kino.LRFinder.mark/1
+    good = mark.(%{suggestion: 0.01, clear: true, steepest: 0.03})
+    assert %{lr: 0.01, kind: "suggestion", label: "suggested 1.0e-02", text: text} = good
+    assert text =~ "fell fastest at 3.0e-02"
 
-    assert [%{kind: "unclear", label: "lowest at the end: 1.0e-02 may diverge"}] =
-             marks.(%{suggestion: 0.01, clear: true, lowest_at_end: true})
+    assert %{lr: 0.01, kind: "unclear", label: "no clear fall", text: text} =
+             mark.(%{suggestion: 0.01, clear: false, steepest: 0.03})
 
-    # The label on the side of its rule with room for it.
-    points = for x <- [-6, -3, 1], do: %{lr: :math.pow(10, x)}
-    assert [%{side: "left"}] = marks.(%{suggestion: 1.0, clear: true, points: points})
-    assert [%{side: "right"}] = marks.(%{suggestion: 1.0e-3, clear: true, points: points})
+    assert text =~ "(1.0e-02) is chance" and not (text =~ "fastest")
 
-    assert marks.(%{suggestion: nil, clear: false}) == []
+    assert %{kind: "unclear", label: "1.0e-02 may diverge"} =
+             mark.(%{suggestion: 0.01, clear: true, lowest_at_end: true})
+
+    assert %{lr: nil, kind: "none"} = mark.(%{suggestion: nil, clear: false})
   end
 
-  test "the chart widget takes the events" do
+  test "a page that opens midway has what the others have" do
     chart = Tycho.Kino.LRFinder.new(id: :test_lr_chart)
-    Tycho.emit(%{}, %{type: :lr_range_start})
-    Tycho.emit(%{"lr" => 0.1, "loss" => 1.0, "smooth" => 1.0}, %{type: :lr_range})
+    assert %{points: [], mark: nil, range: nil} = connect(chart)
+    Tycho.emit(%{}, %{type: :lr_range_start, min: 1.0e-3, max: 1.0})
+    assert_broadcast_event(chart, "start", %{range: [1.0e-3, 1.0], points: []})
+    m = %{"lr" => 0.1, "loss" => 9.0, "smooth" => 1.0, "shown" => 4.0}
+    Tycho.emit(m, %{type: :lr_range})
+    assert_broadcast_event(chart, "point", %{n: 0, point: [0.1, 9.0, 1.0, 4.0]})
+    # Read back from a recording, or sent by another language.
+    Tycho.emit(%{"lr" => 0.2, "loss" => :nan}, %{type: :lr_range})
+    assert_broadcast_event(chart, "point", %{n: 1, point: [0.2, nil, nil, nil]})
+    assert %{points: [[0.1 | _], [0.2 | _]], running: true} = connect(chart)
     Tycho.emit(%{}, %{type: :lr_range_done, result: %{suggestion: 0.01, min_loss: 0.002}})
-    assert %Kino.JS.Live{} = chart
+    assert_broadcast_event(chart, "done", %{lr: 0.01})
+    assert %{mark: %{lr: 0.01}, running: false} = connect(chart)
     Tycho.stop(:test_lr_chart)
   end
 
@@ -133,9 +142,8 @@ defmodule Tycho.LRFinderTest do
     old = Tycho.Kino.LRFinder.new(id: :test_lr_replaced)
     connect(old)
     _new = Tycho.Kino.LRFinder.new(id: :test_lr_replaced)
-    assert_broadcast_event(old, "push", %{dataset: "notes", data: [%{text: text}]})
+    assert_broadcast_event(old, "tycho_replaced", text)
     assert text =~ "no longer follows" and text =~ "id: :second"
-    assert text |> String.split("\n") |> Enum.all?(&(String.length(&1) <= 90))
     Tycho.stop(:test_lr_replaced)
   end
 
@@ -159,20 +167,19 @@ defmodule Tycho.LRFinderTest do
     second = test.(2.0)
     assert_receive :started
 
+    # (The widget has to see the second start before the first one is gone.)
+    assert %{beside: "Another range test runs at the same time" <> _} = connect(chart)
+
     for pid <- [second, first] do
       send(pid, :go)
       assert_receive :done
     end
 
-    data = Map.new(connect(chart).datasets, fn [name, rows] -> {name, rows} end)
-    assert [%{"loss" => 1.0}] = data["points"]
-    assert [%{text: text}] = data["notes"]
-    assert text =~ "Another range test runs at the same time"
+    assert %{points: [[0.1, 1.0, 1.0, nil]], mark: %{lr: 1.0}} = connect(chart)
 
     # The next one is shown.
     Tycho.emit(%{}, %{type: :lr_range_start})
-    data = Map.new(connect(chart).datasets, fn [name, rows] -> {name, rows} end)
-    assert data["points"] in [nil, []] and data["notes"] in [nil, []]
+    assert %{points: [], mark: nil, beside: nil} = connect(chart)
     Tycho.stop(:test_lr_two)
   end
 

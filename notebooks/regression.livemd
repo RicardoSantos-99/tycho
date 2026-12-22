@@ -8,7 +8,7 @@ Mix.install([
   # fine 0.2 does not compile with EXLA 0.13; drop this line when a newer EXLA fixes it.
   {:fine, "~> 0.1.0", override: true},
   {:req, "~> 0.5"},
-  {:kino_vega_lite, "~> 0.1"}
+  {:kino, "~> 0.19"}
 ])
 
 Nx.global_default_backend(EXLA.Backend)

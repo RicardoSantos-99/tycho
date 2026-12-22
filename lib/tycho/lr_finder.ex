@@ -181,15 +181,12 @@ defmodule Tycho.LRFinder do
     # Once it has been below zero, how far it has moved.
     defp unit(points, first, value) do
       losses = Enum.map(points, & &1.loss)
+      # The newest come first: these are the first batches.
+      {low, high} = losses |> Enum.take(-10) |> Enum.min_max()
 
-      if value > 0 and Enum.min(losses) >= 0 do
-        # The newest come first.
-        {low, high} = losses |> Enum.take(-10) |> Enum.min_max()
-        max(value, high - low)
-      else
-        {low, high} = losses |> Enum.take(-10) |> Enum.min_max()
-        Enum.max([abs(first), abs(first - value), high - low])
-      end
+      if value > 0 and Enum.min(losses) >= 0,
+        do: max(value, high - low),
+        else: Enum.max([abs(first), abs(first - value), high - low])
     end
 
     defp optimizer(name, schedule) when is_atom(name) do
@@ -252,6 +249,13 @@ defmodule Tycho.LRFinder do
       clear: min_point != nil and clear?(points, min_point.lr),
       lowest_at_end: min_point != nil and beyond < max(2, div(length(points), 20))
     }
+  end
+
+  @doc false
+  # The curve the suggestion is read from, `[{lr, loss}]`, by the points of a result.
+  def curve(points) do
+    curve = points |> Enum.flat_map(&point/1) |> Enum.sort_by(& &1.lr) |> centered()
+    Enum.map(curve, &{&1.lr, &1.smooth})
   end
 
   # The slope between two neighbors is mostly noise, and the steepest of them the largest

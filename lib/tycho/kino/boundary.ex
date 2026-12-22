@@ -1,4 +1,4 @@
-if Code.ensure_loaded?(Kino.VegaLite) do
+if Code.ensure_loaded?(Kino.JS.Live) do
   defmodule Tycho.Kino.Boundary do
     @moduledoc """
     Decision boundary of a linear classifier in 2D (a perceptron), redrawn every epoch.
@@ -22,11 +22,13 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       * `:id`: listener id (default `:tycho_boundary`).
     """
 
+    use Kino.JS
+    use Kino.JS.Live
+    use Tycho.Kino.Assets, "boundary.js"
+
     alias Tycho.Kino.Follow
-    alias VegaLite, as: Vl
 
     @who "Tycho.Kino.Boundary"
-    @side 400
     @shown 5_000
 
     @doc "Creates the widget and registers its listener."
@@ -45,56 +47,106 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       {[x, y], lost} = Tycho.Args.whole_rows!(x, y)
       {[x, y], shown} = Tycho.Args.sample([x, y], @shown)
 
-      points =
-        Enum.zip_with(Nx.to_list(x), labels!(y), fn [a, b], c ->
-          %{x1: a, x2: b, class: to_string(c)}
-        end)
+      points = Enum.zip_with(Nx.to_list(x), labels!(y), fn [a, b], c -> [a, b, c] end)
+
+      about =
+        [
+          if(rows - lost > length(shown),
+            do: "#{length(shown)} of the #{rows} rows are drawn, evenly spaced."
+          ),
+          if(lost > 0,
+            do: "Left out for a NaN or an infinite among the inputs: #{lost} of the #{rows} rows."
+          )
+        ]
+        |> Enum.reject(&is_nil/1)
 
       box = {extent(x[[.., 0]]), extent(x[[.., 1]])}
-      chart = box |> chart() |> Kino.VegaLite.new()
-      # Why there is no line, and the like: under the chart.
-      frame = Kino.Frame.new(placeholder: false)
-      Kino.VegaLite.push_many(chart, points, dataset: "points")
+      layer = opts[:layer]
 
-      about = [
-        if(rows - lost > length(shown),
-          do: "#{length(shown)} of the #{rows} rows are drawn, evenly spaced."
-        ),
-        if(lost > 0,
-          do: "Left out for a NaN or an infinite among the inputs: #{lost} of the #{rows} rows."
-        )
-      ]
-
-      w = %{chart: chart, frame: frame, box: box, layer: opts[:layer]}
-      notes = %{about: about, nothing: nil, left: nil, replaced: nil}
-      say(frame, notes)
-
-      # Events come from the trainings' own processes, several at once: they go through it
-      # one at a time.
-      {:ok, state} =
-        Kino.start_child({Agent, fn -> %{follow: Follow.new(), notes: notes} end})
+      widget =
+        Kino.JS.Live.new(__MODULE__, %{
+          points: points,
+          box: box,
+          about: about
+        })
 
       Tycho.listen(
         id,
-        fn _measurements, meta ->
-          # The training's process: inside the update, self() is the agent.
-          pid = self()
-          Agent.update(state, &event(&1, meta, pid, w))
+        fn
+          _measurements, %{type: type} = meta ->
+            # The line is found where the weights are: they do not travel for it.
+            line = if type == :epoch, do: line(Tycho.Landscape.data(meta[:params]), layer, box)
+            meta = Map.take(meta, [:type, :run, :epoch, :step])
+            Kino.JS.Live.cast(widget, {:event, meta, self(), line})
+
+          _, _ ->
+            :ok
         end,
-        Keyword.take(opts, [:run]) ++
-          [
-            replaced: fn -> replaced(state, w) end
-          ]
+        Tycho.Kino.Assets.listening(widget, opts)
       )
 
-      Kino.Layout.grid([chart, frame])
+      widget
     end
 
-    defp replaced(state, w) do
-      Agent.update(state, &note(&1, w, replaced: "**" <> Tycho.Kino.Assets.replaced() <> "**"))
-    catch
-      # That of a cell evaluated again is gone.
-      :exit, _ -> :ok
+    @impl true
+    def init(opts, ctx) do
+      {:ok, assign(ctx, Map.merge(opts, %{follow: Follow.new(), now: nothing(), left: nil}))}
+    end
+
+    # What is drawn at an epoch: the line, or why there is none.
+    defp nothing, do: %{epoch: nil, line: [], why: nil}
+
+    @impl true
+    def handle_connect(ctx) do
+      a = ctx.assigns
+      {{min1, max1}, {min2, max2}} = a.box
+
+      {:ok,
+       %{
+         points: a.points,
+         box: [min1, max1, min2, max2],
+         about: a.about,
+         now: a.now,
+         left: a.left
+       }, ctx}
+    end
+
+    @impl true
+    def handle_cast({:event, meta, pid, line}, ctx) do
+      case Follow.event(ctx.assigns.follow, meta, pid) do
+        {:leave, follow, nil} ->
+          {:noreply, assign(ctx, follow: follow)}
+
+        {:leave, follow, name} ->
+          {:noreply,
+           ctx |> assign(follow: follow) |> show(ctx.assigns.now, Follow.left_out(name, follow))}
+
+        {:clear, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> show(nothing(), nil) |> draw(meta, line)}
+
+        {_, follow} ->
+          {:noreply, ctx |> assign(follow: follow) |> draw(meta, line)}
+      end
+    end
+
+    defp draw(ctx, _meta, nil), do: ctx
+
+    defp draw(ctx, meta, line) do
+      {ends, why} =
+        case line do
+          {:ok, ends} -> {ends, nil}
+          {:none, why} -> {[], why}
+        end
+
+      epoch = if is_integer(meta[:epoch]), do: meta.epoch
+      show(ctx, %{epoch: epoch, line: ends, why: why}, ctx.assigns.left)
+    end
+
+    defp show(ctx, now, left) do
+      if {now, left} != {ctx.assigns.now, ctx.assigns.left},
+        do: broadcast_event(ctx, "now", %{now: now, left: left})
+
+      assign(ctx, now: now, left: left)
     end
 
     # 0/1 or one-hot, as everywhere, and the -1/1 of the classic perceptron.
@@ -119,92 +171,12 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       end
     end
 
-    defp chart({{min1, max1}, {min2, max2}}) do
-      scale_x = [domain: [min1, max1], nice: false]
-      scale_y = [domain: [min2, max2], nice: false]
-
-      Vl.new(width: @side, height: @side, title: [text: "Decision boundary", anchor: :start])
-      |> Vl.layers([
-        Vl.new()
-        |> Vl.data(name: "points")
-        |> Vl.mark(:circle, opacity: 0.7)
-        |> Vl.encode_field(:x, "x1", type: :quantitative, scale: scale_x)
-        |> Vl.encode_field(:y, "x2", type: :quantitative, scale: scale_y)
-        |> Vl.encode_field(:color, "class", type: :nominal),
-        Vl.new()
-        |> Vl.data(name: "boundary")
-        |> Vl.mark(:line, color: "black", stroke_width: 2, clip: true)
-        |> Vl.encode_field(:x, "x1", type: :quantitative, scale: scale_x)
-        |> Vl.encode_field(:y, "x2", type: :quantitative, scale: scale_y)
-        |> Vl.encode_field(:order, "order", type: :quantitative),
-        # The epoch of the line, at the right of the title.
-        Vl.new()
-        |> Vl.data(name: "epoch")
-        |> Vl.mark(:text, align: :right, baseline: :bottom, x: @side, y: -8, color: "#666666")
-        |> Vl.encode_field(:text, "text")
-      ])
-    end
-
     # A column of one value still needs some width.
     defp extent(t) do
       {mn, mx} = {Nx.to_number(Nx.reduce_min(t)), Nx.to_number(Nx.reduce_max(t))}
       margin = if mx > mn, do: (mx - mn) * 0.1, else: max(abs(mx) * 0.1, 1.0)
       {mn - margin, mx + margin}
     end
-
-    defp event(s, meta, pid, w) do
-      case Follow.event(s.follow, meta, pid) do
-        {:leave, follow, nil} ->
-          %{s | follow: follow}
-
-        {:leave, follow, name} ->
-          note(%{s | follow: follow}, w, left: Follow.left_out(name, follow))
-
-        {:clear, follow} ->
-          for dataset <- ["boundary", "epoch"], do: clear(w.chart, dataset)
-          %{s | follow: follow} |> note(w, nothing: nil, left: nil) |> draw(meta, w)
-
-        {_, follow} ->
-          draw(%{s | follow: follow}, meta, w)
-      end
-    end
-
-    defp draw(s, %{type: :epoch} = meta, w) do
-      # The first epoch is 1.
-      if is_integer(meta[:epoch]),
-        do:
-          Kino.VegaLite.push(w.chart, %{text: "epoch #{meta.epoch + 1}"},
-            dataset: "epoch",
-            window: 1
-          )
-
-      case line(Tycho.Landscape.data(meta[:params]), w.layer, w.box) do
-        {:ok, segment} ->
-          Kino.VegaLite.push_many(w.chart, segment, dataset: "boundary", window: 2)
-          note(s, w, nothing: nil)
-
-        {:none, why} ->
-          clear(w.chart, "boundary")
-          note(s, w, nothing: why)
-      end
-    end
-
-    defp draw(s, _meta, _w), do: s
-
-    defp note(s, w, new) do
-      notes = Map.merge(s.notes, Map.new(new))
-      if notes != s.notes, do: say(w.frame, notes)
-      %{s | notes: notes}
-    end
-
-    defp say(frame, notes) do
-      case Enum.reject(notes.about ++ [notes.nothing, notes.left, notes.replaced], &is_nil/1) do
-        [] -> Kino.Frame.clear(frame)
-        texts -> Kino.Frame.render(frame, Kino.Markdown.new(Enum.join(texts, "\n\n")))
-      end
-    end
-
-    defp clear(chart, dataset), do: Kino.VegaLite.clear(chart, dataset: dataset)
 
     # The two ends of the line inside the chart, or why there is none.
     defp line(nil, _layer, _box), do: {:none, Tycho.Kino.Graph.nothing(%{map: nil}, nil)}
@@ -279,7 +251,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
 
       case ends do
         [{a1, a2}, {b1, b2}] ->
-          {:ok, [%{x1: a1, x2: a2, order: 0}, %{x1: b1, x2: b2, order: 1}]}
+          {:ok, [[a1, a2], [b1, b2]]}
 
         [] ->
           {:none,

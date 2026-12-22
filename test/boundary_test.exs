@@ -16,24 +16,30 @@ defmodule Tycho.Kino.BoundaryTest do
   defp epoch(run, epoch, params),
     do: Tycho.emit(%{}, %{type: :epoch, run: run, epoch: epoch, params: params})
 
-  defp data(%Kino.Layout{items: [chart, _]}, dataset),
-    do: Map.get(:sys.get_state(chart.pid).ctx.assigns.datasets, dataset, [])
+  # What a page gets.
+  defp page(widget) do
+    ref = widget.ref
+    send(widget.pid, {:connect, self(), %{origin: "test", ref: ref}})
+    assert_receive {:connect_reply, data, %{ref: ^ref}}
+    data
+  end
 
   defp line(widget),
-    do:
-      for(%{x1: a, x2: b} <- data(widget, "boundary"), do: {Float.round(a, 4), Float.round(b, 4)})
+    do: for([a, b] <- page(widget).now.line, do: {Float.round(a, 4), Float.round(b, 4)})
 
-  defp classes(widget), do: for(p <- data(widget, "points"), do: p.class)
+  defp classes(widget), do: for([_, _, class] <- page(widget).points, do: class)
 
-  defp said(%Kino.Layout{items: [_, notes]}),
-    do: notes |> Kino.Frame.get_items() |> Enum.map_join(" ", & &1.text)
+  defp said(widget) do
+    %{about: about, now: now, left: left} = page(widget)
+    Enum.join(about ++ Enum.reject([now.why, left], &is_nil/1), " ")
+  end
 
   test "the line where the sigmoid is a half, cut at the edges of the chart" do
     w = Boundary.new(x(), Nx.tensor([0, 0, 1, 1]), id: :boundary_line)
     # The points go from -2 to 2 and from -1 to 1, and the chart a tenth further.
     epoch("a", 0, weights([[1.0], [2.0]], [0.5]))
     assert line(w) == [{-2.4, 0.95}, {1.9, -1.2}]
-    assert data(w, "epoch") == [%{text: "epoch 1"}]
+    assert page(w).now.epoch == 0
 
     for {params, ends} <- [
           {weights([[1.0], [0.0]], [0.5]), [{-0.5, -1.2}, {-0.5, 1.2}]},
@@ -98,20 +104,21 @@ defmodule Tycho.Kino.BoundaryTest do
     assert said(w) =~ "b trains at the same time as a"
 
     Tycho.emit(%{}, %{type: :start, run: "a"})
-    assert {line(w), data(w, "epoch"), said(w)} == {[], [], ""}
+    assert {line(w), page(w).now.epoch, said(w)} == {[], nil, ""}
 
     Boundary.new(x(), y, id: :boundary_two)
-    assert said(w) =~ "id: :second"
+    page(w)
+    assert :sys.get_state(w.pid).ctx.assigns.tycho_replaced
     Tycho.stop(:boundary_two)
   end
 
   test "labels as 0 and 1, -1 and 1, a column or one-hot" do
     for {y, classes} <- [
-          {[0, 0, 1, 1], ~w(0 0 1 1)},
-          {[[0.0], [0.0], [1.0], [1.0]], ~w(0 0 1 1)},
-          {[[1, 0], [1, 0], [0, 1], [0, 1]], ~w(0 0 1 1)},
-          {[-1, -1, 1, 1], ~w(-1 -1 1 1)},
-          {[1, 1, 1, 1], ~w(1 1 1 1)}
+          {[0, 0, 1, 1], [0, 0, 1, 1]},
+          {[[0.0], [0.0], [1.0], [1.0]], [0, 0, 1, 1]},
+          {[[1, 0], [1, 0], [0, 1], [0, 1]], [0, 0, 1, 1]},
+          {[-1, -1, 1, 1], [-1, -1, 1, 1]},
+          {[1, 1, 1, 1], [1, 1, 1, 1]}
         ] do
       assert classes(Boundary.new(x(), Nx.tensor(y), id: :boundary_labels)) == classes
     end
@@ -136,12 +143,12 @@ defmodule Tycho.Kino.BoundaryTest do
   test "rows it does not draw are counted" do
     x = Nx.tensor([[:nan, 0.0], [-2.0, 1.0], [1.0, 0.5], [2.0, -1.0]])
     w = Boundary.new(x, Nx.tensor([0, 0, 1, 1]), id: :boundary_rows)
-    assert length(data(w, "points")) == 3
+    assert length(page(w).points) == 3
     assert said(w) =~ "1 of the 4 rows"
 
     many = Nx.iota({6000, 2}, type: :f32)
     w = Boundary.new(many, Nx.remainder(Nx.iota({6000}), 2), id: :boundary_rows)
-    assert length(data(w, "points")) == 5000
+    assert length(page(w).points) == 5000
     assert said(w) =~ "5000 of the 6000 rows"
     Tycho.stop(:boundary_rows)
   end

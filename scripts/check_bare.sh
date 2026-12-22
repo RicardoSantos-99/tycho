@@ -55,7 +55,7 @@ defmodule Bare.MixProject do
   use Mix.Project
   def project do
     [app: :bare, version: "0.1.0",
-     deps: [{:tycho, path: "$root"}, {:kino_vega_lite, "~> 0.1"}]]
+     deps: [{:tycho, path: "$root"}, {:kino, "~> 0.19"}]]
   end
 end
 EOF

@@ -1,204 +1,150 @@
-if Code.ensure_loaded?(Kino.VegaLite) do
+if Code.ensure_loaded?(Kino.JS.Live) do
   defmodule Tycho.Kino.LRFinder do
     @moduledoc """
     The chart of the learning-rate range test (`Tycho.LRFinder.run/3`), drawn while it
     runs: loss by learning rate on a log scale, raw (faint) and smoothed, with the
-    suggestion marked at the end: in green, or in gray when the loss did not clearly fall,
-    or was lowest at the end of the test (a rate that may diverge). Create it before
-    running the finder. It follows one test at a time: another that runs at the same time
-    is left out, and the chart says so.
+    suggestion marked at the end, on the curve it was read from (a moving average that does not
+    lag, in place of the live one): in green, or in gray when the loss did not clearly fall,
+    or was lowest at the end of the test (a rate that may diverge), with what to do about it.
+    Create it before running the finder. It follows one test at a time: another that runs at
+    the same time is left out, and the chart says so.
 
         Tycho.Kino.LRFinder.new()
+
+    A test of a training in Python (`tycho.find_lr`, with `pid=`) is drawn by it too.
 
     Options: `:run`, `:id` (default `:tycho_lr_finder`).
     """
 
-    alias VegaLite, as: Vl
+    use Kino.JS
+    use Kino.JS.Live
+    use Tycho.Kino.Assets, "lr_finder.js"
 
     @beside "Another range test runs at the same time and is not shown here: this chart " <>
               "follows one at a time."
 
-    @doc "Creates the widget and registers its listener."
+    @types [:lr_range_start, :lr_range, :lr_range_done]
 
+    @doc "Creates the widget and registers its listener."
     def new(opts \\ []) do
       Tycho.Args.options!(opts, ~w(run id)a, "Tycho.Kino.LRFinder.new/1")
-      id = Keyword.get(opts, :id, :tycho_lr_finder)
-      x = [field: "lr", type: :quantitative, title: "learning rate", scale: [type: :log]]
-
-      label = fn align, dx, side ->
-        Vl.new()
-        |> Vl.data(name: "marks")
-        |> Vl.transform(filter: "datum.side == '#{side}'")
-        |> Vl.mark(:text, align: align, dx: dx, y: 10, font_weight: :bold)
-        |> Vl.encode(:x, x)
-        |> Vl.encode_field(:text, "label")
-        |> Vl.encode_field(:color, "kind",
-          type: :nominal,
-          legend: nil,
-          scale: [domain: ["suggestion", "unclear"], range: ["#16a34a", "#9ca3af"]]
-        )
-      end
-
-      chart =
-        Vl.new(width: 600, height: 280, title: "Learning-rate range test")
-        |> Vl.layers([
-          Vl.new()
-          |> Vl.data(name: "points")
-          |> Vl.mark(:line, opacity: 0.25, color: "#4c78a8")
-          |> Vl.encode(:x, x)
-          |> Vl.encode_field(:y, "shown",
-            type: :quantitative,
-            title: "loss",
-            scale: [zero: false]
-          ),
-          Vl.new()
-          |> Vl.data(name: "points")
-          |> Vl.mark(:line, stroke_width: 2.5, color: "#4c78a8")
-          |> Vl.encode(:x, x)
-          |> Vl.encode_field(:y, "smooth", type: :quantitative)
-          |> Vl.encode(:tooltip, [
-            [field: "lr", type: :quantitative, title: "learning rate", format: ".2e"],
-            [field: "smooth", type: :quantitative, title: "loss (smoothed)", format: ".4f"],
-            [field: "loss", type: :quantitative, title: "loss", format: ".4f"]
-          ]),
-          Vl.new()
-          |> Vl.data(name: "marks")
-          |> Vl.mark(:rule, stroke_dash: [5, 4], stroke_width: 1.5)
-          |> Vl.encode(:x, x)
-          |> Vl.encode_field(:color, "kind",
-            type: :nominal,
-            title: nil,
-            scale: [domain: ["suggestion", "unclear"], range: ["#16a34a", "#9ca3af"]]
-          ),
-          # The label beside its rule, on the side with room for it.
-          label.(:left, 4, "right"),
-          label.(:right, -4, "left"),
-          # What the chart says of itself, at its bottom left, where the loss of the first
-          # rates is seldom.
-          Vl.new()
-          |> Vl.data(name: "notes")
-          |> Vl.mark(:text,
-            align: :left,
-            baseline: :top,
-            x: 6,
-            # Its three lines go down from here, and end above the axis.
-            y: 232,
-            line_break: "\n",
-            font_weight: :bold,
-            color: "#b45309"
-          )
-          |> Vl.encode_field(:text, "text")
-        ])
-        |> Kino.VegaLite.new()
-
-      # The process of the test it shows, whether it still runs, and whether it said that
-      # it leaves another out.
-      {:ok, shown} =
-        Kino.start_child({Agent, fn -> %{pid: nil, running: false, noted: false} end})
+      widget = Kino.JS.Live.new(__MODULE__, nil)
 
       Tycho.listen(
-        id,
+        Keyword.get(opts, :id, :tycho_lr_finder),
         fn
-          _, %{type: :lr_range_start} ->
-            me = self()
-
-            case Agent.get_and_update(shown, &start(&1, me)) do
-              :take ->
-                Kino.VegaLite.clear(chart, dataset: "points")
-                Kino.VegaLite.clear(chart, dataset: "marks")
-                Kino.VegaLite.clear(chart, dataset: "notes")
-
-              :note ->
-                Kino.VegaLite.push(chart, %{text: wrap(@beside)}, dataset: "notes")
-
-              :leave ->
-                :ok
-            end
-
-          m, %{type: :lr_range} ->
-            if Agent.get(shown, & &1.pid) == self(),
-              do:
-                Kino.VegaLite.push(chart, Map.take(m, ["lr", "loss", "smooth", "shown"]),
-                  dataset: "points"
-                )
-
-          _, %{type: :lr_range_done, result: r} ->
-            me = self()
-
-            if Agent.get_and_update(shown, &{&1.pid == me, done(&1, me)}),
-              do: Kino.VegaLite.push_many(chart, marks(r), dataset: "marks")
+          measurements, %{type: type} = meta when type in @types ->
+            Kino.JS.Live.cast(widget, {type, self(), measurements, meta})
 
           _, _ ->
             :ok
         end,
-        Keyword.take(opts, [:run]) ++
-          [
-            replaced: fn ->
-              Kino.VegaLite.push(chart, %{text: wrap(Tycho.Kino.Assets.replaced())},
-                dataset: "notes"
-              )
-            end
-          ]
+        Tycho.Kino.Assets.listening(widget, opts)
       )
 
-      chart
+      widget
     end
 
-    # Lines of about 90 characters, for the width of the chart.
-    # A test that starts while another one runs is left out (said once); otherwise it is
-    # the one shown.
-    defp start(%{running: true, pid: pid} = s, me) when pid != me do
-      cond do
-        not Process.alive?(pid) -> {:take, %{s | pid: me, noted: false}}
-        s.noted -> {:leave, s}
-        true -> {:note, %{s | noted: true}}
+    @impl true
+    def init(_, ctx) do
+      # The process of the test it shows, and whether it still runs.
+      {:ok, assign(ctx, pid: nil, running: false, range: nil, points: [], mark: nil, beside: nil)}
+    end
+
+    @impl true
+    def handle_connect(ctx), do: {:ok, view(ctx.assigns), ctx}
+
+    # A test that starts while another one runs is left out (said once); otherwise it is the
+    # one shown.
+    @impl true
+    def handle_cast({:lr_range_start, pid, _, meta}, ctx) do
+      a = ctx.assigns
+
+      if a.running and pid != a.pid and alive?(a.pid) do
+        ctx = assign(ctx, beside: @beside)
+        broadcast_event(ctx, "beside", @beside)
+        {:noreply, ctx}
+      else
+        range = for v <- [meta[:min], meta[:max]], is_number(v) and v > 0, do: v
+        range = if match?([_, _], range), do: range
+
+        ctx =
+          assign(ctx, pid: pid, running: true, range: range, points: [], mark: nil, beside: nil)
+
+        broadcast_event(ctx, "start", view(ctx.assigns))
+        {:noreply, ctx}
       end
     end
 
-    defp start(s, me), do: {:take, %{s | pid: me, running: true, noted: false}}
+    def handle_cast({_type, pid, _, _}, %{assigns: %{pid: shown}} = ctx) when pid != shown,
+      do: {:noreply, ctx}
 
-    defp done(%{pid: me} = s, me), do: %{s | running: false}
-    defp done(s, _me), do: s
+    def handle_cast({:lr_range, _pid, m, _meta}, ctx) do
+      point = for k <- ~w(lr loss smooth shown), do: number(m[k])
 
-    defp wrap(text) do
-      text
-      |> String.split(" ")
-      |> Enum.chunk_while(
-        "",
-        fn word, line ->
-          cond do
-            line == "" -> {:cont, word}
-            String.length(line) + 1 + String.length(word) > 90 -> {:cont, line, word}
-            true -> {:cont, line <> " " <> word}
-          end
-        end,
-        &{:cont, &1, ""}
-      )
-      |> Enum.join("\n")
+      if hd(point) do
+        broadcast_event(ctx, "point", %{n: length(ctx.assigns.points), point: point})
+        {:noreply, assign(ctx, points: [point | ctx.assigns.points])}
+      else
+        {:noreply, ctx}
+      end
+    end
+
+    def handle_cast({:lr_range_done, _pid, _, meta}, ctx) do
+      mark = mark(meta[:result] || %{})
+      broadcast_event(ctx, "done", mark)
+      {:noreply, assign(ctx, running: false, mark: mark)}
+    end
+
+    defp view(a) do
+      %{
+        points: Enum.reverse(a.points),
+        range: a.range,
+        mark: a.mark,
+        running: a.running,
+        beside: a.beside
+      }
     end
 
     @doc false
-    def marks(%{suggestion: nil}), do: []
+    # What the result says, for the chart and the line above it.
+    def mark(result) do
+      suggestion = number(result[:suggestion])
 
-    def marks(%{suggestion: lr} = result) do
-      {kind, label} =
+      {kind, label, text} =
         cond do
-          result[:clear] == false -> {"unclear", "no clear fall: the suggestion is chance"}
-          result[:lowest_at_end] -> {"unclear", "lowest at the end: #{fmt_lr(lr)} may diverge"}
-          true -> {"suggestion", "suggested #{fmt_lr(lr)}"}
+          suggestion == nil ->
+            {"none", nil, "The test has no suggestion: the loss was a number at too few rates."}
+
+          result[:clear] == false ->
+            {"unclear", "no clear fall",
+             "The loss did not fall by more than the noise from batch to batch, so the suggestion " <>
+               "(#{fmt(suggestion)}) is chance. More steps tell more, or a larger maximum rate; if " <>
+               "the loss rose from the first rates, a smaller minimum."}
+
+          result[:lowest_at_end] ->
+            {"unclear", "#{fmt(suggestion)} may diverge",
+             "The loss was at its lowest at the end of the test, which did not see where the rates " <>
+               "are too big: a training at #{fmt(suggestion)} may diverge. Take a smaller one, or " <>
+               "test up to a larger rate."}
+
+          true ->
+            {"suggestion", "suggested #{fmt(suggestion)}",
+             "Suggested: #{fmt(suggestion)}, a tenth of the rate of the lowest loss."}
         end
 
-      [%{lr: lr, kind: kind, label: label, side: side(lr, result[:points])}]
+      steepest = if kind == "suggestion", do: number(result[:steepest])
+      text = if steepest, do: "#{text} It fell fastest at #{fmt(steepest)}.", else: text
+      # The live curve lags: the lowest loss is not where it has its own.
+      curve = for {lr, loss} <- Tycho.LRFinder.curve(result[:points] || []), do: [lr, loss]
+      %{lr: suggestion, kind: kind, label: label, text: text, curve: curve}
     end
 
-    # Right of the rule, unless it is in the last third of the rates shown.
-    defp side(lr, [_, _ | _] = points) do
-      {low, high} = points |> Enum.map(&:math.log10(&1.lr)) |> Enum.min_max()
-      if high > low and (:math.log10(lr) - low) / (high - low) > 2 / 3, do: "left", else: "right"
-    end
+    defp number(v), do: if(is_number(v), do: v)
+    defp fmt(lr), do: :erlang.float_to_binary(lr / 1, [{:scientific, 1}])
 
-    defp side(_, _), do: "right"
-
-    defp fmt_lr(lr), do: :erlang.float_to_binary(lr / 1, [{:scientific, 1}])
+    # That of another node is taken as alive: it says when it ends.
+    defp alive?(pid) when node(pid) == node(), do: Process.alive?(pid)
+    defp alive?(_), do: true
   end
 end
