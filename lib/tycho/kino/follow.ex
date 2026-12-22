@@ -11,12 +11,28 @@ defmodule Tycho.Kino.Follow do
   # another process with the name of the one followed, while that one trains, is a second
   # training, left out as well.
   #
+  # A loop written by hand may never say that it starts: it is another training when its epochs
+  # or, once one has ended, its steps go back.
+  #
   # One that starts after the one followed ended takes its place: the earlier ones are kept by
   # name in `before`, for a widget to say that it shows the latest (a recording replayed, or
   # several trainings in a row).
 
   @doc "Nothing followed yet."
-  def new, do: %{run: nil, pid: nil, active: false, left: [], twins: [], before: []}
+  def new do
+    %{
+      run: nil,
+      pid: nil,
+      active: false,
+      left: [],
+      twins: [],
+      before: [],
+      # Whether it said that it starts, and its last step and epoch.
+      started: false,
+      step: nil,
+      epoch: nil
+    }
+  end
 
   @doc """
   What to do with an event that `pid` sent:
@@ -58,15 +74,35 @@ defmodule Tycho.Kino.Follow do
         {:leave, %{f | left: Enum.uniq([run | f.left])}, if(new, do: name(run))}
 
       type == :start and same and goes_on?(meta) ->
-        {:goes_on, %{f | pid: pid, active: true}}
+        {:goes_on, at(%{f | pid: pid, active: true, started: true}, meta)}
 
-      type == :start or not same ->
-        {:clear, %{new() | run: run, pid: pid, active: true, before: before(f, run)}}
+      type == :start or not same or again?(f, meta) ->
+        f = %{new() | run: run, pid: pid, active: true, before: before(f, run)}
+        {:clear, at(%{f | started: type == :start}, meta)}
 
       true ->
-        {:keep, %{f | pid: pid}}
+        {:keep, at(%{f | pid: pid}, meta)}
     end
   end
+
+  defp at(f, %{type: :start} = meta), do: %{f | step: meta[:step], epoch: meta[:epoch]}
+  defp at(f, meta), do: %{f | step: meta[:step] || f.step, epoch: meta[:epoch] || f.epoch}
+
+  @doc """
+  Whether an event is of another training than the one it has the name of, which did not say
+  that it starts. `seen` is that one: whether it is `:active` (has not ended) and `:started`
+  (said so), and its last `:step` and `:epoch`. The steps alone do not tell while it is active:
+  a loop may count them from 1 in each epoch.
+  """
+  def again?(seen, meta) do
+    cond do
+      seen.active and seen.started -> false
+      back?(meta[:epoch], seen.epoch) -> true
+      true -> not seen.active and back?(meta[:step], seen.step)
+    end
+  end
+
+  defp back?(now, last), do: is_integer(now) and is_integer(last) and now < last
 
   defp before(%{pid: nil} = f, _run), do: f.before
   defp before(f, run), do: before(f.before, f.run, run)

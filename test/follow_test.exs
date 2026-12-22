@@ -114,4 +114,34 @@ defmodule Tycho.Kino.FollowTest do
       assert Follow.left_out({:twin, run}, f) =~ "trains twice at the same time"
     end
   end
+
+  test "a second training that does not say it starts is told by where it goes back" do
+    a = process()
+    step = fn step, epoch -> {[type: :step, step: step, epoch: epoch], a} end
+    epoch = fn n -> {[type: :epoch, epoch: n], a} end
+    done = {[type: :done], a}
+    start = {[type: :start], a}
+    what = fn list -> Follow.new() |> events(list) |> elem(0) end
+
+    # Once one has ended, by its steps or its epochs.
+    assert what.([start, step.(40, 0), done, step.(5, nil)]) == [:clear, :keep, :keep, :clear]
+    assert what.([start, epoch.(0), epoch.(1), done, epoch.(0)]) |> List.last() == :clear
+    # What is said of it after its end (its result on the test set) is still of it.
+    assert what.([start, step.(40, 0), epoch.(0), done, epoch.(0)]) |> List.last() == :keep
+    assert what.([start, step.(40, 0), done, step.(40, 0)]) |> List.last() == :keep
+
+    # One that never says it starts nor ends: a cell evaluated again.
+    assert what.([epoch.(0), epoch.(1), epoch.(0)]) == [:clear, :keep, :clear]
+    # Steps counted from 1 in each epoch are not another training.
+    assert what.([step.(1, 0), step.(9, 0), epoch.(0), step.(1, 1)]) == [
+             :clear,
+             :keep,
+             :keep,
+             :keep
+           ]
+
+    assert what.([step.(1, nil), step.(9, nil), step.(1, nil)]) == [:clear, :keep, :keep]
+    # One that said so is one until it says another.
+    assert what.([start, epoch.(1), epoch.(0)]) == [:clear, :keep, :keep]
+  end
 end

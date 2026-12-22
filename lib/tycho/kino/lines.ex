@@ -112,6 +112,8 @@ defmodule Tycho.Kino.Lines do
       hyper: %{},
       modes: state.modes,
       status: "training",
+      # Whether it said that it starts.
+      announced: meta[:type] == :start,
       started: at,
       # The last step and the last epoch (from 1), and how many epochs came.
       step: nil,
@@ -181,6 +183,7 @@ defmodule Tycho.Kino.Lines do
       | key: state.next,
         lines: lines,
         status: "training",
+        announced: true,
         health: Tycho.Health.new([]),
         # Its clock goes on from there, without the time in between.
         started: at - (t || run.last_t || 0),
@@ -258,8 +261,25 @@ defmodule Tycho.Kino.Lines do
   end
 
   defp run(state, name, meta, at) do
-    state = if is_map_key(state.runs, name), do: state, else: add(state, name, meta, at)
+    state =
+      case state.runs[name] do
+        nil -> add(state, name, meta, at)
+        run -> if again?(run, meta), do: state |> drop(name) |> add(name, meta, at), else: state
+      end
+
     {state, told(state.runs[name], meta)}
+  end
+
+  # Another training of that name, that did not say it starts.
+  defp again?(run, meta) do
+    seen = %{
+      active: run.status == "training",
+      started: run.announced,
+      step: run.step,
+      epoch: run.epoch && run.epoch - 1
+    }
+
+    Tycho.Kino.Follow.again?(seen, meta)
   end
 
   ## What they report

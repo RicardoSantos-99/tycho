@@ -74,6 +74,8 @@
   training was resumed from a checkpoint (`resume_from_checkpoint=`).
 * `Tycho.diagnose/2` on a recording reads the predictions it has: it said "Nothing serious found"
   of a classifier whose report showed that it was overconfident. `Tycho.Predictions.read/2` takes
+* A training that never says it starts (a loop by hand that sends only its epochs), run after
+  another one, was drawn over it. Its epochs going back now tell it, in every widget.
   a run of `Tycho.Runs.list/2` too.
 * The charts of the report have a log scale, on from the start when the first values of a loss are
   so far above the rest that it would be drawn as a flat line. On a log scale, there and in Curves

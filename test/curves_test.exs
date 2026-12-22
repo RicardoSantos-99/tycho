@@ -125,6 +125,25 @@ defmodule Tycho.Kino.CurvesTest do
     Tycho.stop(:curves_test)
   end
 
+  test "a loop by hand run after a training, both without a name and it without a start" do
+    curves = Curves.new(id: :curves_test)
+    compare = Tycho.Kino.Compare.new(id: :compare_curves_test, metrics: ["loss", "error"])
+    Tycho.emit(%{}, %{type: :start, epochs: 1})
+    for s <- 1..8, do: Tycho.emit(%{"loss" => 1.0 / s}, %{type: :step, step: s, epoch: 0})
+    Tycho.emit(%{}, %{type: :done})
+
+    for s <- 1..3, do: Tycho.emit(%{"error" => 0.1 * s}, %{type: :step, step: s})
+
+    for widget <- [curves, compare] do
+      assert [%{step: 3, status: "training"}] = connect(widget).runs
+      assert Enum.map(values(widget, "unnamed", :step, "error"), &elem(&1, 0)) == [1, 2, 3]
+      assert values(widget, "unnamed", :step, "loss") == []
+    end
+
+    Tycho.stop(:curves_test)
+    Tycho.stop(:compare_curves_test)
+  end
+
   test "NaN is no point of the curve, and is the last value" do
     widget = Curves.new(id: :curves_test)
     Tycho.emit(%{}, %{type: :start, run: "r", epochs: 1})
