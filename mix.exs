@@ -118,6 +118,7 @@ defmodule Tycho.MixProject do
           Tycho.Data,
           Tycho.Diagnosis,
           Tycho.Examples,
+          Tycho.Forecast,
           Tycho.Health,
           Tycho.LRFinder,
           Tycho.Performance,

@@ -33,7 +33,8 @@ defmodule Tycho.Kino do
   `Tycho.Kino.Examples` (the hard and forgotten examples), `Tycho.Kino.Slices` (groups
   where errors concentrate), `Tycho.Kino.Calibration` (whether its confidence can be
   trusted), `Tycho.Kino.Threshold` (from which probability on to answer yes),
-  `Tycho.Kino.Regression` (a numeric target), `Tycho.Kino.Samples` (what it produces).
+  `Tycho.Kino.Regression` (a numeric target), `Tycho.Kino.Forecast` (what comes next in a
+  series), `Tycho.Kino.Samples` (what it produces).
 
   **Before training and between runs.** `Tycho.Kino.Data` (the data, checked),
   `Tycho.Kino.LRFinder` (the learning-rate range test), `Tycho.Kino.Compare` (runs

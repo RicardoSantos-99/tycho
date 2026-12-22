@@ -18,6 +18,16 @@
 
   The options they had are the same. `new/1` returns the widget, where it returned a layout of
   charts.
+* **A panel for forecasts**, `Tycho.Kino.Forecast`, and `Tycho.Forecast` without a notebook: for a model
+  that predicts the next values of a series:
+  * its error at each step ahead and at each epoch, its forecasts over the actual values, and one
+    forecast at a time, with what was known when it was made;
+  * the comparison with answers that need no model: the last value, the value of a season before
+    (its length is found), or a forecast you give. A difference is claimed only when it is larger
+    than chance makes with windows that overlap;
+  * in words, inputs that have the answer, a model that repeats the last value, errors that lean
+    to one side, drift, or come back at the same point of the season. They are in
+    `Tycho.Kino.Diagnosis` too.
 * **No widget needs `kino_vega_lite` any more**: `{:kino, "~> 0.19"}` is enough. `Tycho.Kino.LRFinder` and
   `Tycho.Kino.Boundary`, the last two that did, are panels of their own. The finder draws, once
   the test is over, the curve its suggestion was read from, and shows the test to a page opened midway.

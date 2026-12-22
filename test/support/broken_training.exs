@@ -58,6 +58,7 @@ defmodule Tycho.BrokenTraining do
       {:conv_graph, :conv, &W.Graph.new(conv, &1)},
       {:conv_histograms, :conv, &W.Histograms.new(conv, &1)},
       {:regression, :number, &W.Regression.new(number, xd, t, &1)},
+      {:forecast, :number, &W.Forecast.new(number, xd, t, &1)},
       {:number_slices, :number, &W.Slices.new(number, xd, t, &1)},
       {:number_attribution, :number, &W.Attribution.new(number, xd, [task: :regression] ++ &1)},
       {:number_embeddings, :number, &W.Embeddings.new(number, xd, t, &1)},

@@ -252,6 +252,18 @@ defmodule Tycho.BrowserTest do
     near_x = near_x |> Nx.dot(Nx.tensor(waves)) |> Nx.reshape({500, 8, 8, 1})
     near_test = Nx.concatenate([Nx.add(near_x[3..3], 0.5), Nx.multiply(near_x[8..8], 3)])
 
+    # A series that repeats every twelve hours, in windows of 24 hours and the next three.
+    series = for k <- 0..199, do: 5 + 2 * :math.sin(k * :math.pi() / 6) + rem(k * k, 7) / 10
+    windows = Enum.chunk_every(series, 27, 1, :discard)
+    cast_x = windows |> Enum.map(&Enum.take(&1, 24)) |> Nx.tensor()
+    cast_y = windows |> Enum.map(&Enum.drop(&1, 24)) |> Nx.tensor()
+
+    cast_times =
+      for i <- 0..(length(windows) - 1), do: DateTime.from_unix!(1_700_000_000 + i * 3600)
+
+    cast_model = Axon.input("x", shape: {nil, 24}) |> Axon.dense(3)
+    cast_one = Axon.input("x", shape: {nil, 24}) |> Axon.dense(1)
+
     others = [
       threshold_two:
         K.Threshold.new(text_model, tx, ty, classes: tc, id: id.(:threshold_two), run: "tx"),
@@ -298,6 +310,17 @@ defmodule Tycho.BrowserTest do
           id: id.(:regression),
           run: "r"
         ),
+      # A series of a day of 12 steps, three steps ahead.
+      forecast:
+        K.Forecast.new(cast_model, cast_x, cast_y,
+          times: cast_times,
+          target: "<b>rides</b>",
+          id: id.(:forecast),
+          run: "fc"
+        ),
+      # One step ahead, and nothing known of when.
+      forecast_plain:
+        K.Forecast.new(cast_one, cast_x, cast_y[[.., 0]], id: id.(:forecast_plain), run: "fc1"),
       data_regression: K.Data.new(x, reg_y, test: {x[0..29], reg_y[0..29]}),
       conv:
         K.Conv.new(conv_model, conv_x,
@@ -390,7 +413,9 @@ defmodule Tycho.BrowserTest do
     for {m, template, run} <- [
           {img_model, {1, 28, 28, 1}, "g"},
           {res_model, {1, 6, 6, 1}, "res"},
-          {many_model, {1, 2}, "many"}
+          {many_model, {1, 2}, "many"},
+          {cast_model, {1, 24}, "fc"},
+          {cast_one, {1, 24}, "fc1"}
         ] do
       {init_fn, _} = Axon.build(m, seed: 0)
       params = init_fn.(Nx.template(template, :f32), Axon.ModelState.empty()).data
@@ -508,7 +533,8 @@ defmodule Tycho.BrowserTest do
     # The widgets that follow a training did receive its events, and show them.
     for kind <-
           (Keyword.keys(training ++ texts ++ many_classes) -- [:samples]) ++
-            [:regression, :text_regression, :seeds, :graph_image, :graph_map] do
+            [:regression, :text_regression, :seeds, :graph_image, :graph_map] ++
+            [:forecast, :forecast_plain] do
       live = result["widgets"]["#{kind}-live"]
       assert live["events"] > 0, "#{kind} got no events"
       refute live["waiting"], "#{kind} got its events but still waits: #{live["content"]}"
@@ -524,6 +550,8 @@ defmodule Tycho.BrowserTest do
     content = &result["widgets"]["#{&1}-last"]["content"]
     assert content.(:many_confusion) =~ "Most often confused"
     for kind <- [:many_confusion, :many_embeddings], do: assert(content.(kind) =~ "<b>zero</b>")
+    assert content.(:forecast) =~ ~r/Forecast of <b>rides<.b>.*the value 12 hours before/
+    assert content.(:forecast_plain) =~ "1 step ahead"
     assert content.(:data_near) =~ "Test images almost the same as a training one"
     tab = &result["widgets"]["#{&1}-last"]["tabs"][&2]
     assert tab.(:data_near, "dups") =~ "2 test images (100.0%) are almost the same"
@@ -640,6 +668,7 @@ defmodule Tycho.BrowserTest do
         refute says.(kind, page) =~ "No slice found"
       end
 
+      assert says.(:forecast, page) =~ "No error to measure: the predictions of this epoch"
       assert says.(:regression, page) =~ "No errors to list: no prediction of the last epoch"
     end
   end
@@ -1172,6 +1201,7 @@ defmodule Tycho.BrowserTest do
       graph: {K.Graph.new(model, o.("graph")), model},
       histograms: {K.Histograms.new(model, o.("histograms")), model},
       regression: {K.Regression.new(line, x, x[[.., 0]], o.("regression")), line},
+      forecast: {K.Forecast.new(line, x, x[[.., 0]], o.("forecast")), line},
       samples: {K.Samples.new(&Axon.predict(model, &1, x[0..1]), o.("samples")), model},
       slices: {K.Slices.new(model, x, y, [features: ["a", "b"]] ++ o.("slices")), model},
       threshold: {K.Threshold.new(model, x, y, [class: 1] ++ o.("threshold")), model}

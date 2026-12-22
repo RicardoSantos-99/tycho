@@ -121,44 +121,73 @@ is nearer the middle of the possible values than their average, and a long tail 
 below. The widget measures both, and when only the inverse is off it says so, with the
 factor that puts the average right.
 
-### Several numbers a row: a forecast
+### Several numbers a row
 
-A model that says the next 24 hours has 24 outputs, and `y` a column for each. The widget
+A model may say several numbers for each row, and `y` then has a column for each. The widget
 looks at one of them in detail, `output:` (the first, 0, when it is not given), and names it in
-its title and in each finding. "R² by output" draws how well each is predicted, so that a good
-first hour does not hide a bad last one, and a finding warns when some of them are no better
-than always saying the average. For the last hour in detail:
+its title and in each finding. "R² by output" draws how well each is predicted, and a finding
+warns when some of them are no better than always saying the average.
 
-```elixir
-Tycho.Kino.Regression.new(model, x_val, y_val, output: 23, target: "24 h ahead", id: :last_hour)
-```
-
-`Tycho.Kino.Slices` also takes `output:`. To find where the whole forecast fails, give it one
-error per row, the mean over the hours:
+`Tycho.Kino.Slices` also takes `output:`. To find where the whole row fails, give it one error
+per row:
 
 ```elixir
 errors = predictions |> Nx.subtract(y_val) |> Nx.abs() |> Nx.mean(axes: [1])
 Tycho.Slices.from_errors(errors, x_val, by: [{"starts at", hours}], metric: "mean absolute error")
 ```
 
-An R² compares with always saying the average, which is easy to beat with a series. The
-answers to beat are the value of the hour before, of the same hour yesterday, and of the same
-hour last week. `Tycho.Versus` tells whether the model wins, and where, from the errors of
-each on the same rows. Windows that overlap, and days that follow each other, are not
-independent, so say which go together:
+When those numbers are the next values of a series, there is a panel for them.
+
+## A forecast
 
 ```elixir
-error = fn p -> p |> Nx.subtract(y_val) |> Nx.abs() |> Nx.mean(axes: [1]) end
-
-Tycho.Versus.compare([last_week: error.(last_week), model: error.(predictions)],
-  x: x_val,
-  group: weeks
-)
+Tycho.Kino.Forecast.new(model, x_val, y_val, times: times, target: "rides")
 ```
 
-It matters: a network that said the bikes rented in the next 24 hours won over the same hour of
-the week before by a clear margin with each of 1105 windows counted alone, and by one that
-chance could explain with the 21 weeks they are of.
+Each row of `y_val` has the next values of the series (`{rows, steps}`), and the rows are in the
+order of time. `times:` is optional: when the first step of each row is.
+
+![A forecast of bike rentals: its error by hour ahead and by epoch, and its forecasts over the actual values](images/forecast.png)
+
+An R² compares with always saying the average, which is easy to beat with a series. The panel
+compares with what is not: **the last value** known, and **the value of a season before** (a day,
+a week), whose length it finds by itself. They are the dashed lines. In the picture, a
+convolutional network says the bikes rented in each of the next 24 hours. Its lines look right,
+and its error is 10% below that of repeating the week before, but with these five months chance
+alone could make that difference, and the panel says so.
+
+* **Error by step ahead**: a click chooses the step for the chart below it.
+* **Error by epoch**: the epoch from which the model beats the answers without one.
+* **Predicted and actual** over time, at that step ahead. Drag to zoom in; a click chooses a
+  forecast.
+* **One forecast**: what was known, what was predicted, what came. "Largest error" goes to the
+  worst one.
+
+And it says in words what stands out: inputs that already have the answer (windows off by one), a
+model that only repeats the last value, errors that lean to one side, drift with time, or come
+back at the same hour of the week. Windows that overlap are nearly the same forecast, so its
+margins are those of blocks of rows, not of each row counted alone: `Tycho.Forecast` has how they
+were measured.
+
+The values before each forecast come from `y` and `x`, when the rows follow one another or a
+column of `x` is the past of the target. If they are not found, the panel says so: give `past:`,
+or `every:` (the steps from a row to the next). `against:` adds a forecast of yours to beat:
+
+```elixir
+Tycho.Kino.Forecast.new(model, x_val, y_val, past: x_val[[.., .., 0]], against: [agency: agency])
+```
+
+Without a notebook, with predictions you already have:
+
+```elixir
+r = Tycho.Forecast.find(predictions, y_test, x: x_test, times: times)
+r.by_step    # the mean absolute error at each step ahead
+r.against    # the same, of the answers that need no model
+r.findings
+```
+
+To compare two models, `Tycho.Versus` with the errors of each on the same rows, and `group:` to
+say which rows go together (the week of each, when the windows overlap).
 
 ## Without a notebook
 

@@ -84,7 +84,7 @@ defmodule Tycho.Regression do
     * `:output`: which column of the model's output (and of `y`) is the target, when
       there are several (default 0, the first). One is looked at in detail, and the R² of each
       is in the metrics, as `:r2_by_output`: of a forecast of the next 24 hours, one for each
-      hour ahead;
+      hour ahead (`Tycho.Forecast` is for those);
     * `:inverse`: a function applied to the predictions and the targets before
       anything is measured, to undo a transformation of the target
       (`&Nx.exp/1` for a log, `&Nx.add(Nx.multiply(&1, sd), mean)` for a standardized
