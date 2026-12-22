@@ -232,28 +232,21 @@ loss.
 
 ### Of a score that is no probability
 
-A network trained to copy its input, on nothing but normal payments (an autoencoder), copies the
-odd ones badly: the error of each row is a detector of frauds that never saw one. That error is
-no probability, and a number above 1 is read as a logit, which it is not either: every payment
-would be a fraud. `error / (error + 1)` is between 0 and 1, in the same order:
+An error or a distance also puts the rows in order, and is no probability: a number above 1 is read
+as a logit, which it is not either, and every row would be a yes. `score / (score + 1)` is between 0
+and 1, in the same order:
 
 ```elixir
-error = fn x ->
-  Axon.predict(model, state, x) |> Nx.subtract(x) |> Nx.pow(2) |> Nx.mean(axes: [1])
-end
+between = fn score -> Nx.divide(score, Nx.add(score, 1)) end
 
-suspicion = fn x -> e = error.(x); Nx.divide(e, Nx.add(e, 1)) end
-
-best = Tycho.Threshold.choose(suspicion.(x_val), y_val, recall: 0.8)
-Tycho.Threshold.at(suspicion.(x_test), y_test, best.threshold)
-best.threshold / (1 - best.threshold)   # the same threshold, as an error
+best = Tycho.Threshold.choose(between.(score_val), y_val, recall: 0.8)
+Tycho.Threshold.at(between.(score_test), y_test, best.threshold)
+best.threshold / (1 - best.threshold)   # the same threshold, as a score
 ```
 
-Trained for 6 epochs on 199,000 of the normal payments, it finds 46 of the 57 frauds of the
-validation set with 527 false alarms, from an error of 3.7 on, and 62 of the 70 of the test set
-with 570. Its average precision there is 0.20, against 0.88 for the network above that was shown
-the frauds: this is for when there are no examples of them. For the widget, give a function in
-place of the model: `fn params, x -> ... end` with the same arithmetic.
+For the widget, give a function in place of the model: `fn params, x -> ... end` with the same
+arithmetic. The error of a network that copies its input has a panel of its own,
+`Tycho.Kino.Anomaly`: see [Rows that are not like the others](what_is_it_getting_wrong.md#rows-that-are-not-like-the-others).
 
 ## A model with one answer
 

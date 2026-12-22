@@ -40,6 +40,17 @@
     callback of the Hugging Face Trainer), without the model: `Tycho.Kino.Labels.new(run: "films")`,
     and in the report of a recording. Each epoch gets the `validation_f1` and the
     `validation_average_precision`.
+* **A panel for anomalies**, `Tycho.Kino.Anomaly`, and `Tycho.Anomaly` without a notebook: for a model
+  that copies its input (an autoencoder), on tables, series and images:
+  * the error of each row, with a threshold to drag, and what it flags. It is chosen by a goal, or
+    by how many rows can be looked at when no anomaly is known;
+  * which columns are copied and which are not, and the rows copied worst, each with the values
+    that do not fit next to their copies;
+  * with some anomalies at hand, how well they come first at each epoch, next to an answer that
+    needs no model: how far each row is from the mean;
+  * in words, anomalies that do not come first, or that the distance from the mean tells as well;
+    rows that make no sense (each column shuffled, `Tycho.Anomaly.shuffle/1`) copied as well as
+    the real ones; an error that is of one column. They are in `Tycho.Kino.Diagnosis` too.
 * **Several labels a row** (columns of 0 and 1, more than one of them 1):
   * `Tycho.Data` looks at them: labels that no training row has, that all have, that are always in
     the same rows, too rare, or missing from the test set; shares that differ between train and

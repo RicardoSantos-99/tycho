@@ -139,6 +139,47 @@ model
 )
 ```
 
+## Rows that are not like the others
+
+A network trained to copy its input, on nothing but normal payments (an autoencoder), copies the
+odd ones badly. The error of each row finds frauds, faults or odd pictures with no example of one:
+
+```elixir
+Tycho.Kino.Anomaly.new(model, x_val, features: names)
+Tycho.Kino.Anomaly.new(model, x_val, features: names, anomalies: fraud_val)
+```
+
+![Anomalies](images/anomaly.png)
+
+It has the error of each row and a threshold to drag, how much of the error is of each column, and
+the rows copied worst, each with the values that do not fit. `x` can be a table, a series or images.
+
+With a few known anomalies (the second line), it says how well they come first, next to an answer
+that needs no model: how far each row is from the mean. On these 57 frauds among 42 721 payments the
+two are level (AUC 0.95 both), and the panel says so: the frauds are values far from the usual.
+
+Without any, `Tycho.Anomaly.shuffle/1` asks whether the model learned what ties the columns. It
+gives each column the values of other rows, and a model that learned it copies those rows worse:
+
+```elixir
+copies = Axon.predict(model, state, x_val)
+shuffled = Axon.predict(model, state, Tycho.Anomaly.shuffle(x_val))
+Tycho.Anomaly.findings(copies, x_val, shuffled: shuffled)
+```
+
+The panel does this by itself on tables. To choose a threshold on the validation set and measure
+it on the test set:
+
+```elixir
+best = Tycho.Anomaly.measure(copies, x_val, anomalies: fraud_val, recall: 0.8)
+
+Axon.predict(model, state, x_test)
+|> Tycho.Anomaly.measure(x_test, anomalies: fraud_test, threshold: best.threshold)
+```
+
+From an error of 3.69 on, it finds 46 of the 57 frauds with 527 false alarms, and in the test set
+62 of the 70 with 571.
+
 ## One example in every widget
 
 Give the widgets the same tensor and they are linked (`Tycho.Selection`): an example

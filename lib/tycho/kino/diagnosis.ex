@@ -9,7 +9,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     It reads the training's events itself for the health checks (`Tycho.Health`) and
     the timing (`Tycho.Performance`), and gathers what the other analyses report:
     `Tycho.Kino.Calibration`, `Tycho.Kino.Regression`, `Tycho.Kino.Forecast`,
-    `Tycho.Kino.Labels`, `Tycho.Kino.Slices`, their trackers, and whatever calls `Tycho.Diagnosis.report/3`. Each finding says where it
+    `Tycho.Kino.Labels`, `Tycho.Kino.Anomaly`, `Tycho.Kino.Slices`, their trackers, and whatever calls `Tycho.Diagnosis.report/3`. Each finding says where it
     comes from, as of which epoch, and which widget shows it.
 
     With `:on`, findings act on the training when they appear: keep a checkpoint, lower

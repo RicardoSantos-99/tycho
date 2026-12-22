@@ -114,6 +114,7 @@ defmodule Tycho.MixProject do
         ],
         Widgets: [~r/^Tycho\.Kino\./],
         Analysis: [
+          Tycho.Anomaly,
           Tycho.Calibration,
           Tycho.Data,
           Tycho.Diagnosis,

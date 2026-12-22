@@ -124,7 +124,7 @@ defmodule Tycho.Predict do
       "One number a row, none below 0 and some above 1: an error or a distance? They are read " <>
         "as logits, which answer class 1 from 0 on, so every row is of class 1. Give " <>
         "score / (score + 1), which is between 0 and 1 in the same order. A threshold t is " <>
-        "then a score of t / (1 - t)."
+        "then a score of t / (1 - t). For a model that copies its input, see Tycho.Anomaly."
 
   @doc false
   # `fn params, x -> output end`, in batches, as the model gives it. `rows` are the indices

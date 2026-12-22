@@ -269,6 +269,12 @@ defmodule Tycho.BrowserTest do
     several_y = Nx.greater(several_x[[.., 0..2]], Nx.tensor([[0.0, 0.8, 1.2]]))
     several = Axon.input("x", shape: {nil, 4}) |> Axon.dense(3, activation: :sigmoid)
 
+    # Models that copy their input, of columns, of a series and of images.
+    copier = Axon.input("x", shape: {nil, 4}) |> Axon.dense(2) |> Axon.dense(4)
+    copies_steps = Axon.input("x", shape: {nil, 12, 2}) |> Axon.dense(3) |> Axon.dense(2)
+    copies_images = Axon.input("x", shape: {nil, 6, 6, 1}) |> Axon.dense(2) |> Axon.dense(1)
+    {steps_x, _} = Nx.Random.normal(Nx.Random.key(4), shape: {30, 12, 2})
+
     others = [
       threshold_two:
         K.Threshold.new(text_model, tx, ty, classes: tc, id: id.(:threshold_two), run: "tx"),
@@ -333,6 +339,20 @@ defmodule Tycho.BrowserTest do
           id: id.(:labels),
           run: "lb"
         ),
+      anomaly:
+        K.Anomaly.new(copier, several_x,
+          anomalies: Nx.greater(several_x[[.., 0]], 1.2),
+          features: ["<b>amount</b>", "hour", "days", "age"],
+          id: id.(:anomaly),
+          run: "an"
+        ),
+      anomaly_steps:
+        K.Anomaly.new(copies_steps, steps_x,
+          features: ["<b>pump</b>", "valve"],
+          id: id.(:anomaly_steps),
+          run: "ans"
+        ),
+      anomaly_images: K.Anomaly.new(copies_images, conv_x, id: id.(:anomaly_images), run: "ani"),
       data_labels:
         K.Data.new(several_x, several_y, classes: ["<b>dog</b>", "car", "tree"], samples: 100),
       data_regression: K.Data.new(x, reg_y, test: {x[0..29], reg_y[0..29]}),
@@ -430,7 +450,10 @@ defmodule Tycho.BrowserTest do
           {many_model, {1, 2}, "many"},
           {cast_model, {1, 24}, "fc"},
           {cast_one, {1, 24}, "fc1"},
-          {several, {1, 4}, "lb"}
+          {several, {1, 4}, "lb"},
+          {copier, {1, 4}, "an"},
+          {copies_steps, {1, 12, 2}, "ans"},
+          {copies_images, {1, 6, 6, 1}, "ani"}
         ] do
       {init_fn, _} = Axon.build(m, seed: 0)
       params = init_fn.(Nx.template(template, :f32), Axon.ModelState.empty()).data
@@ -549,7 +572,7 @@ defmodule Tycho.BrowserTest do
     for kind <-
           (Keyword.keys(training ++ texts ++ many_classes) -- [:samples]) ++
             [:regression, :text_regression, :seeds, :graph_image, :graph_map] ++
-            [:forecast, :forecast_plain, :labels] do
+            [:forecast, :forecast_plain, :labels, :anomaly, :anomaly_steps, :anomaly_images] do
       live = result["widgets"]["#{kind}-live"]
       assert live["events"] > 0, "#{kind} got no events"
       refute live["waiting"], "#{kind} got its events but still waits: #{live["content"]}"
@@ -569,6 +592,9 @@ defmodule Tycho.BrowserTest do
     assert content.(:forecast_plain) =~ "1 step ahead"
     assert content.(:data_labels) =~ ~r/labels a row in training.*<b>dog<.b>/s
     assert content.(:labels) =~ ~r/3 labels, 120 rows.*<b>dog<.b>.*most surely wrong.*<i>/s
+    assert content.(:anomaly) =~ ~r/120 rows, \d+ anomalies.*<b>amount<.b>.*up close/s
+    assert content.(:anomaly_steps) =~ ~r/30 rows .*<b>pump<.b>.*its copy.*step \d/s
+    assert content.(:anomaly_images) =~ "where they differ, white the most"
     assert content.(:data_near) =~ "Test images almost the same as a training one"
     tab = &result["widgets"]["#{&1}-last"]["tabs"][&2]
     assert tab.(:data_near, "dups") =~ "2 test images (100.0%) are almost the same"
@@ -687,6 +713,7 @@ defmodule Tycho.BrowserTest do
 
       assert says.(:forecast, page) =~ "No error to measure: the predictions of this epoch"
       assert says.(:labels, page) =~ "Nothing to measure: the predictions of this epoch"
+      assert says.(:anomaly, page) =~ "Nothing to measure: the copies of this epoch"
       assert says.(:regression, page) =~ "No errors to list: no prediction of the last epoch"
     end
   end
@@ -1203,7 +1230,8 @@ defmodule Tycho.BrowserTest do
       |> Axon.flatten()
       |> Axon.dense(2, activation: :softmax)
 
-    inputs = %{line => {1, 2}, model => {1, 2}, conv => {1, 5, 5, 1}}
+    copier = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1) |> Axon.dense(2)
+    inputs = %{line => {1, 2}, copier => {1, 2}, model => {1, 2}, conv => {1, 5, 5, 1}}
     o = &[id: {:midway, &1}, run: &1]
 
     widgets = [
@@ -1221,6 +1249,7 @@ defmodule Tycho.BrowserTest do
       regression: {K.Regression.new(line, x, x[[.., 0]], o.("regression")), line},
       forecast: {K.Forecast.new(line, x, x[[.., 0]], o.("forecast")), line},
       labels: {K.Labels.new(model, x, Nx.greater(x, 0.4), o.("labels")), model},
+      anomaly: {K.Anomaly.new(copier, x, o.("anomaly")), copier},
       samples: {K.Samples.new(&Axon.predict(model, &1, x[0..1]), o.("samples")), model},
       slices: {K.Slices.new(model, x, y, [features: ["a", "b"]] ++ o.("slices")), model},
       threshold: {K.Threshold.new(model, x, y, [class: 1] ++ o.("threshold")), model}
