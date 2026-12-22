@@ -32,6 +32,9 @@
     changed, in `Tycho.Kino.GradientFlow` and in the alerts of `Tycho.Health` (vanishing,
     exploding, stopped layers, NaN). `optimizer=` takes a list, for a GAN. And how the weights
     and gradients of each layer are distributed, in `Tycho.Kino.Histograms`;
+  * and where the first NaN was born: the step, and whether it was in the gradient, with a loss
+    that was still a number (float16, a square root of 0), or in the loss (the batch, a
+    logarithm of 0). It costs about 0.1 ms a step;
   * `run.start(validation_labels=y)`: Health says when a classifier is hardly better than
     always giving the most common class;
   * `run.epoch(validation_loss=losses)` takes the loss of each row, and draws their mean;
@@ -78,6 +81,11 @@
   either way, it was told every time, and never in the same 800 read right.
 * The very large updates of a first epoch are no longer an alert of `Tycho.Health`: many steps
   from small random weights change them by half, and there is no loss before it to compare with.
+* They are one when the validation loss stands still and the mean of the training loss only
+  leaves its first steps behind: a small GPT whose learning rate was 300 times too high had no
+  alert at all.
+* A recording with the weights of a model, made with an older version of Nx, could not be opened
+  with a newer one and EXLA (`key :donatable? not found`).
 * The long names of a transformer's layers ran over their charts in `Tycho.Kino.Histograms`.
 * `Tycho.Kino.Examples` says, of rows sent to be evaluated on, that most of its suspect labels
   are mistakes of the model: it did not train on them.

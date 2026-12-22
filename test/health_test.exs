@@ -708,6 +708,69 @@ defmodule Tycho.HealthTest do
     assert "frozen" in ids(s)
   end
 
+  describe "where the first NaN was born, from Python" do
+    defp told(events) do
+      events
+      |> Enum.reduce(Health.new(), fn {type, m, meta}, s ->
+        Health.observe(s, m, Map.merge(%{type: type, epoch: 0, language: "python"}, meta))
+      end)
+      |> Health.alerts()
+      |> Enum.find(&(&1.id == "nan"))
+    end
+
+    defp first(step, source, value),
+      do: %{step: step, first_nan: %{step: step, source: source, value: value}}
+
+    test "the gradient, or the loss" do
+      a = told([{:step, %{"loss" => :nan}, first(7, "gradient", 4.17)}])
+      assert a.level == "critical" and a.title == "loss became NaN or infinite"
+      assert a.detail =~ "in the gradient of step 7, whose loss was still a number (4.1700)"
+      assert a.hint =~ "float16" and a.hint =~ "set_detect_anomaly"
+
+      # The mean of the epoch, later, says no less.
+      assert told([
+               {:step, %{"loss" => :nan}, first(7, "gradient", 4.17)},
+               {:step, %{"loss" => :nan}, %{step: 10}},
+               {:epoch, %{"loss" => :nan}, %{}}
+             ]).detail == a.detail
+
+      a = told([{:step, %{"loss" => :nan}, first(7, "loss", nil)}])
+      assert a.detail =~ "the loss of step 7, and none was seen in a gradient before it. Weights"
+      assert a.hint =~ "the batch of that step first"
+
+      a = told([{:step, %{"loss" => :nan}, first(2, nil, 0.7)}])
+      assert a.detail =~ "seen at step 2, after a loss of 0.7000" and a.hint =~ "bfloat16"
+    end
+
+    test "a loss that climbed is the learning rate's" do
+      steps = for i <- 1..12, do: {:step, %{"loss" => 1.0 * i}, %{step: i}}
+      a = told(steps ++ [{:step, %{"loss" => :nan}, first(13, "gradient", 90.0)}])
+      assert a.detail =~ "(90.0000). It had climbed from" and a.hint =~ "Lower the learning rate"
+    end
+
+    test "a trainer that leaves the NaN out of its loss" do
+      seen = [{:step, %{}, first(3, "step", nil)}, {:step, %{"loss" => 0.7}, %{step: 5}}]
+      a = told(seen)
+      assert a.active and a.title == "The gradient became NaN or infinite"
+      assert a.detail =~ "at step 3, in its loss or in its gradient"
+
+      layers = fn w -> %{layers: [%{name: "a", gradient: 0.1, weight: w, update: 0.1}]} end
+      assert told(seen ++ [{:epoch, %{"loss" => 0.7}, layers.(:nan)}]).active
+      refute told(seen ++ [{:epoch, %{"loss" => 0.7}, layers.(1.0)}]).active
+    end
+
+    test "another one after a loss that was a number again is told as it came" do
+      events = [
+        {:step, %{"loss" => :nan}, first(1, "gradient", 1.0)},
+        {:step, %{"loss" => 1.0}, %{step: 10}},
+        {:step, %{"loss" => :nan}, %{step: 20}}
+      ]
+
+      refute told(Enum.take(events, 2)).active
+      refute told(events).detail =~ "step 1"
+    end
+  end
+
   test "layers measured in Python raise what their weights and gradients would" do
     layer = fn name, g, w, u -> %{name: name, gradient: g, weight: w, update: u} end
 
@@ -739,6 +802,20 @@ defmodule Tycho.HealthTest do
     assert %{"big_updates" => _} = seen.([{1.0, moved}, {1.0, moved}])
     # The many steps of a first epoch, from small random weights, with no loss to compare.
     refute "big_updates" in Map.keys(seen.([{1.0, moved}]))
+    # The mean only leaves the first steps behind: the validation stands still.
+    both = fn t, v -> {:epoch, %{"loss" => t, "validation_loss" => v}, moved} end
+
+    after_two = fn pairs ->
+      pairs
+      |> Enum.with_index()
+      |> Enum.reduce(Health.new(), fn {{:epoch, m, layers}, e}, s ->
+        Health.observe(s, m, %{type: :epoch, epoch: e, layers: layers, language: "python"})
+      end)
+      |> ids()
+    end
+
+    assert "big_updates" in after_two.([both.(3.18, 3.0), both.(3.07, 2.996)])
+    refute "big_updates" in after_two.([both.(3.18, 3.0), both.(3.07, 2.9)])
     # It moves a lot and learns.
     refute "big_updates" in Map.keys(seen.([{1.0, [ok]}, {0.5, [layer.("a", 0.1, 1.0, 0.8)]}]))
 

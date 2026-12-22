@@ -101,6 +101,9 @@ defmodule Tycho.PythonTest do
   import tycho
 
   class Layers:
+      step, marks = 0, []
+      def first_nan(self):
+          pass
       def take(self):
           from tycho.layers import _distribution
           of = _distribution([(4, [0.0, 0.25, -1.0, 1.0] + [i / 50 - 1 for i in range(101)])])

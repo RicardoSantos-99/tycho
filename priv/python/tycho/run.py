@@ -138,6 +138,9 @@ class Run:
         self._predictions, self._accuracy = Predictions(), None
         self._device = None
         self._first_loss, self._rows = None, None
+        # The last loss that was a number, the step the first NaN was told at, and whether
+        # the steps are told before the optimizer's or after it (_first_nan).
+        self._finite, self._nan_told, self._order, self._fresh = None, None, None, 0
         # In a distributed training, how its processes agree on the step a request
         # applies at (_Sync), and how many steps apart they may be (gradient accumulation).
         self._sync, self._lag = None, 1
@@ -250,6 +253,7 @@ class Run:
         self._device = _device(optimizer, model)
         self._clock.restart(self._device)
         self._first_loss = None
+        self._finite, self._nan_told, self._order, self._fresh = None, None, None, 0
         self._predictions, self._accuracy = Predictions(), None
         if validation_labels is not None:
             self._baseline = Labels(validation_labels).baseline()
@@ -311,18 +315,64 @@ class Run:
             v = _one(v, k)
             if v is not None:
                 self._extra.setdefault(metric_name(k), []).append(v)
-        if self.steps % self.every == 0 and (self._interval or self._extra):
+        first_nan = self._first_nan(value)
+        if first_nan or self.steps % self.every == 0 and (self._interval or self._extra):
             # As the loss: the mean of the steps since the last step event.
             m = {k: _mean(vs) for k, vs in self._extra.items()}
             if self._interval:
                 m["loss"] = _mean(self._interval)
             self._interval, self._extra = [], {}
-            self._emit(m, self._step_meta())
+            meta = self._step_meta()
+            if first_nan:
+                meta[_A("first_nan")] = _atoms(first_nan)
+            self._emit(m, meta)
         self._clock.to("overhead")
         go = self.check()
         # Paused, or trying branches: it is not time of training.
         self._clock.to("held")
         return go
+
+    def _first_nan(self, loss):
+        """Where the first number that is not one came from, told once, at the step it is seen:
+        the gradient of a step whose loss was still a number, or the loss. The gradients are
+        only read when the loss is NaN or a step event is due, which wait for the GPU anyway."""
+        layers, bad = self._layers, loss is not None and not math.isfinite(loss)
+        if layers is not None:
+            self._order_of(layers)
+        found = None
+        if not self._nan_told and (bad or layers is not None and self.steps % self.every == 0):
+            at = layers.first_nan() if layers is not None else None
+            if at is not None and self._order == "after":
+                at += 1  # the optimizer took it before its step was told
+            if at is not None and self._order and not (bad and at >= self.steps):
+                # (A trainer that tells no loss at each step: it may have been the first.)
+                found = {"step": at, "source": "step" if loss is None else "gradient"}
+            elif bad or at is not None:
+                found = {"step": self.steps, "source": "loss" if bad and self._order else None}
+            if found:
+                self._nan_told = self.steps
+                found["value"] = self._finite
+        if loss is not None and not bad:
+            self._finite = loss
+            if self._nan_told and self.steps > self._nan_told + 1:
+                self._nan_told = None  # it got over it: another one is told again
+                if layers is not None:
+                    layers.marks = []
+        if layers is not None:
+            layers.step = self.steps
+        return found
+
+    def _order_of(self, layers):
+        """Whose gradient the optimizer took last. A first step told with one already taken is
+        told after it. One taken between each two steps, twice in a row, is told before it.
+        Until then, and in a loop that tells each of the batches that make one, it is not
+        known: the gradient may be of a loss still to be told."""
+        fresh = bool(layers.marks) and layers.marks[-1][0] == layers.step
+        self._fresh = self._fresh + 1 if fresh else 0
+        if self._order is None:
+            self._order = "after" if fresh else ""
+        elif self._order == "" and self._fresh == 2:
+            self._order = "before"
 
     def _step_meta(self):
         meta = self._meta("step")

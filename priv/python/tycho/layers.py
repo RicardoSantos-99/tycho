@@ -23,13 +23,18 @@ class Layers:
     The gradients are read as the optimizers took them, right after their step (clipped, if
     they are; a trainer computes them inside the step), at the first step of an epoch and
     every `every` steps from there: the root mean square of the norms. How they are
-    distributed is that of the first one."""
+    distributed is that of the first one.
+
+    Of every step it keeps one number, `first_nan`: the sum of the gradient of the first
+    parameter (a small one of the first, when that is a large table). On the way back a NaN
+    reaches all that comes before the layer it was born in, so that one has it."""
 
     def __init__(self, model, optimizers, every, clock=None):
         self.model, self.every, self.clock = model, every, clock
         self.paused = False
         self.squares, self.counts, self.spreads = {}, {}, {}
         self.before, self.places = {}, {}
+        self.step, self.watched, self.marks = 0, {}, []
         self.hooks = []
         self._safely(self._keep, self._layers())
         for optimizer in optimizers:
@@ -92,6 +97,7 @@ class Layers:
     def _on_step(self, optimizer, args, kwargs):
         if self.paused or self.model is None:
             return
+        self._safely(self._mark, optimizer)
         n = self.counts[id(optimizer)] = self.counts.get(id(optimizer), 0) + 1
         if (n - 1) % self.every == 0:
             if self.clock is not None:
@@ -99,6 +105,31 @@ class Layers:
             self._safely(self._measure, optimizer)
             if self.clock is not None:
                 self.clock.to("overhead")
+
+    def first_nan(self):
+        """The first step since the last time it was asked whose gradient was not finite, by
+        how many steps had been told (`step`) when the optimizer took it; or None."""
+        marks, self.marks = self.marks, []
+        values = self._safely(_floats, [value for _, value in marks]) or []
+        return next((step for (step, _), v in zip(marks, values) if not math.isfinite(v)), None)
+
+    def _mark(self, optimizer):
+        import torch
+
+        p = self.watched.get(id(optimizer))
+        if p is None or p.grad is None:
+            own = {id(q) for group in optimizer.param_groups for q in group["params"]}
+            there = [q for q in self.model.parameters() if id(q) in own and q.grad is not None
+                     and not q.grad.is_sparse and q.is_floating_point()]
+            if not there:
+                return
+            p = there[0]
+            if p.numel() > 1_000_000:
+                p = min(there[:len(there) // 4 + 1], key=lambda q: q.numel())
+            self.watched[id(optimizer)] = p
+        self.marks.append((self.step, p.grad.detach().sum(dtype=torch.float32)))
+        if len(self.marks) > 200:  # nobody asks: what a mean of the steps would hide is in it
+            self.marks = self.marks[-100:]
 
     def _measure(self, optimizer):
         import torch

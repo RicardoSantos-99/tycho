@@ -113,6 +113,10 @@ defmodule Tycho.Health do
       readings: 0,
       nan_metrics: [],
       survived: nil,
+      # Where the first NaN was born, when the training says it (from Python).
+      first_nan: nil,
+      # The gradient was NaN while the loss was a number: the loss does not say it is over.
+      gradient?: false,
       loss?: false,
       calm: [],
       high: 0,
@@ -190,11 +194,49 @@ defmodule Tycho.Health do
   defp step(state, measurements, meta, where) do
     m = stringify(measurements)
     state = %{state | start: state.start || num(meta[:first_loss])}
+    # Kept until the loss is a number again.
+    first = first_nan(meta) || if(is_number(m[state.loss]), do: nil, else: state.first_nan)
+    state = %{state | first_nan: first}
     state = state |> not_finite(m, where) |> no_loss(m, where, state.checks >= 20)
 
     case Map.get(m, state.loss) do
-      v when is_number(v) -> state |> resolve("nan") |> loss_step(v, where)
+      v when is_number(v) -> state |> number_again(nil) |> loss_step(v, where)
       _ -> state
+    end
+    |> nan_gradient(first_nan(meta), m, where)
+  end
+
+  # A loss that is a number, and at the end of an epoch the layers.
+  defp number_again(%{gradient?: true} = state, layers) do
+    if is_list(layers) and layers != [] and Enum.all?(layers, &finite?(&1.weight)),
+      do: resolve(%{state | gradient?: false}, "nan"),
+      else: state
+  end
+
+  defp number_again(state, _), do: resolve(state, "nan")
+
+  defp first_nan(%{first_nan: %{step: step} = first}) when is_integer(step), do: first
+  defp first_nan(_), do: nil
+
+  # Seen in the gradient while the loss is a number: at its next step, or never by who
+  # leaves the losses that are not numbers out of the mean (the Trainer of Hugging Face).
+  defp nan_gradient(state, nil, _, _), do: state
+
+  defp nan_gradient(state, _first, m, where) do
+    if Map.get(m, state.loss) in [:nan, :infinity, :neg_infinity] do
+      state
+    else
+      {before, hint} = before_nan(state)
+
+      raise_alert(
+        %{state | survived: nil, gradient?: true},
+        "nan",
+        "critical",
+        where,
+        "The gradient became NaN or infinite",
+        before <> after_nan(%{survived: nil}),
+        hint
+      )
     end
   end
 
@@ -275,7 +317,7 @@ defmodule Tycho.Health do
   defp nan_loss(state, names, where) do
     {before, hint} = before_nan(state)
     # What was said of a metric said that the loss is still a number.
-    state = forget(%{state | nan_metrics: []}, "nan_metric")
+    state = forget(%{state | nan_metrics: [], gradient?: false}, "nan_metric")
 
     state =
       if match?(%{active: true}, state.alerts["nan"]), do: state, else: %{state | survived: nil}
@@ -332,6 +374,19 @@ defmodule Tycho.Health do
 
   # A learning rate too high makes the loss climb first; a NaN in a row of the data comes
   # out of nowhere.
+  defp before_nan(%{first_nan: %{source: source} = first} = state) do
+    last = num(first[:value]) || List.first(state.window)
+    climbed? = last != nil and state.first != [] and last > 1.05 * abs(started(state))
+    {said, hint} = born(source, first.step, last && fmt(last))
+
+    if climbed? do
+      {said <> "It had climbed from #{fmt(started(state))}. ",
+       "Lower the learning rate (3 to 10 times), or clip the gradients (Polaris.Updates.clip_by_global_norm). Normalized inputs help too."}
+    else
+      {said, hint}
+    end
+  end
+
   defp before_nan(%{window: [last | _]} = state) do
     from = started(state)
 
@@ -348,6 +403,35 @@ defmodule Tycho.Health do
     do:
       {"",
        "Check the data for NaN and infinite values (Tycho.Data.check/3 counts them). If there are none, lower the learning rate, normalize the inputs, or clip the gradients (Polaris.Updates.clip_by_global_norm)."}
+
+  defp born(source, step, last) when source in ["step", nil] do
+    {if(source,
+       do: "The first one was at step #{step}, in its loss or in its gradient. ",
+       else:
+         "The first one was seen at step #{step}" <>
+           if(last, do: ", after a loss of #{last}. ", else: ". ")
+     ),
+     "Look at the batch of that step: torch.isfinite(x).all(). Then for what overflows: float16 " <>
+       "(under torch.autocast, use dtype=torch.bfloat16, or a torch.amp.GradScaler), a " <>
+       "logarithm, a square root or a division at 0. " <>
+       "torch.autograd.set_detect_anomaly(True) stops at the operation."}
+  end
+
+  defp born("gradient", step, last) do
+    {"The first one was in the gradient of step #{step}" <>
+       if(last, do: ", whose loss was still a number (#{last}). ", else: ". "),
+     "Something overflows on the way back. The usual ones: float16 (under torch.autocast, use " <>
+       "dtype=torch.bfloat16, or a torch.amp.GradScaler), a square root or a norm of 0, a " <>
+       "division by almost 0. torch.autograd.set_detect_anomaly(True) stops at the operation."}
+  end
+
+  defp born(_loss, step, last) do
+    {"The first one was the loss of step #{step}, and none was seen in a gradient before it" <>
+       if(last, do: " (the loss was #{last}). ", else: ". "),
+     "Look at the batch of that step first: torch.isfinite(x).all(). Then for a logarithm or a " <>
+       "division by 0 in the loss or in a layer of yours, and for numbers past 65504 in float16 " <>
+       "(under torch.autocast, use dtype=torch.bfloat16)."}
+  end
 
   defp nan_metric(state, names, where, loss?) do
     of_loss = "validation_" <> state.loss
@@ -608,7 +692,7 @@ defmodule Tycho.Health do
     # A training that reports steps has said at which of them it was.
     state =
       cond do
-        is_number(train) -> state |> resolve("nan") |> not_finite(m, where)
+        is_number(train) -> state |> number_again(meta[:layers]) |> not_finite(m, where)
         train != nil and is_map_key(state.alerts, "nan") -> state
         true -> not_finite(state, m, where)
       end
@@ -1131,7 +1215,7 @@ defmodule Tycho.Health do
     frozen = for n <- names, still[n] >= 3, n not in on_purpose, do: n
 
     state =
-      if big != [] and not falling?(state) do
+      if big != [] and not (falling?(state) and follows?(state)) do
         raise_alert(
           state,
           "big_updates",
@@ -1168,6 +1252,18 @@ defmodule Tycho.Health do
       # The first epoch has none before it: many steps from small random weights.
       [last] when is_number(last) -> true
       _ -> false
+    end
+  end
+
+  # A mean that falls little may only be leaving its first steps behind: then the validation
+  # loss, taken at the end of the epochs, falls as well.
+  defp follows?(%{epochs: epochs}) do
+    case Enum.take(epochs, -2) do
+      [{_, before, v0}, {_, last, v1}] when is_number(v0) and is_number(v1) ->
+        last < 0.9 * before or v1 < v0 - 0.02 * abs(v0)
+
+      _ ->
+        true
     end
   end
 

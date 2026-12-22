@@ -74,6 +74,12 @@ Tycho.Kino.Health.new(run: "adam")
   nothing left to do. What an epoch spends after its last step (the validation) is apart, and
   so is the first step, which compiles or warms up. The memory is the peak of the epoch on
   CUDA, what PyTorch holds on an Apple GPU, and the peak of the process on a CPU.
+* **The first NaN.** With `model=` too: by the time a loss is NaN, the weights are, and nothing
+  tells what broke. `Tycho.Health` says the step of the first one and where it was: in the
+  gradient, with a loss that was still a number (float16 without a `GradScaler`, a square root or
+  a norm of 0), or in the loss itself (a wrong number in that batch, a logarithm of 0).
+  `torch.autograd.set_detect_anomaly(True)` then names the operation. The Trainer of Hugging
+  Face leaves the NaN out of the loss it logs, and it is told all the same.
 * **The layers.** `run.start(model=model)` has each epoch say, for every layer with weights,
   the norm of its gradient (as the optimizer takes it: after the clipping, and without the
   scale of mixed precision) and how much its weights changed over their size.

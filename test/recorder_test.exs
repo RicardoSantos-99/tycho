@@ -147,6 +147,20 @@ defmodule Tycho.RecorderTest do
     assert log =~ "damaged.tycho is damaged at byte"
   end
 
+  test "tensors recorded with another version of Nx", %{tmp_dir: dir} do
+    path = Path.join(dir, "other.tycho")
+    rec = Tycho.record(path)
+    now = Nx.tensor([[1.0, 2.0]])
+    # A field this one does not know, and one it has and that one did not.
+    then = now |> Map.put(:gone, 1) |> Map.delete(:vectorized_axes)
+    state = %{"d" => %{"kernel" => then, "both" => {then, [then]}}}
+    Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: "old", epoch: 0, params: state})
+    Recorder.stop(rec)
+
+    assert [%{metadata: %{params: %{"d" => layer}}}] = Recorder.read(path)
+    assert layer == %{"kernel" => now, "both" => {now, [now]}}
+  end
+
   test "recording again to the same path closes the recorder before it", %{tmp_dir: dir} do
     path = Path.join(dir, "again.tycho")
     old = record_epochs(path, "a", 1)

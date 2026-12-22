@@ -95,6 +95,8 @@ class TychoCallback(Callback):
             model=pl_module,
             flight=_with_module(self.flight, pl_module),
         )
+        if pl_module.automatic_optimization:
+            self.run._order = "before"  # (on_before_backward)
 
     def _saying(self, trainer, pl_module):
         module, data = pl_module, getattr(trainer, "datamodule", None)

@@ -811,9 +811,23 @@ defmodule Tycho.Recorder do
         {:annotation, key, changes}
 
       {t, m, meta} ->
-        {t, m, meta}
+        {t, m, tensors(meta)}
     end
   end
+
+  # The tensors of a recording made with another version of Nx, whose struct had other
+  # fields, as those of this one: code compiled for this one reads all of them.
+  defp tensors(%Nx.Tensor{} = tensor), do: struct(Nx.Tensor, Map.from_struct(tensor))
+  defp tensors(%{} = map), do: :maps.map(fn _, value -> tensors(value) end, map)
+
+  # A list of numbers or of texts (the rows of the validation) has none.
+  defp tensors([first | _] = list) when is_map(first) or is_tuple(first) or is_list(first),
+    do: Enum.map(list, &tensors/1)
+
+  defp tensors(tuple) when is_tuple(tuple) and tuple_size(tuple) > 0,
+    do: tuple |> Tuple.to_list() |> Enum.map(&tensors/1) |> List.to_tuple()
+
+  defp tensors(other), do: other
 
   @doc false
   def append(path, term) do

@@ -336,6 +336,76 @@ class LayersTest(Files):
         self.assertIsNone(first["layers"][0]["weights"]["percentiles"])
         self.assertEqual(first["layers"][0]["weights"]["mean"], "nan")
 
+    def nan_at(self, wrong, steps=7, every=4, told=lambda run, loss: run.step(loss=loss),
+               before=False):
+        """The first NaN told by a training that is made to have one."""
+        import torch
+
+        torch.manual_seed(0)
+        if os.path.exists(self.path):
+            os.remove(self.path)
+        model = self.model(4, 8, 1)
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+        run = self.run_(every=every)
+        run.start(epoch=0, model=model, optimizer=optimizer)
+        for i in range(1, steps + 1):
+            x = torch.randn(16, 4)
+            loss = wrong(i, model, x)
+            optimizer.zero_grad()
+            loss.backward()
+            if before:
+                told(run, loss)
+            optimizer.step()
+            if not before:
+                told(run, loss)
+        run.epoch()
+        run.done()
+        return [(m.get("loss"), meta["step"], meta["first_nan"])
+                for m, meta in events(self.path) if meta.get("first_nan")]
+
+    def test_where_the_first_nan_was_born(self):
+        import torch
+
+        def data(i, model, x):  # a row of the batch is NaN
+            return model(x * (math.nan if i == 3 else 1)).square().mean()
+
+        (loss, at, first), = self.nan_at(data)
+        self.assertEqual((loss, at, first["step"], first["source"]), ("nan", 3, 3, "loss"))
+        self.assertGreater(first["value"], 0)
+
+        def back(i, model, x):  # the root of 0 is 0, and its slope infinite
+            out = model(x)
+            return out.square().mean() + ((out * 0).abs().sum().sqrt() if i == 2 else 0)
+
+        (loss, at, first), = self.nan_at(back)
+        self.assertEqual((loss, at, first["step"], first["source"]), ("nan", 3, 2, "gradient"))
+        # Seen at a step event, before the loss.
+        (loss, at, first), = self.nan_at(back, steps=2, every=2)
+        self.assertEqual((at, first["step"], first["source"]), (2, 2, "gradient"))
+        self.assertIsInstance(loss, float)
+        # Told before the optimizer's step.
+        for wrong, source in ((lambda *a: back(a[0] - 2, *a[1:]), "gradient"),
+                              (lambda *a: data(a[0] - 2, *a[1:]), "loss")):
+            (_, at, first), = self.nan_at(wrong, before=True)
+            self.assertEqual((at, first["step"], first["source"]),
+                             (5, 4 if source == "gradient" else 5, source))
+        # Too early to know the order, or without the loss, less is said.
+        (_, at, first), = self.nan_at(lambda *a: data(a[0] + 1, *a[1:]), before=True)
+        self.assertEqual((at, first["step"], first["source"]), (2, 2, None))
+        (_, at, first), = self.nan_at(back, told=lambda run, loss: run.step())
+        self.assertEqual((at, first["step"], first["source"]), (4, 2, "step"))
+        self.assertEqual(self.nan_at(lambda i, model, x: model(x).square().mean()), [])
+
+    def test_a_nan_that_passes_and_another_one(self):
+        def wrong(i, model, x):  # (the steps that would break the weights are left out)
+            for p in model.parameters():
+                p.register_hook(lambda g: g.nan_to_num(0.0)) if i == 1 else None
+            return model(x).square().mean() * (math.nan if i in (3, 9) else 1)
+
+        found = self.nan_at(wrong, steps=12)
+        self.assertEqual([(at, f["step"], f["source"]) for _, at, f in found],
+                         [(3, 3, "loss"), (9, 9, "loss")])
+
     def test_tied_recurrent_and_wrapped(self):
         import torch
 

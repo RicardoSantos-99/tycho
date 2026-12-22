@@ -77,7 +77,8 @@ defmodule Tycho.Python do
             modes min max held language timing steps compute data overhead first_step seconds rest
             params validation memory memory_of first_loss validation_parts baseline rows
             accuracy positions gradient weight update frozen predictions task shape outputs y
-            inputs texts data classes features weights gradients mean sd low high percentiles)a
+            inputs texts data classes features weights gradients mean sd low high percentiles
+            first_nan)a
 
   @advice [
     {"clip the gradients (Polaris.Updates.clip_by_global_norm)",
