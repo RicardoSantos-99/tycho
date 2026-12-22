@@ -388,6 +388,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         warnings: r.warnings,
         origin: r.origin,
         reached: r.reached,
+        unreported: r.reported != [] and r.metric not in r.reported,
         n: r.n,
         diff: r.diff,
         interval: r.interval && Tuple.to_list(r.interval),

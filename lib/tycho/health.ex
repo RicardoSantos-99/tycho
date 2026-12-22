@@ -67,7 +67,9 @@ defmodule Tycho.Health do
 
   @doc """
   A new state. Options:
-    * `:loss`: name of the loss measurement (default `"loss"`);
+    * `:loss`: name of the loss measurement (default `"loss"`). Networks trained against each
+      other, as in a GAN, have a loss each that rises when the other gets better: do not
+      name one of them here, as a healthy training would look stuck or diverging;
     * `:model` and `:inputs`: a dense-chain model (or topology) and an `{n, features}`
       tensor of inputs to check dead ReLU neurons on every epoch. All its rows are used,
       and the alert says how many: on few, a neuron that rarely fires looks dead, and under
@@ -219,15 +221,28 @@ defmodule Tycho.Health do
       [] ->
         state
 
-      [name | _] = names ->
+      [name] ->
         raise_alert(
           state,
           "no_loss",
           "info",
           where,
           "The loss is not being checked",
-          "No measurement is called #{inspect(state.loss)} (there #{if length(names) == 1, do: "is", else: "are"} #{Enum.join(names, ", ")}).",
+          "No measurement is called #{inspect(state.loss)} (there is #{name}).",
           "Say which one it is, loss: #{inspect(name)}, to have it checked for divergence, spikes, a plateau and overfitting."
+        )
+
+      # Followed one by one, those of a healthy GAN are "back where they started" and "going
+      # up": each network's loss rises as the other gets better.
+      names ->
+        raise_alert(
+          state,
+          "no_loss",
+          "info",
+          where,
+          "The losses are only checked for NaN",
+          "No measurement is called #{inspect(state.loss)} (there are #{Enum.join(names, ", ")}).",
+          "If one of them is what the whole training lowers, name it (loss:) to have it checked for divergence, spikes, a plateau and overfitting. In a GAN none is, so leave it: each loss rises when the other network gets better. What it draws says more (Tycho.Kino.Samples)."
         )
     end
   end

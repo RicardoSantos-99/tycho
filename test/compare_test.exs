@@ -51,7 +51,7 @@ defmodule Tycho.Kino.CompareTest do
   test "validation values become dashed points at the run's step and new columns" do
     state = %{}
 
-    {[p], state} =
+    {[own, p], state} =
       Compare.validation(
         state,
         "a",
@@ -61,6 +61,8 @@ defmodule Tycho.Kino.CompareTest do
         ["loss", "accuracy"]
       )
 
+    # That of training too: no step gave it.
+    assert %{metric: "loss", step: 30, split: "train", raw: 0.4} = own
     assert %{metric: "loss", step: 30, split: "validation", raw: 0.5} = p
 
     {[], state} = Compare.validation(state, "a", %{}, %{}, %{}, ["loss"])
@@ -126,6 +128,53 @@ defmodule Tycho.Kino.CompareTest do
       assert hd(steps) == 1 and List.last(steps) == 300
     end
 
+    Tycho.stop(:test_compare)
+  end
+
+  test "charts of metrics that no run reports say which there are" do
+    %Kino.Layout{items: [_, _, table]} = Compare.new(id: :test_compare)
+    gan = %{"d_loss" => 0.6, "g_loss" => 2.0}
+    Tycho.emit(gan, %{type: :epoch, epoch: 0, step: 1, run: "gan"})
+    assert table(table) =~ ~s|No run reports loss or accuracy|
+    assert table(table) =~ ~s|metrics: ["d_loss", "g_loss"]|
+
+    # One of the two is enough: a regression has no accuracy.
+    Tycho.emit(%{"loss" => 0.5}, %{type: :epoch, epoch: 0, step: 1, run: "reg"})
+    refute table(table) =~ "No run reports"
+    Tycho.stop(:test_compare)
+  end
+
+  test "a training that reports only at the end of each epoch, as a loop without step/2" do
+    %Kino.Layout{items: [loss, score, table]} =
+      Compare.new(id: :test_compare, metrics: ["loss", "score"])
+
+    train = fn s, run ->
+      n = run.epoch + 1
+      {s, %{"loss" => 1.0 / n, "validation_loss" => 2.0 / n, "score" => n}}
+    end
+
+    Tycho.Loop.run(Tycho.Loop.new(train, 0, run: "loop", epochs: 2))
+
+    # By epoch, from 1: it has no step to be drawn at.
+    assert for(p <- points(loss), do: {p.split, p.step, p.raw, p.smooth}) |> Enum.sort() == [
+             {"train", 1, 1.0, 1.0},
+             {"train", 2, 0.5, 0.5},
+             {"validation", 1, 2.0, 2.0},
+             {"validation", 2, 1.0, 1.0}
+           ]
+
+    assert for(p <- points(score), do: {p.step, p.raw}) == [{1, 1}, {2, 2}]
+    x = fn frame -> hd(connect(chart(frame)).spec["layer"])["encoding"]["x"]["title"] end
+    assert x.(loss) == "epoch"
+    assert table(table) =~ "| loop | - | 2 | 0.5 | 0.5 | 1.0 | 1.0 | 2 | 2 |"
+
+    # Next to one that reports steps, whose epochs give only what its steps did not.
+    meta = %{run: "steps", step: 40, epoch: 0}
+    Tycho.emit(%{"loss" => 0.3}, Map.put(meta, :type, :step))
+    Tycho.emit(%{"loss" => 0.4, "score" => 5}, Map.put(meta, :type, :epoch))
+    assert for(%{run: "steps"} = p <- points(loss), do: {p.step, p.raw}) == [{40, 0.3}]
+    assert for(%{run: "steps"} = p <- points(score), do: {p.step, p.raw}) == [{40, 5}]
+    assert x.(loss) == "step (epoch: loop)"
     Tycho.stop(:test_compare)
   end
 

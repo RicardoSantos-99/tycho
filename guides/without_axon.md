@@ -102,6 +102,45 @@ and the learning rate of `Tycho.Kino.Progress` work between two epochs (within o
 
 See [What if I had changed it at epoch 30?](what_if.md) for what the answer says.
 
+## Two networks, as in a GAN
+
+A generator and a discriminator are two sets of weights and two losses, in one loop. Give the
+layers of each a prefix, the metrics names of their own, and draw what the generator makes:
+
+```elixir
+train = fn state, run ->
+  # ... for each batch, a step of the discriminator, then one of the generator
+  Tycho.Loop.step(run, %{"d_loss" => d_loss, "g_loss" => g_loss})
+  # ...
+  {state, %{"d_loss" => d_mean, "g_loss" => g_mean, "quality" => quality(state.g)}}
+end
+
+prefixed = fn params, p -> Map.new(params, fn {layer, w} -> {p <> layer, w} end) end
+
+loop =
+  Tycho.Loop.new(train, state,
+    run: "gan",
+    epochs: 30,
+    hyperparams: [g_lr: 2.0e-4, d_lr: 2.0e-4],
+    modes: [quality: :max],
+    params: fn s -> Map.merge(prefixed.(s.g, "g_"), prefixed.(s.d, "d_")) end
+  )
+
+Tycho.Kino.Samples.new(fn s ->
+  g = for {"g_" <> layer, w} <- s.data, into: %{}, do: {layer, w}
+  # the same noise at every epoch: each picture can be followed as it forms
+  generate(g, noise) |> Nx.reshape({24, 28, 28})
+end)
+```
+
+Neither loss says how it goes: each one rises when the other network gets better. So
+`Tycho.Health` checks them for NaN only, and says so; named as the loss (`loss: "g_loss"`),
+that of a healthy GAN would be reported as stuck. What says it is the pictures, and a score of
+them (`quality` here): how sure a classifier of real pictures is of them, and how many of the
+classes they cover. That is also the metric to give the widgets that compare:
+`Tycho.Kino.WhatIf.new(fork, metric: "quality")`, `Tycho.Seeds.run(..., metric: "quality")` and
+`Tycho.Kino.Compare.new(metrics: ["quality"])`.
+
 ## A network without Axon
 
 Widgets that draw the network (`Graph`, `Decision`, `Confusion`, `Histograms`) take an

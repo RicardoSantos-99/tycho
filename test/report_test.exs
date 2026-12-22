@@ -97,6 +97,9 @@ defmodule Tycho.ReportTest do
 
     # The widgets' state at the end of the run.
     assert script(html, "tv-p-health")["checks"] > 0
+    # Under the run's name, not the one the report replays it with.
+    assert script(html, "tv-p-health")["run"] == "adam"
+    refute html =~ "tycho report "
     assert [_, _, _] = script(html, "tv-p-performance")["epochs"]
 
     # The widgets are gone afterwards.

@@ -267,7 +267,10 @@ defmodule Tycho.Report do
     try do
       feed(run, as, base)
       apply(Tycho.Kino.Relay, :release, [relays])
-      Map.new(widgets, fn {kind, widget} -> {kind, fit(kind, connect(widget))} end)
+
+      Map.new(widgets, fn {kind, widget} ->
+        {kind, fit(kind, widget |> connect() |> named(as, run.name))}
+      end)
     after
       for {kind, widget} <- widgets do
         Tycho.stop({base, kind})
@@ -275,6 +278,17 @@ defmodule Tycho.Report do
       end
     end
   end
+
+  # The widgets knew the run by the name of the replay, which some give with each epoch. The
+  # long lists, of numbers, are not walked.
+  defp named(as, as, name), do: name
+  defp named([as], as, name), do: [name]
+  defp named([%{} | _] = list, as, name), do: Enum.map(list, &named(&1, as, name))
+
+  defp named(%{} = map, as, name) when not is_struct(map),
+    do: Map.new(map, fn {k, v} -> {k, named(v, as, name)} end)
+
+  defp named(other, _as, _name), do: other
 
   defp fit(:graph, %{history: [first | _] = history} = payload) do
     per =

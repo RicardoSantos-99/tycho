@@ -12,7 +12,9 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         `:validation` option of `Tycho.Axon.attach/2`), one chart per metric with both
         curves by epoch. A dashed rule marks the epoch with the best validation value; the
         label says how many epochs it has not improved, the usual sign of overfitting when
-        the training curve keeps improving.
+        the training curve keeps improving;
+      * **by epoch**: a metric that comes only at the end of the epochs, and that the steps
+        did not have (a `Tycho.Loop` that does not call `step/2`, a score of its own).
 
     Epochs count from 1, as `Tycho.Terminal` and `Tycho.Kino.Progress` write them.
 
@@ -46,7 +48,9 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       # What it follows and draws. Events come from the trainings' own processes, several
       # at once: they go through it one at a time.
       {:ok, state} =
-        Kino.start_child({Agent, fn -> %{follow: Follow.new(), charts: %{}} end})
+        Kino.start_child(
+          {Agent, fn -> %{follow: Follow.new(), charts: %{}, stepped: MapSet.new()} end}
+        )
 
       Tycho.listen(
         id,
@@ -97,12 +101,16 @@ if Code.ensure_loaded?(Kino.VegaLite) do
             do: %{step: step, metric: to_string(name), value: v}
 
       Kino.VegaLite.push_many(w.chart, points, window: w.window)
-      s
+      %{s | stepped: Enum.into(points, s.stepped, & &1.metric)}
     end
 
     defp draw(s, measurements, %{type: :epoch} = meta, w) do
       modes = Map.merge(Tycho.Metric.of_event(meta), w.modes)
-      validation_curves(s, w.frame, measurements, Map.get(meta, :epoch), modes)
+      epoch = Map.get(meta, :epoch)
+
+      s
+      |> validation_curves(w.frame, measurements, epoch, modes)
+      |> epoch_curves(w.frame, measurements, epoch)
     end
 
     defp draw(s, _measurements, _meta, _w), do: s
@@ -131,7 +139,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       charts =
         Map.new(s.charts, fn {base, c} -> {base, %{chart: c.chart, last: -1, best: nil}} end)
 
-      %{s | charts: charts}
+      %{s | charts: charts, stepped: MapSet.new()}
     end
 
     defp step_chart do
@@ -184,16 +192,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
             do: {base, v, train_value(measurements, base)}
 
       Enum.reduce(Enum.sort(pairs), s, fn {base, val, train}, s ->
-        {chart, epoch} =
-          case s.charts[base] do
-            nil ->
-              c = epoch_chart(base)
-              Kino.Frame.append(frame, c)
-              {c, if(is_integer(epoch), do: epoch + 1, else: 1)}
-
-            %{chart: c, last: last} ->
-              {c, if(is_integer(epoch), do: epoch + 1, else: last + 1)}
-          end
+        {chart, epoch} = chart_at(s, frame, base, epoch, :validated)
 
         points =
           [%{epoch: epoch, split: "validation", value: val}] ++
@@ -212,6 +211,40 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         Kino.VegaLite.push(chart, Map.put(best, :label, label), dataset: "best", window: 1)
         put_in(s.charts[base], %{chart: chart, last: epoch, best: best})
       end)
+    end
+
+    # What comes only here: neither the steps nor a validation curve have it.
+    defp epoch_curves(s, frame, measurements, epoch) do
+      names = MapSet.new(measurements, fn {name, _} -> to_string(name) end)
+
+      only =
+        for {name, v} <- measurements,
+            name = to_string(name),
+            is_number(v),
+            not String.starts_with?(name, "validation_"),
+            ("validation_" <> name) not in names,
+            name not in s.stepped,
+            do: {name, v}
+
+      Enum.reduce(Enum.sort(only), s, fn {name, v}, s ->
+        {chart, epoch} = chart_at(s, frame, name, epoch, :train)
+        Kino.VegaLite.push(chart, %{epoch: epoch, split: "train", value: v}, dataset: "curves")
+        best = s.charts[name][:best]
+        put_in(s.charts[name], %{chart: chart, last: epoch, best: best})
+      end)
+    end
+
+    # The chart of a metric, a new one the first time, and the epoch to draw at.
+    defp chart_at(s, frame, name, epoch, kind) do
+      case s.charts[name] do
+        nil ->
+          c = epoch_chart(name, kind)
+          Kino.Frame.append(frame, c)
+          {c, if(is_integer(epoch), do: epoch + 1, else: 1)}
+
+        %{chart: c, last: last} ->
+          {c, if(is_integer(epoch), do: epoch + 1, else: last + 1)}
+      end
     end
 
     @doc false
@@ -235,7 +268,18 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       Enum.find_value(measurements, fn {k, v} -> (to_string(k) == base and is_number(v)) && v end)
     end
 
-    defp epoch_chart(metric) do
+    defp epoch_chart(metric, kind) do
+      # Without a validation curve, the legend does not list one.
+      {title, scale} =
+        case kind do
+          :validated ->
+            {"#{metric}: train vs validation",
+             [domain: ["train", "validation"], range: ["#4c78a8", "#f58518"]]}
+
+          :train ->
+            {"#{metric}, by epoch", [range: ["#4c78a8", "#f58518"]]}
+        end
+
       x = [
         field: "epoch",
         type: :quantitative,
@@ -249,7 +293,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       Vl.new(
         width: 600,
         height: 220,
-        title: [text: "#{metric}: train vs validation", anchor: "start"]
+        title: [text: title, anchor: "start"]
       )
       |> Vl.layers([
         Vl.new()
@@ -260,7 +304,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         |> Vl.encode_field(:color, "split",
           type: :nominal,
           title: nil,
-          scale: [domain: ["train", "validation"], range: ["#4c78a8", "#f58518"]]
+          scale: scale
         )
         |> Vl.encode(:tooltip, [
           [field: "split", type: :nominal],

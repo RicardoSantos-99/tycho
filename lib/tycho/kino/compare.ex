@@ -13,6 +13,10 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     chart, in the run's color, and the table gets its last and best values
     (`val <metric>` columns).
 
+    A run is drawn at its steps. One that reports only at the end of its epochs (a
+    `Tycho.Loop` that does not call `step/2`) is drawn at them, counted from 1, and the axis
+    says so; so is, at the step of the epoch's end, a metric that the steps of a run do not have.
+
     Listens to **every** run (that is the point of the widget). Each one is identified by
     the `run:` given to `Tycho.Axon.attach/2`; the `hyperparams:` show up in the table
     and in the tooltip. Trained again under the same name, a run replaces what it had;
@@ -61,7 +65,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
       only = runs!(opts[:runs])
 
       frames = Map.new(metrics, &{&1, Kino.Frame.new(placeholder: false)})
-      for m <- metrics, do: Kino.Frame.render(frames[m], chart(m, [], %{}))
+      for m <- metrics, do: Kino.Frame.render(frames[m], chart(m, [], %{}, "step"))
       table = Kino.Frame.new(placeholder: false)
 
       {:ok, state} = Kino.start_child({Agent, fn -> %{} end})
@@ -86,10 +90,12 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         Agent.update(drawn, &draw(&1, points, frames, window))
       end
 
-      show_table = fn rows, columns ->
+      show_table = fn entries ->
+        {rows, columns} = {summary(entries, metrics), columns(entries, metrics)}
         # Markdown and not Kino.DataTable: replacing a JS widget every epoch (which may
         # last milliseconds) triggers a race in Livebook's channel and freezes the page.
-        Kino.Frame.render(table, Kino.Markdown.new(markdown(rows, columns)))
+        text = markdown(rows, columns) <> missing(entries, metrics)
+        Kino.Frame.render(table, Kino.Markdown.new(text))
       end
 
       Tycho.listen(
@@ -119,7 +125,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
               if known and not Tycho.Kino.Follow.goes_on?(meta) do
                 Agent.update(state, fn s ->
                   s = Map.delete(s, name)
-                  show_table.(summary(s, metrics), columns(s, metrics))
+                  show_table.(s)
                   s
                 end)
 
@@ -146,7 +152,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
                 Agent.get_and_update(state, fn s ->
                   {points, s} = validation(s, name, hyper, measurements, meta, metrics)
                   s = Map.update!(s, name, &%{&1 | epochs: &1.epochs + 1})
-                  show_table.(summary(s, metrics), columns(s, metrics))
+                  show_table.(s)
                   {points, s}
                 end)
 
@@ -262,7 +268,7 @@ if Code.ensure_loaded?(Kino.VegaLite) do
 
     defp redraw(c, metric, frame, order) do
       colors = Map.new(Enum.with_index(order), fn {run, i} -> {run, color(i)} end)
-      vl = chart(metric, c.runs, colors)
+      vl = chart(metric, c.runs, colors, axis(c))
       Kino.Frame.render(frame, vl)
 
       points =
@@ -272,6 +278,17 @@ if Code.ensure_loaded?(Kino.VegaLite) do
 
       Kino.VegaLite.push_many(vl, points)
       %{c | vl: vl}
+    end
+
+    # What the horizontal axis counts, by the points of each run.
+    defp axis(c) do
+      runs = Enum.filter(c.runs, &is_map_key(c.points, &1))
+
+      case Enum.filter(runs, &Enum.any?(c.points[&1], fn p -> p[:by] == "epoch" end)) do
+        [] -> "step"
+        ^runs -> "epoch"
+        some -> "step (epoch: #{Enum.join(some, ", ")})"
+      end
     end
 
     defp color(i) when i < length(@palette), do: Enum.at(@palette, i)
@@ -367,6 +384,8 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         epochs: 0,
         hyper: hyper,
         step: 0,
+        # What it reports, drawn or not.
+        names: MapSet.new(),
         # The table lists the runs in the order they came.
         seq: System.unique_integer([:monotonic])
       })
@@ -374,25 +393,34 @@ if Code.ensure_loaded?(Kino.VegaLite) do
     end
 
     @doc false
-    # Validation points of an epoch event (drawn at the run's current step) and the
-    # updated state. Validation values are tracked as "validation_<metric>".
+    # The points of an epoch event (drawn at the run's current step, or at the epoch in a run
+    # without steps) and the updated state: the validation of each metric, tracked as
+    # "validation_<metric>", and the metrics of training that no step of the run gave.
     def validation(state, name, hyper, measurements, meta, metrics) do
       current = entry(state, name, hyper, Tycho.Metric.of_event(meta))
-      step = Map.get(meta, :step) || current.step
+      measurements = Map.new(measurements, fn {k, v} -> {to_string(k), v} end)
+      current = Map.update!(current, :names, &Enum.into(Map.keys(measurements), &1))
+
+      at =
+        case {Map.get(meta, :step) || current.step, Map.get(meta, :epoch)} do
+          {0, epoch} when is_integer(epoch) -> %{step: epoch + 1, by: "epoch"}
+          {step, _} -> %{step: step}
+        end
+
+      own = for m <- metrics, not is_map_key(current.smooth, m), do: {m, m, "train"}
+      wanted = own ++ for m <- metrics, do: {m, "validation_" <> m, "validation"}
 
       {points, current} =
-        Enum.flat_map_reduce(metrics, current, fn m, acc ->
-          key = "validation_" <> m
-
-          case Enum.find(measurements, fn {k, _} -> to_string(k) == key end) do
-            nil ->
+        Enum.flat_map_reduce(wanted, current, fn {m, key, split}, acc ->
+          case Map.fetch(measurements, key) do
+            :error ->
               {[], acc}
 
             # NaN or infinite: the last value, as the table says, and no point of the curve.
-            {_, v} when not is_number(v) ->
+            {:ok, v} when not is_number(v) ->
               {[], %{acc | last: Map.put(acc.last, key, v)}}
 
-            {_, v} ->
+            {:ok, v} ->
               acc = %{
                 acc
                 | last: Map.put(acc.last, key, v),
@@ -400,15 +428,14 @@ if Code.ensure_loaded?(Kino.VegaLite) do
               }
 
               {[
-                 %{
+                 Map.merge(at, %{
                    metric: m,
                    run: name,
-                   step: step,
                    raw: v,
                    smooth: v,
-                   split: "validation",
+                   split: split,
                    hyper: describe(hyper)
-                 }
+                 })
                ], acc}
           end
         end)
@@ -470,13 +497,14 @@ if Code.ensure_loaded?(Kino.VegaLite) do
           end
         end)
 
-      {points, Map.put(state, name, %{current | step: step})}
+      names = Enum.into(measurements, current.names, fn {m, _} -> to_string(m) end)
+      {points, Map.put(state, name, %{current | step: step, names: names})}
     end
 
-    defp chart(metric, runs, colors) do
+    defp chart(metric, runs, colors, axis) do
       base =
         Vl.new()
-        |> Vl.encode_field(:x, "step", type: :quantitative, title: "step")
+        |> Vl.encode_field(:x, "step", type: :quantitative, title: axis)
         |> Vl.encode_field(:color, "run",
           type: :nominal,
           title: "run",
@@ -564,6 +592,20 @@ if Code.ensure_loaded?(Kino.VegaLite) do
         end
 
       Enum.join(["**Runs**", "", header, separator | body], "\n")
+    end
+
+    # Every chart empty, with runs that report: their names, to pick from. (One empty is
+    # common: a regression has no accuracy.)
+    defp missing(entries, metrics) do
+      names = entries |> Map.values() |> Enum.flat_map(& &1.names) |> Enum.uniq() |> Enum.sort()
+      base = names |> Enum.map(&String.replace_prefix(&1, "validation_", "")) |> Enum.uniq()
+
+      if base == [] or Enum.any?(metrics, &(&1 in base)) do
+        ""
+      else
+        "\n\nNo run reports #{Enum.join(metrics, " or ")}. To draw what they report: " <>
+          "`metrics: #{inspect(base, limit: :infinity)}`."
+      end
     end
 
     defp cell(nil), do: "-"

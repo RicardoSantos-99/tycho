@@ -377,6 +377,9 @@ defmodule Tycho.WhatIf do
       the metric's units, with `:interval` its 95% interval, `:wins` the pairs where
       the treatment did better, `:n` the pairs;
     * `:spread`: how far apart the placebo branches end (max − min), and `:sd`;
+    * `:reported`: the names of the metrics the branches report, to pick another `:metric`;
+      `:moved`, those (but the one compared) that differ between a treatment and its placebo,
+      and `:chance`, those that differ among the placebos;
     * `:diverged`: `%{treatment: n, placebo: n}`, the branches whose metric became NaN
       or infinite (left out of the pairs);
     * `:verdict`: `:helped`, `:hurt`, `:unclear` (the interval holds 0, or fewer than 3
@@ -384,7 +387,8 @@ defmodule Tycho.WhatIf do
       `Tycho.Seeds` says) or `:pending` (not ended, or missed). Branches with the change that
       diverged where none without it did: `:hurt`, whatever the other pairs say;
     * `:text`: all that in a few sentences, and `:warnings`;
-    * `:finding`: the same as a finding of `Tycho.Diagnosis` (nil while pending).
+    * `:finding`: the same as a finding of `Tycho.Diagnosis` (nil while pending, and when no
+      branch reports the metric).
   """
   def analyze(experiment, branches, opts \\ []) do
     e = experiment
@@ -478,6 +482,8 @@ defmodule Tycho.WhatIf do
         end
     }
 
+    also = also(treatment ++ placebo, metric, reached, e.seeds)
+    base_result = Map.merge(base_result, also)
     numbers = compare(at, lower)
     diverged = diverged(treatment ++ placebo, metric)
 
@@ -496,6 +502,52 @@ defmodule Tycho.WhatIf do
     result
     |> Map.merge(%{verdict: verdict, text: text, warnings: warnings})
     |> Map.put(:finding, finding(result, verdict, text, warnings))
+  end
+
+  # The other metrics of the branches: what there is to compare when none of them has the one
+  # asked, and which of them moved, for one that did not (an accuracy in steps of one
+  # example): with the change (treatment against placebo), and by chance (among the placebos).
+  defp also(branches, metric, reached, seeds) do
+    reported =
+      branches
+      |> Enum.flat_map(fn b ->
+        Enum.flat_map(b.history, fn {_, m} -> Map.keys(m) end) ++ Map.get(b, :diverged, [])
+      end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    at =
+      for %{history: h} = b <- branches, {_, m} <- [List.keyfind(h, reached, 0)], into: %{} do
+        {{b.role, b.seed}, m}
+      end
+
+    differ = fn name, one, other ->
+      a = at[one][name]
+      b = at[other][name]
+      is_number(a) and is_number(b) and a != b
+    end
+
+    others = List.delete(reported, metric)
+
+    %{
+      reported: reported,
+      moved:
+        Enum.filter(others, fn name ->
+          Enum.any?(seeds, &differ.(name, {:treatment, &1}, {:placebo, &1}))
+        end),
+      chance:
+        Enum.filter(others, fn name ->
+          Enum.any?(seeds, &differ.(name, {:placebo, &1}, {:placebo, hd(seeds)}))
+        end)
+    }
+  end
+
+  defp unreported?(r), do: r.reported != [] and r.metric not in r.reported
+
+  defp unreported(r) do
+    "#{r.label}, from epoch #{r.epoch + 1}: no branch reports #{inspect(r.metric)} (they " <>
+      "report #{Enum.map_join(r.reported, ", ", &inspect/1)}). Say which one to compare, " <>
+      "with metric: in Tycho.Kino.WhatIf.new/2 or in result/3 and await/4."
   end
 
   defp auto_metric(branches) do
@@ -608,13 +660,7 @@ defmodule Tycho.WhatIf do
     do: "#{r.from} ended before the end of #{at_text(r)}: the experiment did not start."
 
   defp text(r, :pending) do
-    if r.reached do
-      "So far, after #{epochs_text(r.reached - r.epoch)}: #{r.label} #{moved(r)} the " <>
-        "#{name(r.metric)} by #{signed(r.diff)} on average over #{r.n} " <>
-        "pair#{plural(r.n)}#{spread_text(r)}."
-    else
-      "The branches started after epoch #{r.epoch + 1}; waiting for their first epoch."
-    end
+    if unreported?(r), do: unreported(r), else: so_far(r)
   end
 
   defp text(%{diverged: %{treatment: t, placebo: 0}} = r, :hurt) when t > 0 do
@@ -638,15 +684,19 @@ defmodule Tycho.WhatIf do
       "(the #{name(r.metric)} became NaN or infinite), none of the #{k} without it." <> rest
   end
 
-  defp text(%{n: 0} = r, :unclear),
-    do:
-      "#{r.label}, from epoch #{r.epoch + 1}: no pair of branches has a value of the " <>
-        "#{name(r.metric)} to compare."
+  defp text(%{n: 0} = r, :unclear) do
+    if unreported?(r),
+      do: unreported(r),
+      else:
+        "#{r.label}, from epoch #{r.epoch + 1}: no pair of branches has a value of the " <>
+          "#{name(r.metric)} to compare."
+  end
 
   defp text(%{same: true} = r, :unclear),
     do:
       "#{r.label}, from epoch #{r.epoch + 1}, left the #{name(r.metric)} exactly where " <>
-        "the placebo had it, in each of the #{r.n} pair#{plural(r.n)}: no effect at all."
+        "the placebo had it, in each of the #{r.n} pair#{plural(r.n)}: " <>
+        if(r.moved == [], do: "no effect at all.", else: "no effect on it.")
 
   defp text(%{n: n} = r, :unclear) when n < 3 do
     "#{r.label}, from epoch #{r.epoch + 1}, #{moved(r)} the #{name(r.metric)} by " <>
@@ -682,6 +732,16 @@ defmodule Tycho.WhatIf do
     end
   end
 
+  defp so_far(r) do
+    if r.reached do
+      "So far, after #{epochs_text(r.reached - r.epoch)}: #{r.label} #{moved(r)} the " <>
+        "#{name(r.metric)} by #{signed(r.diff)} on average over #{r.n} " <>
+        "pair#{plural(r.n)}#{spread_text(r)}."
+    else
+      "The branches started after epoch #{r.epoch + 1}; waiting for their first epoch."
+    end
+  end
+
   defp pairs_text(r, :hurt), do: "worse in #{r.losses} of #{r.n} pairs"
   defp pairs_text(r, _), do: "better in #{r.wins} of #{r.n} pairs"
 
@@ -704,17 +764,34 @@ defmodule Tycho.WhatIf do
 
   defp warnings(r, verdict, diverged) do
     [
-      if(r.same and r.n >= 1,
-        do:
+      cond do
+        not r.same or r.n < 1 ->
+          nil
+
+        r.moved == [] ->
           "The treatment ended exactly where its placebo did, in every pair: the change " <>
-            "did nothing. Does the build function read #{keys(r.change)}?"
-      ),
-      if(r.spread == 0 and r.n >= 2,
-        do:
+            "did nothing. Does the training read #{keys(r.change)} (the build function of a " <>
+            "fork of Axon, run.hyperparams in a Tycho.Loop)?"
+
+        true ->
+          "The change did reach the training: #{differs(r.moved)} between the treatment and " <>
+            "its placebo. The #{name(r.metric)} is too coarse to show it, or stays at one value: " <>
+            "compare by another metric (metric:), or over more epochs."
+      end,
+      cond do
+        r.spread != 0 or r.n < 2 ->
+          nil
+
+        r.chance == [] ->
           "The placebo branches ended identical: in this training the seed changes nothing " <>
             "(no shuffling, no dropout), so chance was not measured. Shuffle the data " <>
-            "with the seed (data: fn variant -> ... end, with variant.seed)."
-      ),
+            "with the seed (data: fn variant -> ... end, with variant.seed; in a Tycho.Loop, " <>
+            "Enum.shuffle/1 or Tycho.Loop.key/1)."
+
+        true ->
+          "The placebo branches ended with the same #{name(r.metric)}, though not the same " <>
+            "#{hd(r.chance)}: chance was not measured in it."
+      end,
       if(verdict == :helped and lower_rate?(r),
         do:
           "A lower learning rate almost always looks better over a few epochs and can " <>
@@ -740,6 +817,9 @@ defmodule Tycho.WhatIf do
     |> Enum.reject(&is_nil/1)
   end
 
+  defp differs([one]), do: "#{one} differs"
+  defp differs(many), do: "#{many |> Enum.take(3) |> Enum.join(", ")} differ"
+
   defp failed(r), do: for(b <- r.branches, b.status == :failed, do: b.name)
 
   defp keys(change),
@@ -754,11 +834,17 @@ defmodule Tycho.WhatIf do
 
   defp finding(_r, :pending, _text, _warnings), do: nil
 
+  # The fork sends it to the diagnosis, and does not know the metric a panel was given.
   defp finding(r, verdict, text, warnings) do
+    unless unreported?(r), do: found(r, verdict, text, warnings)
+  end
+
+  defp found(r, verdict, text, warnings) do
     {level, how} =
       case verdict do
         :helped -> {"good", "helped"}
         :hurt -> {"warning", "made it worse"}
+        :unclear when r.n == 0 -> {"info", "nothing to compare"}
         :unclear -> {"info", "cannot be told from chance"}
       end
 

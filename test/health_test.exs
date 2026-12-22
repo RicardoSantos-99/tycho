@@ -414,6 +414,20 @@ defmodule Tycho.HealthTest do
     assert hint =~ ~s|loss: "nll"|
   end
 
+  test "several losses and none by its name: no one of them is put forward as the loss" do
+    gan = %{"d_loss" => 0.6, "g_loss" => 2.0, "d_real" => 0.8}
+    s = Health.new() |> Health.observe(gan, %{type: :epoch, epoch: 0})
+    assert [%{id: "no_loss", level: "info", title: title} = alert] = Health.alerts(s)
+    assert title == "The losses are only checked for NaN"
+    assert alert.detail =~ "there are d_loss, g_loss"
+    hint = alert.hint
+    # Networks trained against each other: a loss that rises is not a problem there.
+    assert hint =~ "GAN" and hint =~ "leave it" and hint =~ "Tycho.Kino.Samples"
+
+    s = Health.new() |> Health.observe(%{gan | "g_loss" => :nan}, %{type: :step, step: 1})
+    assert [%{id: "nan", level: "critical"}] = Health.alerts(s)
+  end
+
   test "measurements that are no numbers" do
     s = Health.new()
     nan = Nx.tensor(:nan)

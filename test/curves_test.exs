@@ -72,6 +72,34 @@ defmodule Tycho.Kino.CurvesTest do
     Tycho.stop(:curves_test)
   end
 
+  test "a metric that comes only at the end of the epochs has a chart by epoch" do
+    %Kino.Layout{items: [by_step, frame, _]} = Curves.new(id: :curves_test)
+
+    train = fn s, run ->
+      Tycho.Loop.step(run, %{"g_loss" => 1.0})
+      {s, %{"g_loss" => 1.0, "score" => run.epoch / 10}}
+    end
+
+    Tycho.Loop.run(Tycho.Loop.new(train, 0, run: "gan", epochs: 3, every: 1))
+    # The loss is in the chart by step already.
+    assert [chart] = Kino.Frame.get_items(frame)
+    assert connect(chart).spec["title"]["text"] == "score, by epoch"
+
+    assert for(p <- points(chart, "curves"), do: {p.epoch, p.value, p.split}) ==
+             [{1, 0.0, "train"}, {2, 0.1, "train"}, {3, 0.2, "train"}]
+
+    assert points(chart, "best") == []
+    assert length(points(by_step)) == 3
+
+    # Another training starts it over; without steps, its loss is by epoch too.
+    Tycho.Loop.run(Tycho.Loop.new(fn s, _ -> {s, %{"g_loss" => 2.0}} end, 0, run: "b", epochs: 1))
+
+    assert [loss] = Kino.Frame.get_items(frame) -- [chart]
+    assert points(chart, "curves") == []
+    assert [%{epoch: 1, value: 2.0}] = points(loss, "curves")
+    Tycho.stop(:curves_test)
+  end
+
   test "a training cut short does not keep the next one out, nor does one without a name" do
     %Kino.Layout{items: [by_step, _, notes]} = Curves.new(id: :curves_test)
     killed = trainer("killed")

@@ -431,8 +431,63 @@ defmodule Tycho.WhatIfTest do
         )
 
       assert same.verdict == :unclear and same.diff == 0 and same.interval == {0.0, 0.0}
-      assert Enum.any?(same.warnings, &(&1 =~ "Does the build function read :momentum?"))
+      assert Enum.any?(same.warnings, &(&1 =~ "Does the training read :momentum"))
+      assert Enum.any?(same.warnings, &(&1 =~ "run.hyperparams"))
       assert same.text =~ "left the loss exactly where the placebo had it, in each of the 3 pairs"
+      assert same.text =~ "no effect at all"
+    end
+
+    # A GAN has two losses, and none is called "loss".
+    test "a metric that no branch reports is not a change that chance explains" do
+      rename = fn bs ->
+        for b <- bs do
+          %{
+            b
+            | history:
+                for({e, %{"loss" => v}} <- b.history, do: {e, %{"g_loss" => v, "d_loss" => 1}})
+          }
+        end
+      end
+
+      bs = branches([[0.5, 0.4], [0.5, 0.4], [0.5, 0.4]], [[0.6, 0.5], [0.6, 0.51], [0.6, 0.5]])
+      r = WhatIf.analyze(experiment(), rename.(bs))
+      assert r.verdict == :unclear and r.n == 0 and r.metric == "loss"
+      assert r.text =~ ~s|no branch reports "loss" (they report "d_loss", "g_loss")|
+      assert r.text =~ "metric:"
+      # Not one for the diagnosis: its fork does not know the metric given to a panel.
+      assert r.finding == nil
+
+      # While they train too: they have epochs, and it is not waiting for the first.
+      going =
+        for b <- rename.(bs), do: if(b.role == :base, do: b, else: %{b | status: :running})
+
+      r = WhatIf.analyze(experiment(), going)
+      assert r.verdict == :pending and r.text =~ ~s|no branch reports "loss"|
+
+      assert WhatIf.analyze(experiment(), rename.(bs), metric: "g_loss").verdict == :helped
+    end
+
+    # An accuracy in steps of one example, or a score still at 0.
+    test "a metric that did not move, in a training that did" do
+      with_score = fn bs, score ->
+        for b <- bs do
+          %{b | history: for({e, m} <- b.history, do: {e, Map.put(m, "score", score.(b))})}
+        end
+      end
+
+      bs = branches([[0.5, 0.4], [0.5, 0.41], [0.5, 0.4]], [[0.6, 0.5], [0.6, 0.6], [0.6, 0.5]])
+      r = WhatIf.analyze(experiment(), with_score.(bs, fn _ -> 0.0 end), metric: "score")
+      assert r.verdict == :unclear and r.same
+      refute r.text =~ "no effect at all"
+      refute Enum.any?(r.warnings, &(&1 =~ "did nothing"))
+      refute Enum.any?(r.warnings, &(&1 =~ "seed changes nothing"))
+      assert Enum.any?(r.warnings, &(&1 =~ "The change did reach the training: loss differs"))
+
+      # The placebo alone at one value: chance was not measured by this metric.
+      moved = with_score.(bs, &if(&1.role == :treatment, do: 0.1 * &1.seed, else: 0.0))
+      r = WhatIf.analyze(experiment(), moved, metric: "score")
+      refute Enum.any?(r.warnings, &(&1 =~ "seed changes nothing"))
+      assert Enum.any?(r.warnings, &(&1 =~ "chance was not measured in it"))
     end
   end
 

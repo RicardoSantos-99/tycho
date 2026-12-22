@@ -705,7 +705,7 @@ defmodule Tycho.BrowserTest do
         {kind, w, epochs}
       end
 
-    first = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w)} end)
+    first = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w, nil, 30_000)} end)
 
     for {kind, w, epochs} <- widgets, e <- 0..(epochs - 1) do
       zero = if kind == :short, do: 0.0, else: 0.5
@@ -739,7 +739,7 @@ defmodule Tycho.BrowserTest do
 
   test "twenty spikes fit the page, each a tab", %{tmp_dir: dir} do
     w = K.Flight.new(run: "many", id: {:many, :flight})
-    first = %{many: connect(w)}
+    first = %{many: connect(w, nil, 30_000)}
 
     for k <- 1..20 do
       Tycho.emit(%{"loss" => 9.0 + k}, %{
@@ -949,7 +949,7 @@ defmodule Tycho.BrowserTest do
         {kind, w, params}
       end
 
-    first = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w)} end)
+    first = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w, nil, 30_000)} end)
 
     for {kind, _, params} <- widgets do
       meta = %{run: "says #{kind}", type: :epoch, epoch: 0, params: %{"dense_0" => params}}
@@ -957,7 +957,7 @@ defmodule Tycho.BrowserTest do
     end
 
     events = collect(Map.new(widgets, fn {kind, w, _} -> {w.ref, kind} end))
-    last = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w)} end)
+    last = Map.new(widgets, fn {kind, w, _} -> {kind, connect(w, nil, 30_000)} end)
     for {kind, _, _} <- widgets, do: Tycho.stop({:says, kind})
     result = browse(dir, for({kind, w, _} <- widgets, do: {kind, w}), first, last, events)
     assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
@@ -994,11 +994,11 @@ defmodule Tycho.BrowserTest do
       none: K.Samples.new(fn _ -> "x" end, id: :none, run: "none")
     ]
 
-    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     for e <- 0..2, do: Tycho.emit(%{}, %{run: "samples", type: :epoch, epoch: e, params: params})
     Tycho.emit(%{}, %{run: "none", type: :epoch, epoch: 0})
     events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
-    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     for {kind, _} <- widgets, do: Tycho.stop(kind)
     result = browse(dir, widgets, first, last, events)
     assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
@@ -1034,7 +1034,7 @@ defmodule Tycho.BrowserTest do
       land: K.Landscape.new(model, x, y, loss: :binary_cross_entropy, resolution: 5, id: :land)
     ]
 
-    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     me = self()
 
     # Two trainings named the same, both alive: the second is left out.
@@ -1078,7 +1078,7 @@ defmodule Tycho.BrowserTest do
     receive do: ({:ended, ^one} -> :ok)
     send(two, :end)
     events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
-    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     assert last.land.result != nil
     Tycho.stop(:land)
     result = browse(dir, widgets, first, last, events)
@@ -1094,12 +1094,12 @@ defmodule Tycho.BrowserTest do
   test "a training paused and stopped elsewhere, on open pages", %{tmp_dir: dir} do
     w = K.Progress.new(id: :paused_page, run: "p")
     h = K.Health.new(id: :paused_health, run: "p")
-    first = %{progress: connect(w), health: connect(h)}
+    first = %{progress: connect(w, nil, 30_000), health: connect(h, nil, 30_000)}
     Tycho.emit(%{}, %{type: :start, run: "p", epochs: 3})
     Tycho.emit(%{"loss" => 1.0}, %{type: :step, run: "p", epoch: 0, step: 1})
     Tycho.Control.request("p", :pause)
     paused = collect(%{w.ref => :progress, h.ref => :health})
-    now = %{progress: connect(w), health: connect(h)}
+    now = %{progress: connect(w, nil, 30_000), health: connect(h, nil, 30_000)}
     result = browse(dir, [progress: w, health: h], first, now, paused)
     assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
     said = fn result, key -> result["widgets"][key]["content"] end
@@ -1121,7 +1121,7 @@ defmodule Tycho.BrowserTest do
     asked = collect(%{w.ref => :progress, h.ref => :health})
     Tycho.emit(%{}, %{type: :done, run: "p", status: :halted})
     ended = collect(%{w.ref => :progress, h.ref => :health})
-    last = %{progress: connect(w), health: connect(h)}
+    last = %{progress: connect(w, nil, 30_000), health: connect(h, nil, 30_000)}
     events = Map.merge(asked, ended, fn _, a, b -> a ++ b end)
     result = browse(dir, [progress: w, health: h], now, last, events)
     assert List.last(asked.progress) |> elem(1) |> Map.get(:control) == "stop"
@@ -1208,13 +1208,13 @@ defmodule Tycho.BrowserTest do
         # Taken in by now, and by some widgets not sent yet: they send every 200 ms.
         Process.sleep(100)
         flush(w.ref)
-        {kind, connect(w)}
+        {kind, connect(w, nil, 30_000)}
       end)
 
     for {kind, {_, model}} <- widgets, do: epochs.(kind, model, 3..5)
     widgets = for {kind, {w, _}} <- widgets, do: {kind, w}
     events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
-    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     for {kind, _} <- widgets, do: Tycho.stop({:midway, to_string(kind)})
 
     result = browse(dir, widgets, first, last, events)
@@ -1233,7 +1233,7 @@ defmodule Tycho.BrowserTest do
     {init, _} = Axon.build(model, seed: 0)
     state = init.(Nx.template({1, 2}, :f32), Axon.ModelState.empty())
     w = K.Flight.new(run: "kept", model: model, loss: :mean_squared_error, id: {:kept, :flight})
-    first = %{kept: connect(w)}
+    first = %{kept: connect(w, nil, 30_000)}
     batch = {Nx.tensor([[1.0, 2.0], [3.0, 4.0]]), Nx.tensor([[1.0], [900.0]])}
 
     for k <- 1..3 do
@@ -1255,7 +1255,7 @@ defmodule Tycho.BrowserTest do
     end) || flunk("the widget never took the spikes apart")
 
     events = collect(%{w.ref => :kept})
-    last = %{kept: connect(w)}
+    last = %{kept: connect(w, nil, 30_000)}
     Tycho.stop({:kept, :flight})
     result = browse(dir, [kept: w], first, last, events)
     assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
@@ -1281,7 +1281,7 @@ defmodule Tycho.BrowserTest do
       sharp: K.Sharpness.new(model, x, y, loss: loss, directions: 2, id: :sharp_colors)
     ]
 
-    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
 
     # Not in the order of the alphabet.
     for {run, s} <- [{"sgd", 0.0}, {"momentum", 1.0}, {"adam", 2.0}] do
@@ -1304,7 +1304,7 @@ defmodule Tycho.BrowserTest do
     end) || flunk("the widgets never measured the three runs")
 
     events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
-    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     Enum.each([:land_colors, :sharp_colors], &Tycho.stop/1)
     result = browse(dir, widgets, first, last, events)
     assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
@@ -1339,7 +1339,7 @@ defmodule Tycho.BrowserTest do
       sharp: K.Sharpness.new(model, x, y, loss: :binary_cross_entropy, directions: 3, id: :sharp)
     ]
 
-    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     me = self()
 
     train = fn run, s, epochs ->
@@ -1389,7 +1389,7 @@ defmodule Tycho.BrowserTest do
     end) || flunk("the widget never measured")
 
     events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
-    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     assert [%{run: "same", epoch: 2}] = last.sharp.results
     Tycho.stop(:sharp)
     result = browse(dir, widgets, first, last, events)
@@ -1423,10 +1423,10 @@ defmodule Tycho.BrowserTest do
       part: K.Confusion.new(fun, x, y, samples: 100, id: :part, run: "matrix")
     ]
 
-    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     Tycho.emit(%{}, %{run: "matrix", type: :epoch, epoch: 0, params: %{}})
     events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
-    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     for {kind, _} <- widgets, do: Tycho.stop(kind)
     result = browse(dir, widgets, first, last, events)
     assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
@@ -1468,12 +1468,12 @@ defmodule Tycho.BrowserTest do
         )
     ]
 
-    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     emit = &Tycho.emit(%{}, %{run: &1, type: :epoch, epoch: &2, params: &3})
     emit.("map", 0, layer.([[1.0], [0.0]], [0.0]))
     emit.("ten", 0, layer.(List.duplicate(List.duplicate(0.1, 10), 30), List.duplicate(0.0, 10)))
     events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
-    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     result = browse(dir, widgets, first, last, events)
     assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
 
@@ -1489,7 +1489,7 @@ defmodule Tycho.BrowserTest do
     # Weights at NaN are no class.
     emit.("map", 1, layer.([[:nan], [0.0]], [0.0]))
     events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
-    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
     for {kind, _} <- widgets, do: Tycho.stop(kind)
     result = browse(dir, widgets, first, last, events)
     assert result["errors"] == [], Enum.join(result["errors"], "\n\n")

@@ -26,6 +26,18 @@
   as soon as it started, since 0.4.0; the recording and `Tycho.diagnose/2` had it. It stays
   now, and the check made for the next training while another is shown waits for its own.
 
+* A training with several losses and none called "loss", as a GAN, was told by Health to name
+  one of them, which has a healthy GAN reported as stuck. It says now that they are checked for
+  NaN only, and why to leave it so. The guide on training without Axon has a GAN.
+* Curves and Compare draw what a training reports only at the end of its epochs: a
+  `Tycho.Loop` that does not call `step/2` had no training curve in either (and in Compare
+  its validation points were all at step 0), and a score of its own was in neither. Compare
+  names the metrics there are when no run has those it draws.
+* What if: when no branch reports the metric (no "loss" in a GAN), it names those they
+  report, where it said that the change could not be told from chance. When the metric did not
+  move and others did, it says that, not that the change did nothing. The result has
+  `:reported`, `:moved` and `:chance`.
+
 ## 0.4.0 (2026-12-21)
 
 Every widget and analysis was checked again on real trainings, in a real Livebook. Worth
