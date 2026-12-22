@@ -259,6 +259,126 @@ defmodule Tycho.AnomalyTest do
     end
   end
 
+  # What a training sends of an epoch, as a recording gives it back.
+  defp sent(copies, x, opts) do
+    me = self()
+    id = {:anomaly_sent, make_ref()}
+
+    Tycho.listen(id, fn _, meta -> send(me, {id, meta}) end, run: inspect(id))
+    Tycho.Predictions.emit(copies, x, [task: :copies, run: inspect(id)] ++ opts)
+    Tycho.stop(id)
+    assert_received {^id, event}
+    {Tycho.Predictions.from_event!(event), event}
+  end
+
+  # The same, but for what f32 rounds.
+  defp same(%Nx.Tensor{} = a, %Nx.Tensor{} = b), do: assert(a == b)
+
+  defp same(a, b) when is_map(a) and is_map(b) do
+    assert Map.keys(a) == Map.keys(b)
+    for {k, v} <- a, do: same(v, b[k])
+  end
+
+  defp same(a, b) when is_tuple(a) and is_tuple(b),
+    do: same(Tuple.to_list(a), Tuple.to_list(b))
+
+  defp same(a, b) when is_list(a) and is_list(b) do
+    assert length(a) == length(b)
+    for {a, b} <- Enum.zip(a, b), do: same(a, b)
+  end
+
+  defp same(a, b) when is_float(a) and is_float(b),
+    do: assert_in_delta(a, b, 1.0e-5 * max(abs(a), 1))
+
+  defp same(a, b), do: assert(a == b)
+
+  describe "what a training sends, without the rows nor the copies" do
+    test "says the same as they do" do
+      x = Nx.concatenate([tied(300, 1), Nx.multiply(broken(20, 7), 3)])
+      odd = said(300, 20)
+      copies = by_ties(x)
+      shuffled = x |> Anomaly.shuffle() |> by_ties()
+      named = [features: ~w(a b c d)]
+      {given, event} = sent(copies, x, [anomalies: odd, shuffled: shuffled] ++ named)
+      opts = [anomalies: odd, shuffled: shuffled] ++ named
+
+      for goal <- [[], [recall: 0.8], [threshold: 0.3], [cost: {50, 1}]] do
+        whole = Anomaly.measure(copies, x, opts ++ goal)
+        same(Anomaly.measure(given, goal), whole)
+        assert whole.shuffled.auc > 0.8
+      end
+
+      # Up to those that were sent.
+      same(Anomaly.rows(given, count: 5), Anomaly.rows(copies, x, opts ++ [count: 5]))
+      flat = Nx.broadcast(0.0, {320, 4})
+      {none, _} = sent(flat, x, anomalies: odd, shuffled: flat)
+      found = Anomaly.findings(none)
+      assert :copies_nothing in ids(found)
+      same(found, Anomaly.findings(flat, x, anomalies: odd, shuffled: flat))
+
+      assert given.outputs |> Nx.shape() == {320, 1}
+      assert given.y == Nx.tensor(odd, type: :u8)
+      assert given.features == ~w(a b c d)
+      assert given.index == Enum.to_list(0..319)
+      # The rows of the data that they are.
+      {some, _} = sent(copies, x, index: Enum.map(0..319, &(&1 * 3)), rows: 960)
+      of = &Enum.map(Anomaly.rows(&1), fn row -> row.row end)
+      assert of.(some) == Enum.map(Anomaly.rows(copies, x), &(&1.row * 3))
+      # 12 rows of 4 columns at most, of the worst and of the best: not the 320.
+      assert byte_size(event.predictions.copies.x) <= 24 * 4 * 4
+    end
+
+    test "of images, of steps, and without anomalies" do
+      for {shape, names} <- [{{40, 6, 6, 1}, nil}, {{40, 8, 2}, ["pump", "valve"]}] do
+        x = normal(shape, 3)
+        copies = Nx.multiply(x, 0.7)
+        opts = if names, do: [features: names], else: []
+        {given, _} = sent(copies, x, opts)
+        assert given.y == nil
+        assert given.copies.shape == shape
+        same(Anomaly.measure(given), Anomaly.measure(copies, x, opts))
+        same(Anomaly.rows(given, count: 3), Anomaly.rows(copies, x, opts ++ [count: 3]))
+      end
+    end
+
+    test "copies that are no numbers, and what is not well formed" do
+      x = tied(20, 1)
+      copies = Nx.indexed_put(x, Nx.tensor([[3, 1]]), Nx.tensor([:nan]))
+      {given, event} = sent(copies, x, [])
+      assert Anomaly.measure(given).error == nil
+      assert ids(Anomaly.findings(given)) == [:not_numbers]
+      assert given.outputs[3][0] |> Nx.to_number() == :nan
+
+      {_, event2} = sent(Nx.multiply(x, 0.5), x, anomalies: said(15, 5))
+
+      for {event, change} <- [
+            {event, &Map.delete(&1, :copies)},
+            {event2, &%{&1 | y: <<1>>}},
+            {event2, &put_in(&1.copies.varies, <<0, 0>>)},
+            {event2, &put_in(&1.copies.worst, <<99::32-little>>)},
+            {event2, &put_in(&1.copies.x, <<>>)},
+            {event2, &put_in(&1.copies.shape, [19, 4])}
+          ],
+          do:
+            assert_raise(ArgumentError, ~r/not as run.predictions sends them/, fn ->
+              Tycho.Predictions.from_event!(%{event | predictions: change.(event.predictions)})
+            end)
+    end
+
+    test "what is asked wrongly" do
+      x = tied(20, 1)
+      emit = &Tycho.Predictions.emit(x, x, [task: :copies] ++ &1)
+
+      assert_raise ArgumentError, ~r/classes: is not of a model that copies/, fn ->
+        emit.(classes: ["a"])
+      end
+
+      assert_raise ArgumentError, ~r/anomalies: is of a model that copies/, fn ->
+        Tycho.Predictions.emit(x, Nx.iota({20}), anomalies: said(10, 10))
+      end
+    end
+  end
+
   # A model that is a function: the weights are how much of each column it copies.
   defp copier, do: fn params, x -> Nx.multiply(x, params["dense"]["kernel"]) end
   defp weights(values), do: %{"dense" => %{"kernel" => Nx.tensor(values, type: :f32)}}

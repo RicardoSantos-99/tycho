@@ -225,6 +225,62 @@ defmodule Tycho.PythonTest do
              Tycho.Predictions.read(path, run: "numbers")
   end
 
+  @copied """
+  import sys
+  sys.path.insert(0, sys.argv[1])
+  import numpy, tycho
+
+  x = numpy.fromfile(sys.argv[3], "<f4").reshape(-1, 4)
+  odd = numpy.fromfile(sys.argv[3] + ".y", "u1")
+  run = tycho.Run("copies", path=sys.argv[2], git=False)
+  for epoch in range(3):
+      model = lambda x: x * (epoch + 1) / 4
+      run.copies(x, model, anomalies=odd, features=["a", "b", "c", "d"], samples=900)
+      run.epoch(validation_loss=1.0)
+  run.done()
+  """
+
+  test "the copies of an autoencoder in Python are measured as those made here", %{tmp_dir: dir} do
+    # NumPy is not a dependency of the package, and may not be there.
+    if match?({_, 0}, python(["-c", "import numpy"])) do
+      [path, script, rows] = for f <- ~w(copies.tycho train.py rows), do: Path.join(dir, f)
+      File.write!(script, @copied)
+      {x, _} = Nx.Random.normal(Nx.Random.key(2), shape: {2000, 4})
+      odd = for i <- 0..1999, do: if(rem(i, 16) == 0, do: 1, else: 0)
+      x = Nx.multiply(x, Nx.add(1, Nx.new_axis(Nx.tensor(odd), 1)))
+      File.write!(rows, Nx.to_binary(x))
+      File.write!(rows <> ".y", :binary.list_to_bin(odd))
+      assert {"", 0} = python([script, Python.path(), path, rows])
+
+      assert [_, _, last] = Tycho.Predictions.read(path)
+      assert last.features == ~w(a b c d) and last.rows == 2000 and length(last.index) == 900
+      some = &Nx.take(&1, Nx.tensor(last.index))
+      {theirs, odds} = {some.(x), Nx.to_flat_list(some.(Nx.tensor(odd)))}
+      copies = Nx.multiply(theirs, 0.75)
+      seen = Tycho.Anomaly.measure(last, recall: 0.8)
+      here = Tycho.Anomaly.measure(copies, theirs, anomalies: odds, recall: 0.8)
+
+      for key <- ~w(n there found alarms missed flagged)a, do: assert(seen[key] == here[key])
+
+      for key <- ~w(error copied auc average_precision threshold)a,
+          do: assert_in_delta(seen[key], here[key], 1.0e-5)
+
+      assert_in_delta seen.by_mean.auc, here.by_mean.auc, 1.0e-6
+      assert_in_delta seen.shuffled.auc, seen.shuffled.by_mean, 1.0e-3
+      rows = &for(r <- Tycho.Anomaly.rows(&1, &2, &3), do: r.row)
+      ours = rows.(copies, theirs, anomalies: odds)
+      assert rows.(last, [], []) == Enum.map(ours, &Enum.at(last.index, &1))
+
+      [run] = Tycho.Runs.list(path)
+      whole = Tycho.Anomaly.measure(Nx.multiply(x, 0.75), x, anomalies: odd)
+      assert_in_delta run.metrics["validation_auc"], whole.auc, 1.0e-6
+      ap = run.metrics["validation_average_precision"]
+      assert_in_delta ap, whole.average_precision, 1.0e-6
+      assert :anomaly in Tycho.Run.analyses(run)
+      assert Tycho.Report.html(run) =~ "Rows not like the others"
+    end
+  end
+
   @generated """
   import sys
   sys.path.insert(0, sys.argv[1])

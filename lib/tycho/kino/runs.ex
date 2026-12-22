@@ -135,6 +135,8 @@ if Code.ensure_loaded?(Kino) do
             :threshold -> Tycho.Kino.Threshold.new(run: as, id: id.(:threshold))
             :calibration -> Tycho.Kino.Calibration.new(run: as, id: id.(:calibration))
             :regression -> Tycho.Kino.Regression.new(run: as, id: id.(:regression))
+            :labels -> Tycho.Kino.Labels.new(run: as, id: id.(:labels))
+            :anomaly -> Tycho.Kino.Anomaly.new(run: as, id: id.(:anomaly))
             :slices -> Tycho.Kino.Slices.new(run: as, id: id.(:slices))
             :examples -> Tycho.Kino.Examples.new(run: as, id: id.(:examples))
             :generations -> Tycho.Kino.Generations.new(run: as, id: id.(:generations))

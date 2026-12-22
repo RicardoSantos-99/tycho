@@ -484,6 +484,49 @@ defmodule Tycho.RunsTest do
     assert_broadcast_event(widget, "runs", %{runs: [_, _]})
   end
 
+  test "opens a run with any of the predictions that a training sends", %{tmp_dir: dir} do
+    x = Nx.iota({40, 3}, type: :f32) |> Nx.divide(120)
+    half = Nx.greater(x[[.., 0]], 0.5)
+
+    for {name, analysis, send} <- [
+          {"classes", :confusion, &Tycho.Predictions.emit(x, half, run: "classes", epoch: &1)},
+          {"numbers", :regression,
+           &Tycho.Predictions.emit(x[[.., 0]], x[[.., 1]],
+             run: "numbers",
+             epoch: &1,
+             task: :regression
+           )},
+          {"labels", :labels,
+           &Tycho.Predictions.emit(x, Nx.greater(x, 0.4), run: "labels", epoch: &1)},
+          {"copies", :anomaly,
+           &Tycho.Predictions.emit(Nx.multiply(x, 0.5), x,
+             run: "copies",
+             epoch: &1,
+             task: :copies
+           )}
+        ] do
+      Tycho.record(Path.join(dir, name <> ".tycho"), run: name, git: false)
+      Tycho.emit(%{}, %{type: :start, run: name, epochs: 1})
+      send.(0)
+      Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: name, epoch: 0})
+      Tycho.emit(%{}, %{type: :done, run: name, status: :completed})
+      Process.sleep(50)
+
+      %Kino.Layout{items: [widget, _frame]} = Tycho.Kino.Runs.new(dir, id: {:opens, name})
+      connect(widget)
+      [run] = Runs.list(dir, name: name)
+      as = Tycho.Kino.Runs.replay_name(run)
+      me = self()
+      Tycho.listen(:opens_test, fn _, meta -> send(me, {:got, meta.type}) end, run: as)
+      push_event(widget, "open", %{"key" => run.key})
+      assert_receive {:got, :done}, 5000
+      handlers = for %{id: id} <- :telemetry.list_handlers(Tycho.event()), do: id
+      assert {{{:opens, name}, analysis}, {:run, as}} in handlers
+      Tycho.stop(:opens_test)
+      Tycho.stop({{:opens, name}, analysis})
+    end
+  end
+
   test "a long run's summary, larger than the events left out of a listing, is read", %{
     tmp_dir: dir
   } do

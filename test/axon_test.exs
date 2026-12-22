@@ -164,6 +164,77 @@ defmodule Tycho.AxonTest do
       assert [%{task: :labels}, _] = sent()
     end
 
+    test "of a model that copies its input, with how well the anomalies come first" do
+      {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {3000, 4})
+      odd = for i <- 0..2999, do: if(rem(i, 30) == 0, do: 1, else: 0)
+      x = Nx.multiply(x, Nx.add(1, Nx.new_axis(Nx.tensor(odd), 1)))
+      model = Axon.input("x", shape: {nil, 4}) |> Axon.dense(2) |> Axon.dense(4)
+      loss = :mean_squared_error
+
+      state =
+        fit(model, loss, {x, x},
+          predictions: [samples: 700, anomalies: odd, features: ~w(a b c d)]
+        )
+
+      assert_received {:event, m, %{type: :epoch, epoch: 1} = meta}
+      refute is_map_key(m, "validation_accuracy") or is_map_key(meta, :baseline)
+
+      assert [_, last] = sent()
+      assert last.task == :copies and last.rows == 3000 and length(last.index) == 700
+      assert last.features == ~w(a b c d)
+      copies = Axon.predict(model, state, x)
+      some = &Nx.take(&1, Nx.tensor(last.index))
+      errors = Tycho.Anomaly.errors(some.(copies), some.(x))
+      assert close?(last.outputs, Nx.new_axis(errors, 1))
+      # Of all the rows, not of those that are sent.
+      whole = Tycho.Anomaly.measure(copies, x, anomalies: odd)
+      assert_in_delta m["validation_auc"], whole.auc, 1.0e-6
+      assert_in_delta m["validation_average_precision"], whole.average_precision, 1.0e-6
+
+      mixed = Tycho.Anomaly.shuffle(some.(x))
+      theirs = Axon.predict(model, state, mixed)
+      asked = [anomalies: some.(Nx.tensor(odd)), shuffled: theirs]
+      seen = Tycho.Anomaly.measure(some.(copies), some.(x), asked)
+      assert_in_delta last.copies.shuffled.auc, seen.shuffled.auc, 1.0e-3
+
+      # Rare ones are looked for, and nothing has to be known of them.
+      fit(model, loss, {x, x}, predictions: [anomalies: odd])
+      assert [_, %{index: index}] = sent()
+      assert length(index) == 3000
+      flush()
+      fit(model, loss, {x, x}, predictions: true)
+      assert [_, %{task: :copies, y: nil, index: index}] = sent()
+      assert length(index) == 2000
+      assert_received {:event, m, %{type: :epoch, epoch: 1}}
+      refute is_map_key(m, "validation_auc")
+
+      # Images, and the rows without the noise that the model is given: said, not guessed.
+      images = Nx.reshape(x, {3000, 2, 2, 1})
+
+      cleaner =
+        Axon.input("x", shape: {nil, 2, 2, 1})
+        |> Axon.flatten()
+        |> Axon.dense(4)
+        |> Axon.reshape({:batch, 2, 2, 1})
+
+      fit(cleaner, loss, {images, images}, predictions: [samples: 30])
+      assert [_, %{copies: %{shape: {30, 2, 2, 1}, shuffled: nil}}] = sent()
+      noisy = Nx.add(x, 0.1)
+      fit(model, loss, {noisy, x}, predictions: [task: :copies, samples: 30])
+      assert [_, %{task: :copies, copies: %{shuffled: nil}}] = sent()
+
+      for {message, y, opts} <- [
+            {~r/anomalies: are of a model that copies/, x[[.., 0..0]],
+             [anomalies: odd, task: :regression]},
+            {~r/classes: is not of a model that copies/, x, [classes: ["a"]]},
+            {~r/anomalies:/, x, [anomalies: [1, 0]]}
+          ],
+          do:
+            assert_raise(ArgumentError, message, fn ->
+              fit(model, loss, {x, y}, predictions: opts)
+            end)
+    end
+
     test "what it cannot send is refused before the training" do
       x = Nx.iota({4, 2}, type: :f32)
       model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(3, activation: :softmax)

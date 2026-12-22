@@ -555,6 +555,134 @@ defmodule Tycho.PredictionsTest do
     end
   end
 
+  describe "the copies of a model" do
+    alias Tycho.Kino.Anomaly
+
+    # The second column does not follow the first in the last ten rows.
+    defp tied(n) do
+      z = x(n)[[.., 0..0]]
+      {e, _} = Nx.Random.normal(Nx.Random.key(8), 0.0, 0.1, shape: {n, 3})
+      flip = Nx.select(Nx.less(Nx.iota({n, 1}), n - 10), 1, -1)
+      Nx.concatenate([z, Nx.multiply(z, flip), z], axis: 1) |> Nx.add(e)
+    end
+
+    defp odd(n), do: List.duplicate(0, n - 10) ++ List.duplicate(1, 10)
+
+    # What the three have in common, a bit more of it at each epoch.
+    defp copy(x, e),
+      do:
+        x
+        |> Nx.mean(axes: [1], keep_axes: true)
+        |> Nx.broadcast({Nx.axis_size(x, 0), 3})
+        |> Nx.multiply((e + 1) / 3)
+
+    defp copies(run, opts \\ []) do
+      fn x, _, e ->
+        shuffled = x |> Tycho.Anomaly.shuffle() |> copy(e)
+        more = [run: run, epoch: e, task: :copies, shuffled: shuffled]
+        Predictions.emit(copy(x, e), x, more ++ opts)
+      end
+    end
+
+    test "the panel shows without the model what it does with it" do
+      x = tied(300)
+      model = fn %{e: e}, x -> copy(x, Nx.to_number(e)) end
+      known = [anomalies: odd(300), features: @names]
+      with_it = Anomaly.new(model, x, [id: :with_it, run: "sent", recall: 0.8] ++ known)
+      sent = Anomaly.new(id: :sent, run: "sent", recall: 0.8)
+      assert %{waiting: "Waiting for the copies" <> _} = connect(sent)
+
+      train("sent", x, nil, copies("sent", known))
+      expected = shows(with_it, :with_it)
+      {times, got} = Map.pop(shows(sent, :sent), :sent)
+      assert times == 1 and length(got.epochs) == 3
+      assert got.there == 10 and List.last(got.epochs).metrics.auc > 0.9
+      assert Enum.sort(Enum.map(got.last.columns, & &1.name)) == Enum.sort(@names)
+      assert Map.delete(got, :linked) == Map.delete(expected, :linked)
+    end
+
+    test "one opened late, other rows, and an epoch that is no number" do
+      x = tied(60)
+      late = Anomaly.new(id: :late, run: "sent")
+      train("sent", x, nil, copies("sent"), 2..3)
+      train("sent", tied(80), nil, copies("sent"), 0..1)
+      data = shows(late, :late)
+      assert {data.n, data.there, Enum.map(data.epochs, & &1.epoch)} == {80, nil, [0, 1]}
+
+      late = Anomaly.new(id: :late, run: "sent")
+
+      train("sent", x, nil, fn x, _, e ->
+        Predictions.emit(Nx.multiply(x, Nx.Constants.nan()), x,
+          run: "sent",
+          epoch: e,
+          task: :copies
+        )
+      end)
+
+      data = shows(late, :late)
+      assert Enum.map(data.epochs, & &1.metrics.error) == [nil, nil, nil]
+      assert [%{id: :not_numbers}] = data.last.findings
+    end
+
+    test "it says why there is nothing to see" do
+      x = tied(60)
+      widget = Anomaly.new(id: :a, run: "sent", recall: 0.8)
+      train("sent", x, nil, copies("sent"))
+      assert %{waiting: text} = shows(widget, :a)
+      assert text =~ ~r/recall/
+
+      widget = Anomaly.new(id: :a, run: "sent")
+      train("sent", x, y(x), classes("sent"))
+      assert %{waiting: text} = shows(widget, :a)
+      assert text =~ ~r/these are answers.*takes the copies/
+
+      for {module, id} <- [
+            {Confusion, :c},
+            {Slices, :s},
+            {Regression, :r},
+            {Tycho.Kino.Labels, :l}
+          ] do
+        widget = module.new(id: id, run: "sent")
+        train("sent", x, nil, copies("sent"))
+        assert %{waiting: text} = shows(widget, id)
+        assert text =~ ~r/these are the copies.*Tycho.Kino.Anomaly/
+      end
+
+      widget = Anomaly.new(id: :a, run: "sent")
+      train("sent", x, nil, fn _, _, _ -> :ok end)
+      assert %{waiting: "sent ended, and sent no copies" <> _} = shows(widget, :a)
+    end
+
+    @tag :tmp_dir
+    test "the recording, its report and the diagnosis have them", %{tmp_dir: dir} do
+      path = Path.join(dir, "copies.tycho")
+      recorder = Tycho.Recorder.start(path, id: :copies_rec, run: "sent")
+      x = tied(300)
+      # A model that says nothing but zeros.
+      zeros = Nx.broadcast(0.0, {300, 3})
+      known = [anomalies: odd(300), features: @names, task: :copies, run: "sent"]
+      train("sent", x, nil, fn x, _, e -> Predictions.emit(zeros, x, [epoch: e] ++ known) end)
+      Tycho.Recorder.stop(recorder)
+
+      assert [_, _, last] = Predictions.read(path)
+      assert last.task == :copies and last.features == @names
+      whole = Tycho.Anomaly.measure(zeros, x, anomalies: odd(300))
+      assert_in_delta Tycho.Anomaly.measure(last).auc, whole.auc, 1.0e-9
+
+      [run] = Tycho.Runs.list(path)
+      ours = ~w(confusion calibration threshold regression slices examples labels anomaly)a
+      assert Enum.filter(Tycho.Run.analyses(run), &(&1 in ours)) == [:anomaly]
+
+      Tycho.Report.write(run, Path.join(dir, "r.html"))
+      html = File.read!(Path.join(dir, "r.html"))
+      assert html =~ "<h2>Rows not like the others</h2>"
+      assert html =~ "height" and html =~ "The copies are no better than the mean"
+
+      found = Tycho.Diagnosis.run(run)
+      assert inspect(found, limit: :infinity) =~ "The copies are no better than the mean"
+    end
+  end
+
   describe "an answer for each position" do
     # Masks of three classes, the last one rare, with some pixels that have none.
     defp masks do

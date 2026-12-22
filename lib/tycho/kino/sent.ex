@@ -142,6 +142,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp waiting(:labels),
       do: "Waiting for the labels that a training predicts (#{@how})."
 
+    defp waiting(:copies),
+      do:
+        "Waiting for the copies that a training makes (run.copies(...) in Python, " <>
+          "predictions: in Tycho.Axon.attach/2)."
+
     defp waiting(_), do: waiting(:classification)
 
     @doc "An event other than predictions, before the first ones."
@@ -159,7 +164,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           text =
             cond do
               verdict != :keep -> nil
-              meta.type == :done -> ended(meta[:run], before)
+              meta.type == :done -> ended(meta[:run], before, ctx.assigns.sent.task)
               true -> before
             end
 
@@ -174,10 +179,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     # An error that was there says more.
-    defp ended(run, nil),
+    defp ended(run, nil, :copies),
+      do:
+        "#{run || "The training"} ended, and sent no copies of its rows (run.copies(...) in Python)."
+
+    defp ended(run, nil, _task),
       do: "#{run || "The training"} ended, and sent no predictions (#{@how})."
 
-    defp ended(_run, text), do: text
+    defp ended(_run, text, _task), do: text
 
     @doc "The predictions of an epoch."
     def take(module, ctx, meta, pid, event) do
@@ -191,7 +200,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       given = Predictions.from_event!(event)
       s = ctx.assigns.sent
       shows = shows(given)
-      message = {:event, meta, pid, given.outputs}
+      message = {:event, meta, pid, if(given.task == :copies, do: given, else: given.outputs)}
 
       cond do
         s.waiting or shows != s.shows ->
@@ -233,7 +242,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     # What the widget was set up with: the same rows of every epoch.
     defp shows(given),
-      do: %{task: given.task, y: Nx.to_binary(given.y), index: given.index, k: columns(given)}
+      do: %{
+        task: given.task,
+        y: given.y && Nx.to_binary(given.y),
+        index: given.index,
+        k: if(given.task == :copies, do: given.copies.shape, else: columns(given))
+      }
 
     defp columns(given), do: Nx.axis_size(given.outputs, 1)
 
@@ -277,6 +291,22 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     defp fits!(_module, task, task), do: :ok
+
+    defp fits!(module, _, :copies),
+      do:
+        raise(
+          ArgumentError,
+          "these are the copies that a model makes of its input, and #{inspect(module)} takes " <>
+            "answers: see Tycho.Kino.Anomaly"
+        )
+
+    defp fits!(module, :copies, _task),
+      do:
+        raise(
+          ArgumentError,
+          "these are answers, and #{inspect(module)} takes the copies that a model makes of its " <>
+            "input (run.copies in Python)"
+        )
 
     defp fits!(module, _, :labels),
       do:

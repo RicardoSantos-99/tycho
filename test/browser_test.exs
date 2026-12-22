@@ -1696,11 +1696,12 @@ defmodule Tycho.BrowserTest do
       examples: K.Examples.new(id: {:sent, :examples}, run: "sent"),
       labels:
         K.Labels.new(id: {:sent, :labels}, run: "several", labels: ["<b>dog</b>", "car", "tree"]),
+      anomaly: K.Anomaly.new(id: {:sent, :anomaly}, run: "copies"),
       never: K.Confusion.new(id: {:sent, :never}, run: "numbers")
     ]
 
     train = fn {x, y, said}, epochs ->
-      runs = ["sent", "numbers", "several"]
+      runs = ["sent", "numbers", "several", "copies"]
       for run <- runs, do: Tycho.emit(%{}, %{type: :start, run: run})
 
       for e <- 0..(epochs - 1) do
@@ -1711,6 +1712,9 @@ defmodule Tycho.BrowserTest do
         Tycho.Predictions.emit(near, x[[.., 0]], [task: :regression] ++ o.("numbers"))
         several = x |> Nx.multiply(e + 1) |> Axon.Activations.sigmoid()
         Tycho.Predictions.emit(several, Nx.greater(x, 0.4), [task: :labels] ++ o.("several"))
+        copied = [task: :copies, run: "copies", epoch: e, features: ["<b>a</b>", "b", "c"]]
+        odd = for i <- 0..(Nx.axis_size(x, 0) - 1), do: if(i < 6, do: 1, else: 0)
+        Tycho.Predictions.emit(Nx.multiply(x, 0.3 * (e + 1)), x, [anomalies: odd] ++ copied)
 
         for run <- runs, do: Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: e})
 
@@ -1746,6 +1750,7 @@ defmodule Tycho.BrowserTest do
       assert said.(:regression, "live") =~ "#{n} examples"
       assert said.(:examples, "live") =~ "#{n} examples followed"
       assert said.(:labels, "live") =~ ~r/3 labels, #{n} rows.*<b>dog<.b>/s
+      assert said.(:anomaly, "live") =~ ~r/#{n} rows, 6 anomalies.*<b>a<.b>/s
       assert said.(:never, "live") =~ "these are numbers (values=)"
     end
 

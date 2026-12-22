@@ -30,6 +30,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     default of `Tycho.Axon.attach/2`); a new run (`:start` event) starts over. It follows one
     training at a time, and says which one it leaves out.
 
+    Without the model, `Tycho.Kino.Anomaly.new(run: "payments")` draws what the training sends of
+    its copies (`Tycho.Predictions`).
+
     A click on a row picks it in the other widgets built on the same `x` (`Tycho.Selection`).
 
     Options:
@@ -43,6 +46,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     use Kino.JS
     use Kino.JS.Live
+    use Tycho.Kino.Sent
     use Tycho.Kino.Assets, "anomaly.js"
 
     alias Tycho.{Anomaly, History}
@@ -56,11 +60,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     # Of the chart of the errors, and of what each threshold does.
     @bins 48
     @points 160
-    # Rows and columns listed, and values of the pictures sent with the rows.
-    @listed 12
+    # Columns listed, and steps of a series drawn.
     @columns 100
-    @pixels 400_000
     @steps 200
+
+    @doc """
+    The widget without the model or the data: it draws what a training sends of its copies, from
+    Python (`run.copies`), with `predictions:` in `Tycho.Axon.attach/2`, or with
+    `Tycho.Predictions.emit/3`. The training says which rows are anomalies. Options: `:features`,
+    `:image`, `:threshold` or a goal, `:link`, `:run` and `:id`, as in `new/3`.
+    """
+    def new(opts) when is_list(opts) do
+      Tycho.Args.options!(
+        opts,
+        (@options -- [:anomalies]) ++ ~w(link run id)a,
+        "Tycho.Kino.Anomaly.new/1"
+      )
+
+      Tycho.Kino.Sent.widget(__MODULE__, :copies, opts, :tycho_anomaly, true)
+    end
 
     @doc """
     The rows of `x` copied by `model`, with the weights of each epoch: see the moduledoc.
@@ -113,14 +131,34 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           do: whole,
           else: Anomaly.setup!(xs, Keyword.replace(given, :anomalies, hits), @who)
 
-      link = Tycho.Selection.link(x, opts)
       # (The shuffled rows are asked about only where a row has columns.)
       shuffled = if setup.kind == :columns and setup.k > 1, do: Anomaly.shuffle(xs)
+      {of_rows, copy} = {Tycho.Predict.run(model, indices), Tycho.Predict.run(model)}
 
+      tell = fn params ->
+        copies = of_rows.(params, xs)
+        {copies, Anomaly.observe(copies, shuffled && copy.(params, shuffled), setup, @who)}
+      end
+
+      set_up(setup, tell, indices, n, Tycho.Selection.link(x, opts), opts)
+    end
+
+    @doc false
+    # What a training sent (Tycho.Kino.Sent).
+    def setup(%Tycho.Predictions.Sent{}, sent, _y, opts) do
+      setup = Anomaly.setup!(sent, Keyword.take(opts, @options), @who)
+      # (The rows are not here for the other widgets to be known by.)
+      link = Tycho.Selection.link(nil, Keyword.put_new(opts, :link, false))
+      opts = Keyword.put(opts, :anomalies, sent.y)
+      tell = fn sent -> {sent, Anomaly.observe(sent, nil, setup, @who)} end
+      set_up(setup, tell, sent.index, sent.rows, link, opts)
+    end
+
+    defp set_up(setup, tell, indices, rows, link, opts) do
       %{
         client: %{
           n: setup.n,
-          rows: Tycho.Args.rows_of_data(x, opts[:samples]) |> max(n),
+          rows: rows,
           kind: setup.kind,
           k: setup.k,
           groups: setup.groups,
@@ -131,10 +169,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           linked: link != nil,
           keep: History.budget(2 * @bins + 3 * @points)
         },
-        run: Tycho.Predict.run(model, indices),
-        copy: Tycho.Predict.run(model),
-        x: xs,
-        shuffled: shuffled,
+        tell: tell,
         setup: setup,
         indices: List.to_tuple(indices),
         id: Keyword.get(opts, :id, :tycho_anomaly),
@@ -201,7 +236,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
        ctx
        |> assign(opts)
        |> assign(@fresh)
-       |> assign(observe: opts.run, run: nil, follow: Follow.new(), scheduled: false)}
+       |> assign(run: nil, follow: Follow.new(), scheduled: false)}
     end
 
     @impl true
@@ -249,9 +284,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp take(ctx, %{type: :epoch} = meta, params) when params != nil do
       a = ctx.assigns
-      copies = a.observe.(params, a.x)
-      shuffled = a.shuffled && a.copy.(params, a.shuffled)
-      seen = Anomaly.observe(copies, shuffled, a.setup, @who)
+      {copies, seen} = a.tell.(params)
 
       epoch = %{
         # (One that is not numbered is the next.)
@@ -381,7 +414,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp rows(_copies, %{errors: nil}, _a), do: nil
 
     defp rows(copies, seen, %{setup: setup} = a) do
-      count = max(2, min(@listed, div(@pixels, 6 * setup.k)))
+      count = Anomaly.listed(setup.k)
       worst = Anomaly.worst(seen, count)
       best = Anomaly.best_copied(seen, setup, count)
       taken = Enum.uniq_by(worst ++ best, &elem(&1, 0))
@@ -404,9 +437,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp drawn([], _flat, _setup), do: nil
 
     defp drawn(rows, flat, %{kind: :image} = setup) do
-      rows = Nx.tensor(rows)
-      x = Nx.take(setup.x, rows)
-      copies = Nx.take(flat, rows)
+      {x, copies} = Anomaly.pick(rows, flat, setup)
       number = &(&1 |> Nx.to_number())
       range = {number.(Nx.reduce_min(x)), number.(Nx.reduce_max(x))}
       {h, w, c, order} = setup.image
@@ -426,9 +457,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp drawn(rows, flat, %{kind: :steps, k: k, groups: groups} = setup) do
       steps = div(k, groups)
       at = Tycho.Args.evenly(steps, @steps)
-      taken = Nx.tensor(rows)
+      {x, copies} = Anomaly.pick(rows, flat, setup)
 
-      [Nx.take(setup.x, taken), Nx.take(flat, taken)]
+      [x, copies]
       |> Enum.map(&(&1 |> Nx.reshape({:auto, steps, groups}) |> Nx.to_list()))
       |> Enum.zip_with(fn [x, copies] ->
         off = Enum.zip_with(x, copies, fn a, b -> Enum.zip_with(a, b, &((&1 - &2) ** 2)) end)

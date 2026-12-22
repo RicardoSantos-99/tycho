@@ -14,6 +14,7 @@ import warnings
 
 from . import flight as _flight
 from .clock import Clock
+from .copies import Copies
 from .etf import Atom, decode, encode, ending, frame, read_frames
 from .labels import Labels
 from .layers import Layers, check_model
@@ -138,7 +139,7 @@ class Run:
         # the validation rows is the answer.
         self._clock, self._layers, self._baseline = Clock(), None, None
         # What was sent of the predictions, and how many of this epoch's are right.
-        self._predictions, self._answered = Predictions(), {}
+        self._predictions, self._copies, self._answered = Predictions(), Copies(), {}
         self._samples = Samples()
         self._device = None
         self._first_loss, self._rows = None, None
@@ -259,7 +260,7 @@ class Run:
         self._clock.restart(self._device)
         self._first_loss = None
         self._finite, self._nan_told, self._order, self._fresh = None, None, None, 0
-        self._predictions, self._answered = Predictions(), {}
+        self._predictions, self._copies, self._answered = Predictions(), Copies(), {}
         self._samples = Samples()
         if validation_labels is not None:
             self._baseline = Labels(validation_labels).baseline()
@@ -585,6 +586,38 @@ class Run:
         self._answered = metrics
         if baseline is not None:
             self._baseline = baseline
+        meta = self._meta("predictions")
+        meta[_A("predictions")] = _atoms(found)
+        self._emit({}, meta)
+
+    def copies(self, x, copies, anomalies=None, features=None, index=None, samples=None):
+        """How a model that copies its input (an autoencoder) copies the validation rows at this
+        epoch, for `Tycho.Kino.Anomaly`: a row that it copies badly is not like those it was
+        trained on (a fraud, a machine about to break). Call it before `epoch()`, with the same
+        rows in the same order at every epoch.
+
+        `x` are the rows, of columns, of steps and features, or images, and `copies` the copies,
+        of the same size: lists, NumPy arrays or tensors, or a table of pandas. Or `copies` is the
+        model, or any function of `x`, which is then asked for them, with no gradients and out of
+        its training mode. Of rows of columns it is also asked to copy some with the values of
+        each column shuffled among them: one that learned what ties the columns copies those
+        worse.
+
+        `anomalies`, 1 for each row that is one and 0 for the others, when it is known: the epoch
+        gets its `validation_auc` and its `validation_average_precision`, of all the rows.
+        `features` are the names of the columns.
+
+        Neither the rows nor the copies are sent, but the error of each row, about 2000 of them,
+        evenly spaced (more when the anomalies are rare), or as many as `samples` says, that of
+        each column, and up close the 12 copied worst and the 12 anomalies copied best. `index`
+        are the rows of the data that these are, when they are not all of it. It takes NumPy.
+
+            run.copies(x_val, model, anomalies=fraud_val, features=names)
+            run.epoch(validation_loss=loss)
+        """
+        if self._started is None:
+            self.start()
+        found, self._answered = self._copies.of(x, copies, anomalies, features, index, samples)
         meta = self._meta("predictions")
         meta[_A("predictions")] = _atoms(found)
         self._emit({}, meta)

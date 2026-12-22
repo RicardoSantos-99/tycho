@@ -321,6 +321,8 @@ Tycho.Kino.Examples.new(run: "resnet")
   `validation_accuracy` and, of masks, the `validation_iou` (the overlap, averaged over the
   classes) are of all of them. Some thousands are sent, each as a row, without the pictures:
   more when a class is rare. For 40 masks of 256 x 256 and 21 classes that took 0.6 s on the CPU.
+* **The copies of an autoencoder**, trained to find rows that are not like the others, go with
+  `run.copies`, [below](#rows-that-are-not-like-the-others).
 * **The rows themselves**, `inputs=`: with them, a click on a cell of the confusion matrix
   shows its rows, and Slices searches for where the model fails ("the errors concentrate where
   age ≥ 63"). Rows of numbers, with the names of the columns in `features=` (a table of
@@ -370,6 +372,39 @@ gives them back as tensors, for `Tycho.Calibration`, `Tycho.Threshold`, `Tycho.L
 for each label) and your own code. A loop
 in Elixir that does not go through `Tycho.Axon` sends the same with
 `Tycho.Predictions.emit/3`.
+
+## Rows that are not like the others
+
+An autoencoder trained on nothing but normal rows copies the odd ones badly (a fraud, a machine
+about to break). `run.copies` measures how it copies the validation rows, before the end of each
+epoch:
+
+```python
+for epoch in range(epochs):
+    ...                                 # the epoch's steps
+    run.copies(x_val, model, anomalies=fraud_val, features=names)
+    run.epoch(validation_loss=val_loss)
+```
+
+```elixir
+Tycho.Kino.Anomaly.new(run: "payments", recall: 0.8)
+```
+
+The model is asked for the copies with no gradients and out of its training mode. A model that
+returns more than its copies takes a function, `lambda x: model(x)[0]`, and copies already made go
+in its place. Given the model, and rows of columns, Tycho also asks it to copy some rows with the values
+of each column shuffled among them, which says whether it learned what ties the columns.
+
+`anomalies=` (1 for each row that is one) may be left out. With it, the epoch gets its
+`validation_auc` and its `validation_average_precision`, of all the rows. What is sent is the error
+of each of some 2000 rows (more when the anomalies are rare, or as many as `samples=` says), and the
+values of the few copied worst and of the anomalies copied best, 12 of each at most. A recording, and
+a report made of it, hold those. It takes NumPy.
+
+With the callbacks, call it on their run: `callback.run.copies(...)`, before the end of the epoch.
+
+[What is it getting wrong?](what_is_it_getting_wrong.md#rows-that-are-not-like-the-others) says how to
+read the panel.
 
 ## What the model generates
 

@@ -3,9 +3,9 @@ defmodule Tycho.Validation do
   # The predictions of the validation rows, sent at each epoch by Tycho.Axon.attach/2
   # (`predictions:`): which rows, what they are of, and how often they are right.
 
-  alias Tycho.{Args, Labels, Positions, Predict, Predictions}
+  alias Tycho.{Anomaly, Args, Labels, Positions, Predict, Predictions}
 
-  @options ~w(samples task classes inputs features categories)a
+  @options ~w(samples task classes inputs features categories anomalies)a
   @who "Tycho.Axon.attach/2: predictions"
 
   # As the callbacks for Python: rows sent, enough for the rarer of two classes to have some
@@ -17,11 +17,14 @@ defmodule Tycho.Validation do
   @rare 300
   # The answers measured at each epoch, of several labels a row: about a second of them.
   @measured 500_000
+  # Of a model that copies, some 8 bytes are sent of each row.
+  @most_copied 50_000
 
   @doc """
   Checks what was asked, before the training, and gives `fn predicted, run, epoch, first? ->
   measured end`: it sends them, `first?` with what is sent once, and answers with the metrics
-  of all the rows.
+  of all the rows. Of a model that copies a table, `{rows, fun}`: it is asked for its copies of
+  those rows too, and the function takes `{predicted, theirs}`.
   """
   def sender!(model, x, y, asked) do
     opts = if asked == true, do: [], else: asked
@@ -36,23 +39,37 @@ defmodule Tycho.Validation do
       do: raise(ArgumentError, "#{@who}: samples: is how many, got: #{inspect(samples)}")
 
     task = task!(model, x, y, opts[:task])
-    if task != :labels and not Predict.positions?(model, x), do: one_answer!(y)
-    kind = Predict.output_kind(model)
-    once = once!(x, opts)
 
-    cond do
-      task == :regression -> numbers(y, opts, once)
-      task == :labels -> labels(model, x, y, opts, once, kind)
-      Predict.positions?(model, x) -> positions(model, x, y, opts, once, kind)
-      true -> classes(model, x, y, opts, once, kind)
+    if task == :copies do
+      copies(x, y, opts)
+    else
+      if opts[:anomalies] != nil,
+        do:
+          raise(
+            ArgumentError,
+            "#{@who}: anomalies: are of a model that copies its input, and the targets of " <>
+              "validation: are not its rows"
+          )
+
+      if task != :labels and not Predict.positions?(model, x), do: one_answer!(y)
+      kind = Predict.output_kind(model)
+      once = once!(x, opts)
+
+      cond do
+        task == :regression -> numbers(y, opts, once)
+        task == :labels -> labels(model, x, y, opts, once, kind)
+        Predict.positions?(model, x) -> positions(model, x, y, opts, once, kind)
+        true -> classes(model, x, y, opts, once, kind)
+      end
     end
   end
 
-  defp task!(_model, _x, _y, task) when task in [:classification, :regression, :labels],
+  defp task!(_model, _x, _y, task) when task in [:classification, :regression, :labels, :copies],
     do: task
 
   defp task!(model, x, y, nil) do
     cond do
+      copies?(model, x, y) -> :copies
       Predict.positions?(model, x) -> :classification
       Args.labels?(y) -> :labels
       Predict.number?(model, x, y) -> :regression
@@ -64,8 +81,27 @@ defmodule Tycho.Validation do
     do:
       raise(
         ArgumentError,
-        "#{@who}: task: is :classification, :regression or :labels, got: #{inspect(other)}"
+        "#{@who}: task: is :classification, :regression, :labels or :copies, got: " <>
+          inspect(other)
       )
+
+  # An autoencoder: the targets are the input, and there is an output for each value of it.
+  defp copies?(model, %Nx.Tensor{} = x, %Nx.Tensor{} = y) do
+    values(Nx.shape(x)) > 1 and same?(x, y) and
+      case Predict.output_shape(model, x) do
+        shape when is_tuple(shape) -> values(shape) == values(Nx.shape(x))
+        _ -> false
+      end
+  end
+
+  defp copies?(_model, _x, _y), do: false
+
+  defp values(shape), do: shape |> Tuple.delete_at(0) |> Tuple.product()
+
+  defp same?(x, y) do
+    Nx.size(x) == Nx.size(y) and Nx.axis_size(x, 0) == Nx.axis_size(y, 0) and
+      x |> Nx.reshape(Nx.shape(y)) |> Nx.equal(y) |> Nx.all() |> Nx.to_number() == 1
+  end
 
   # A label or a number for each row: not several.
   defp one_answer!(y) do
@@ -207,13 +243,65 @@ defmodule Tycho.Validation do
     end
   end
 
+  # Compared with the targets: the rows themselves, or what they are to become (without noise).
+  defp copies(x, y, opts) do
+    for key <- [:classes, :categories],
+        opts[key] != nil,
+        do: raise(ArgumentError, "#{@who}: #{key}: is not of a model that copies its input")
+
+    named = Keyword.take(opts, [:anomalies, :features])
+    %{n: n, there: there, hits: hits, kind: kind, k: k} = whole = Anomaly.setup!(y, named, @who)
+    enough = if there, do: max(@rows, ceil(@rare * n / there)), else: @rows
+    index = Args.evenly(n, opts[:samples] || min(enough, @most_copied))
+    some = hits && hits |> Nx.tensor() |> rows(index)
+
+    setup =
+      if length(index) == n,
+        do: whole,
+        else: y |> rows(index) |> Anomaly.setup!(Keyword.replace(named, :anomalies, some), @who)
+
+    measured = Args.evenly(n, @measured)
+    marks = hits && hits |> List.to_tuple() |> pick(measured)
+
+    send = fn {predicted, shuffled}, run, epoch, _first? ->
+      sent = [run: run, epoch: epoch, index: index, rows: n] ++ Keyword.take(opts, [:features])
+      seen = predicted |> rows(index) |> Predictions.emit_copies(shuffled, setup, sent)
+
+      order =
+        cond do
+          hits == nil -> nil
+          index == measured -> seen
+          true -> order(predicted, y, measured, marks)
+        end
+
+      for key <- [:auc, :average_precision],
+          v = order[key],
+          into: %{},
+          do: {"validation_#{key}", v}
+    end
+
+    # (As the panel, which asks it of the rows it has.)
+    if kind == :columns and k > 1 and is_struct(x, Nx.Tensor) and same?(x, y),
+      do: {x |> rows(index) |> Anomaly.shuffle(), send},
+      else: fn predicted, run, epoch, first? -> send.({predicted, nil}, run, epoch, first?) end
+  end
+
+  defp order(predicted, y, measured, marks) do
+    predicted
+    |> rows(measured)
+    |> Anomaly.errors(rows(y, measured))
+    |> Nx.to_flat_list()
+    |> Anomaly.order(marks)
+  end
+
   defp most(labels, n, k) do
     most = min(@rows, max(@fewest, div(@numbers, max(k, 1))))
     rare = if k <= 2, do: labels |> Enum.count(&(&1 == 1)) |> then(&min(&1, n - &1)), else: 0
     if rare > 0, do: min(@most, max(most, ceil(@rare * n / rare))), else: most
   end
 
-  defp at(labels, index), do: Nx.tensor(for i <- index, do: elem(labels, i))
+  defp at(labels, index), do: labels |> pick(index) |> Nx.tensor()
+  defp pick(values, index), do: for(i <- index, do: elem(values, i))
 
   defp rows(t, index) do
     if length(index) == Nx.axis_size(t, 0), do: t, else: Nx.take(t, Nx.tensor(index), axis: 0)

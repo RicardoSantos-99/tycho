@@ -50,7 +50,11 @@
     needs no model: how far each row is from the mean;
   * in words, anomalies that do not come first, or that the distance from the mean tells as well;
     rows that make no sense (each column shuffled, `Tycho.Anomaly.shuffle/1`) copied as well as
-    the real ones; an error that is of one column. They are in `Tycho.Kino.Diagnosis` too.
+    the real ones; an error that is of one column. They are in `Tycho.Kino.Diagnosis` too;
+  * from what a training sends, in Elixir (`predictions:`) or in Python (`run.copies`), without the
+    model: `Tycho.Kino.Anomaly.new(run: "payments")`, and in the report of a recording. The errors
+    are sent, not the rows nor their copies. Each epoch gets the `validation_auc` and the
+    `validation_average_precision`.
 * **Several labels a row** (columns of 0 and 1, more than one of them 1):
   * `Tycho.Data` looks at them: labels that no training row has, that all have, that are always in
     the same rows, too rare, or missing from the test set; shares that differ between train and

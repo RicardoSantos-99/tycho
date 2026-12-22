@@ -180,6 +180,28 @@ Axon.predict(model, state, x_test)
 From an error of 3.69 on, it finds 46 of the 57 frauds with 527 false alarms, and in the test set
 62 of the 70 with 571.
 
+The panel does not need the model when the training sends the errors, which also puts it in the
+report of a recording. In Python it is [`run.copies`](from_python.md); in Axon, with the validation
+rows as their own targets:
+
+```elixir
+loop
+|> Tycho.Axon.attach(
+  run: "payments",
+  model: model,
+  loss: :mean_squared_error,
+  validation: {x_val, x_val},
+  predictions: [anomalies: fraud_val, features: names]
+)
+
+Tycho.Kino.Anomaly.new(run: "payments", recall: 0.8)
+```
+
+Each epoch then gets its `validation_auc` and its `validation_average_precision`. With anomalies
+among the rows, the validation loss counts their errors too. The rows and the copies stay where they
+are, but for those copied worst and the anomalies copied best, 12 of each at most: 0.4 MB an epoch
+for these 42 721 payments.
+
 ## One example in every widget
 
 Give the widgets the same tensor and they are linked (`Tycho.Selection`): an example

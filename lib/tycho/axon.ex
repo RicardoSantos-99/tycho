@@ -47,7 +47,10 @@ if Code.ensure_loaded?(Axon) do
         the like need neither the model nor the data. Of a large set some thousands of rows are
         sent (`samples: n` for another number), as are the pixels of a mask, whose
         `"validation_iou"` is measured. Of several labels a row, the `"validation_f1"` and the
-        `"validation_average_precision"` are, for `Tycho.Kino.Labels`. In place of `true`, `[classes: names]` and
+        `"validation_average_precision"` are, for `Tycho.Kino.Labels`. Of an autoencoder, whose
+        targets are its input, how it copies each row is sent, for `Tycho.Kino.Anomaly`, and
+        `[anomalies: marks, features: names]` say which rows are anomalies, for their
+        `"validation_auc"`. In place of `true`, `[classes: names]` and
         `[inputs: true, features: names, categories: map]`: the rows themselves are sent, once,
         only when asked. `task: :regression` for numbers, when they could be read as classes.
         See `Tycho.Predictions`.
@@ -1225,7 +1228,14 @@ if Code.ensure_loaded?(Axon) do
               do: Tycho.Validation.sender!(model, x, y, opts[:predictions])
 
           measure = fn %{step_state: step_state, metrics: train_metrics}, send ->
-            pred = predict_batched(predict, step_weights(step_state), x)
+            weights = step_weights(step_state)
+            pred = predict_batched(predict, weights, x)
+
+            {sender, sent} =
+              case sender do
+                {more, sender} -> {sender, {pred, predict_batched(predict, weights, more)}}
+                sender -> {sender, pred}
+              end
 
             measured =
               metric_fns(metrics, train_metrics)
@@ -1234,7 +1244,7 @@ if Code.ensure_loaded?(Axon) do
               |> Map.put("validation_loss", number(loss.(y, pred)))
 
             # (What the training measures itself stays as it says.)
-            measured = Map.merge(send.(sender, pred), measured)
+            measured = Map.merge(send.(sender, sent), measured)
             {measured, parts(by_parts, y, pred)}
           end
 

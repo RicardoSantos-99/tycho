@@ -21,7 +21,12 @@ defmodule Tycho.Anomaly do
   copies (`errors/2`). `x` has any shape, `{rows, columns}`, a series (`{rows, steps,
   features}`) or images, and the copies the same one.
 
-  `Tycho.Kino.Anomaly` draws it, live.
+  `Tycho.Kino.Anomaly` draws it, live. A training can send what it takes at each epoch
+  (`Tycho.Predictions`): the functions here also take an epoch that `Tycho.Predictions.read/2`
+  gives, in place of the copies and of `x`.
+
+      last = Tycho.Predictions.read("payments.tycho") |> List.last()
+      Tycho.Anomaly.measure(last, recall: 0.8).threshold
 
   ## With no anomalies at hand
 
@@ -56,6 +61,9 @@ defmodule Tycho.Anomaly do
   @some 1000
   # With fewer anomalies, the model is not compared with the distance from the mean.
   @enough 10
+  # Rows looked at up close, and values of the pictures sent with them.
+  @listed 12
+  @pixels 400_000
   @goals ~w(recall precision flagged cost)a
   @options ~w(anomalies features image threshold shuffled)a ++ @goals
   @levels %{critical: 0, warning: 1, info: 2}
@@ -147,14 +155,22 @@ defmodule Tycho.Anomaly do
       iex> {seen.auc, seen.found, seen.alarms, seen.threshold}
       {1.0, 1, 0, 8.0}
   """
-  def measure(copies, x, opts \\ []) do
-    who = "Tycho.Anomaly.measure/3"
-    Tycho.Args.options!(opts, @options, who)
-    setup = setup!(x, opts, who)
+  def measure(copies, x \\ [], opts \\ []) do
+    {seen, _setup} = given(copies, x, opts, [], "Tycho.Anomaly.measure/3")
+    Map.drop(seen, [:errors, :groups, :against, :usual, :odd, :listed])
+  end
 
-    copies
-    |> observe(opts[:shuffled], setup, who)
-    |> Map.drop([:errors, :groups, :against, :usual])
+  # The copies and `x`, or an epoch of `Tycho.Predictions.read/2` and the options.
+  defp given(%{task: :copies} = sent, opts, [], more, who) when is_list(opts) do
+    Tycho.Args.options!(opts, more ++ (@options -- [:anomalies, :shuffled]), who)
+    setup = setup!(sent, Keyword.drop(opts, more), who)
+    {observe(sent, nil, setup, who), setup}
+  end
+
+  defp given(copies, x, opts, more, who) do
+    Tycho.Args.options!(opts, more ++ @options, who)
+    setup = setup!(x, Keyword.drop(opts, more), who)
+    {observe(copies, opts[:shuffled], setup, who), setup}
   end
 
   @doc """
@@ -163,7 +179,8 @@ defmodule Tycho.Anomaly do
   share, times}`: `share` of the error of the row, and `times` how many times higher than usual
   the error is there.
 
-  Options: `:count` (default 10), and those of `measure/3`.
+  Options: `:count` (default 10), and those of `measure/3`. Of an epoch that a training sent, there
+  are as many as it sent, 12 at most, and `row` is the row of the data.
 
       iex> x = Nx.tensor([[0.0, 1.0], [1.0, 0.0], [0.0, 9.0]])
       iex> copies = Nx.tensor([[0.0, 1.0], [0.5, 0.0], [0.0, 1.0]])
@@ -171,26 +188,26 @@ defmodule Tycho.Anomaly do
       iex> {row.row, row.error, hd(row.cells).name, hd(row.cells).copy}
       {2, 32.0, "b", 1.0}
   """
-  def rows(copies, x, opts \\ []) do
+  def rows(copies, x \\ [], opts \\ []) do
     who = "Tycho.Anomaly.rows/3"
-    Tycho.Args.options!(opts, [:count | @options], who)
-    setup = setup!(x, Keyword.delete(opts, :count), who)
-    seen = observe(copies, nil, setup, who)
+    {seen, setup} = given(copies, x, opts, [:count], who)
+    count = if match?(%{task: :copies}, copies), do: x[:count], else: opts[:count]
+    close = seen |> worst(count || 10) |> up_close(flat!(copies, setup.x, who), seen, setup)
 
-    seen
-    |> worst(Keyword.get(opts, :count, 10))
-    |> up_close(flat!(copies, setup.x, who), seen, setup)
+    # Of the rows that a training sends, which of the data each one is.
+    case copies do
+      %{task: :copies, index: index} -> Enum.map(close, &%{&1 | row: Enum.at(index, &1.row)})
+      _ -> close
+    end
   end
 
   @doc """
   What stands out, in words, from the most to the least serious: `%{level, id, title, detail,
   hint}`. Options as in `measure/3`.
   """
-  def findings(copies, x, opts \\ []) do
-    who = "Tycho.Anomaly.findings/3"
-    Tycho.Args.options!(opts, @options, who)
-    setup = setup!(x, opts, who)
-    copies |> observe(opts[:shuffled], setup, who) |> found(setup)
+  def findings(copies, x \\ [], opts \\ []) do
+    {seen, setup} = given(copies, x, opts, [], "Tycho.Anomaly.findings/3")
+    found(seen, setup)
   end
 
   @doc false
@@ -205,26 +222,48 @@ defmodule Tycho.Anomaly do
   ## What was given
 
   @doc false
+  # Of an epoch that a training sent, what `pack/4` gave: the rows themselves are not there.
+  def setup!(%{task: :copies, copies: sent, y: y} = given, opts, who) do
+    opts = if opts[:features], do: opts, else: Keyword.put(opts, :features, given.features)
+    {n, k} = {elem(sent.shape, 0), sent.shape |> Tuple.product() |> div(elem(sent.shape, 0))}
+    hits = hits!(y, n, who)
+    known = Map.take(sent, [:shape, :varies, :distances])
+    set_up(Map.merge(known, %{n: n, k: k, x: nil, means: nil}), hits, opts, who)
+  end
+
   def setup!(x, opts, who) do
     given = x |> Tycho.Args.tensor!("x") |> Tycho.Args.finite!("the values of x")
     x = rows!(given, who)
     {n, k} = Nx.shape(x)
     hits = hits!(opts[:anomalies], n, who)
-    there = hits && Enum.sum(hits)
-    {kind, groups, image} = kind(given, k, opts[:image])
-    goal = goal!(opts, hits && there / n, who)
-    normal = if hits, do: where(hits, 0)
-    of = &if(normal, do: Nx.take(&1, normal), else: &1)
+    of = if hits, do: &Nx.take(&1, where(hits, 0)), else: & &1
     means = x |> of.() |> Nx.mean(axes: [0])
     from_mean = x |> Nx.subtract(means) |> Nx.pow(2)
     varies = from_mean |> of.() |> Nx.mean(axes: [0]) |> Nx.to_flat_list()
     distances = from_mean |> Nx.mean(axes: [1]) |> Nx.to_flat_list()
 
-    %{
-      n: n,
-      k: k,
-      x: x,
-      shape: Nx.shape(given),
+    set_up(
+      %{
+        n: n,
+        k: k,
+        x: x,
+        shape: Nx.shape(given),
+        means: means,
+        varies: varies,
+        distances: distances
+      },
+      hits,
+      opts,
+      who
+    )
+  end
+
+  defp set_up(%{n: n, k: k} = known, hits, opts, who) do
+    there = hits && Enum.sum(hits)
+    {kind, groups, image} = kind(Nx.template(known.shape, :f32), k, opts[:image])
+    goal = goal!(opts, hits && there / n, who)
+
+    Map.merge(known, %{
       kind: kind,
       image: image,
       # Of the columns of the table, and of each value of a row.
@@ -233,12 +272,10 @@ defmodule Tycho.Anomaly do
       hits: hits,
       there: there,
       goal: goal,
-      normal: normal,
+      normal: hits && where(hits, 0),
       odd: hits && where(hits, 1),
-      varies: varies,
-      means: means,
-      by_mean: hits && in_order(ranked(distances, hits), there, n - there)
-    }
+      by_mean: hits && in_order(ranked(known.distances, hits), there, n - there)
+    })
   end
 
   # `{rows, values}`.
@@ -355,6 +392,8 @@ defmodule Tycho.Anomaly do
   ## Measured
 
   @doc false
+  def flat!(%{task: :copies, copies: sent}, _x, _who), do: sent
+
   def flat!(copies, x, who) do
     copies = Tycho.Args.tensor!(copies, "the copies")
 
@@ -375,17 +414,46 @@ defmodule Tycho.Anomaly do
 
   @doc false
   # What `measure/3` gives, with the error of each row and what the findings need.
+  def observe(%{task: :copies, copies: sent} = given, _shuffled, setup, who) do
+    seen =
+      given.outputs
+      |> Nx.to_flat_list()
+      |> seen({sent.usual, sent.odd}, sent.shuffled, setup, who)
+
+    # Of the copies, those of these rows are here.
+    listed = fn rows ->
+      for i <- rows,
+          do: {i, elem(sent.errors, i), if(setup.hits, do: elem(sent.hits, i), else: 0)}
+    end
+
+    Map.put(seen, :listed, {listed.(sent.worst), listed.(sent.best)})
+  end
+
   def observe(copies, shuffled, setup, who) do
     squares = squares(copies, setup.x, who)
-    errors = squares |> Nx.mean(axes: [1]) |> Nx.to_flat_list()
+    of = &(squares |> Nx.take(&1) |> Nx.mean(axes: [0]) |> Nx.to_flat_list())
 
+    usual =
+      if setup.normal,
+        do: of.(setup.normal),
+        else: squares |> Nx.mean(axes: [0]) |> Nx.to_flat_list()
+
+    squares
+    |> Nx.mean(axes: [1])
+    |> Nx.to_flat_list()
+    |> seen({usual, setup.odd && of.(setup.odd)}, shuffled, setup, who)
+  end
+
+  # From the error of each row, and that of each value of a row, in the normal ones (or in all,
+  # when they are not told apart) and in the anomalies.
+  defp seen(errors, by_value, shuffled, setup, who) do
     # (NaN and the infinite come as atoms.)
     if Enum.all?(errors, &is_number/1) do
       groups = ranked(errors, setup.hits)
       threshold = threshold(groups, setup)
 
       %{n: setup.n, errors: errors, groups: groups}
-      |> Map.merge(columns(squares, setup))
+      |> Map.merge(columns(by_value, setup))
       |> Map.merge(threshold)
       |> Map.merge(anomalies(groups, threshold, setup))
       |> Map.put(:shuffled, ties(shuffled, errors, setup, who))
@@ -401,16 +469,12 @@ defmodule Tycho.Anomaly do
     |> Map.merge(%{n: setup.n, there: setup.there, columns: [], errors: nil, groups: []})
   end
 
-  defp columns(squares, setup) do
-    of = fn rows -> squares |> Nx.take(rows) |> Nx.mean(axes: [0]) |> Nx.to_flat_list() end
-    usual = if setup.normal, do: of.(setup.normal), else: squares |> Nx.mean(axes: [0])
-    usual = if is_list(usual), do: usual, else: Nx.to_flat_list(usual)
-    odd = setup.odd && of.(setup.odd)
+  defp columns({usual, odd}, setup) do
     all = Enum.sum(usual)
 
     columns =
       if setup.groups > 0 do
-        [errors, varies, odd] =
+        [errors, varies, off] =
           for values <- [usual, setup.varies, odd], do: values && by_group(values, setup.groups)
 
         for {name, c} <- Enum.with_index(setup.names) do
@@ -422,7 +486,7 @@ defmodule Tycho.Anomaly do
             error: error,
             share: over(error * div(setup.k, setup.groups), all),
             copied: copied(error, elem(varies, c)),
-            times: odd && over(elem(odd, c), error)
+            times: off && over(elem(off, c), error)
           }
         end
       end
@@ -431,7 +495,8 @@ defmodule Tycho.Anomaly do
       error: all / setup.k,
       copied: copied(all, Enum.sum(setup.varies)),
       columns: columns || [],
-      usual: List.to_tuple(usual)
+      usual: List.to_tuple(usual),
+      odd: odd
     }
   end
 
@@ -621,6 +686,8 @@ defmodule Tycho.Anomaly do
 
   # How often a shuffled row is copied worse than a real one, and is further from the mean.
   defp ties(nil, _errors, _setup, _who), do: nil
+  # Measured where the model is.
+  defp ties(%{auc: _, by_mean: _} = said, _errors, _setup, _who), do: said
 
   defp ties(copies, errors, setup, who) do
     x = shuffle(setup.x)
@@ -647,7 +714,13 @@ defmodule Tycho.Anomaly do
   ## Rows
 
   @doc false
+  # As many rows as are looked at up close, of `k` values each.
+  def listed(k), do: max(2, min(@listed, div(@pixels, 6 * k)))
+
+  @doc false
   # `{row, error, whether it is an anomaly}` of the rows copied worst.
+  def worst(%{listed: {worst, _}}, count), do: Enum.take(worst, count)
+
   def worst(%{groups: groups}, count) do
     groups
     |> Stream.flat_map(fn {v, _, _, same} -> for {i, hit} <- same, do: {i, v, hit} end)
@@ -657,6 +730,7 @@ defmodule Tycho.Anomaly do
   @doc false
   # The anomalies copied best: the first that a threshold misses.
   def best_copied(_seen, %{hits: nil}, _count), do: []
+  def best_copied(%{listed: {_, best}}, _setup, count), do: Enum.take(best, count)
 
   def best_copied(%{groups: groups}, _setup, count) do
     groups
@@ -668,11 +742,23 @@ defmodule Tycho.Anomaly do
   @cells 8
 
   @doc false
+  # These rows and their copies, from `flat!/3`.
+  def pick(rows, %{at: at} = sent, _setup) do
+    places = rows |> Enum.map(&Map.fetch!(at, &1)) |> Nx.tensor()
+    {Nx.take(sent.x, places), Nx.take(sent.copied, places)}
+  end
+
+  def pick(rows, copies, setup) do
+    rows = Nx.tensor(rows)
+    {Nx.take(setup.x, rows), Nx.take(copies, rows)}
+  end
+
+  @doc false
   def up_close([], _copies, _seen, _setup), do: []
 
   def up_close(rows, copies, seen, setup) do
-    taken = rows |> Enum.map(&elem(&1, 0)) |> Nx.tensor()
-    [values, copied] = for t <- [setup.x, copies], do: t |> Nx.take(taken) |> Nx.to_list()
+    {values, copied} = rows |> Enum.map(&elem(&1, 0)) |> pick(copies, setup)
+    [values, copied] = for t <- [values, copied], do: Nx.to_list(t)
 
     for {{i, error, hit}, values, copied} <- Enum.zip([rows, values, copied]) do
       cells =
@@ -706,6 +792,120 @@ defmodule Tycho.Anomaly do
     do: "#{Enum.at(names, rem(c, groups))} (step #{div(c, groups) + 1})"
 
   defp cell(c, _setup), do: "value #{c}"
+
+  ## Sent by a training
+
+  @doc false
+  # What an epoch needs to be measured where neither the model nor the rows are: the error of
+  # each row and its distance from the mean, the error of each value of a row, and the copies of
+  # the rows that are looked at. It is some 8 bytes a row, where the copies are 4 a value.
+  def pack(copies, shuffled, setup, who) do
+    seen = observe(copies, shuffled, setup, who)
+    count = listed(setup.k)
+
+    [worst, best] =
+      for rows <- [worst(seen, count), best_copied(seen, setup, count)], do: at(rows)
+
+    rows = Enum.uniq(worst ++ best)
+
+    {x, copied} =
+      if rows == [],
+        do: {<<>>, <<>>},
+        else:
+          rows
+          |> pick(flat!(copies, setup.x, who), setup)
+          |> then(&{f32(elem(&1, 0)), f32(elem(&1, 1))})
+
+    # (Those that are no numbers as they are.)
+    errors = seen.errors || copies |> squares(setup.x, who) |> Nx.mean(axes: [1])
+
+    {f32(errors), seen,
+     %{
+       shape: Tuple.to_list(setup.shape),
+       varies: f32(setup.varies),
+       distances: f32(setup.distances),
+       usual: seen[:usual] && seen.usual |> Tuple.to_list() |> f32(),
+       odd: seen[:odd] && f32(seen.odd),
+       shuffled: seen.shuffled && [seen.shuffled.auc, seen.shuffled.by_mean],
+       worst: s32(worst),
+       best: s32(best),
+       x: x,
+       copied: copied
+     }}
+  end
+
+  defp at(rows), do: Enum.map(rows, &elem(&1, 0))
+  defp f32(%Nx.Tensor{} = t), do: t |> Nx.as_type(:f32) |> Nx.to_binary()
+  defp f32(values), do: for(v <- values, into: <<>>, do: <<v::float-32-little>>)
+  defp s32(values), do: for(v <- values, into: <<>>, do: <<v::32-little>>)
+
+  @doc false
+  # The same, read from the event; nil when it is not well formed.
+  def unpack(%{shape: [n | rest] = shape} = sent, errors, hits)
+      when is_integer(n) and n > 0 and is_list(rest) do
+    k = Enum.product(rest)
+    [worst, best] = for key <- [:worst, :best], do: places(sent[key], n)
+    listed = worst && best && Enum.uniq(worst ++ best)
+    [varies, usual, odd] = for key <- [:varies, :usual, :odd], do: floats(sent[key], k)
+    distances = floats(sent[:distances], n)
+    size = 4 * k * length(listed || [])
+
+    whole? =
+      k > 0 and listed != nil and varies != nil and distances != nil and
+        Enum.all?([:x, :copied], &(is_binary(sent[&1]) and byte_size(sent[&1]) == size)) and
+        (usual != nil or listed == [])
+
+    if whole? do
+      table = fn data ->
+        if listed != [], do: data |> Nx.from_binary(:f32) |> Nx.reshape({:auto, k})
+      end
+
+      %{
+        shape: List.to_tuple(shape),
+        varies: varies,
+        distances: distances,
+        usual: usual,
+        odd: odd,
+        shuffled:
+          with(
+            [auc, by_mean] when is_number(auc) and is_number(by_mean) <- sent[:shuffled],
+            do: %{auc: auc, by_mean: by_mean},
+            else: (_ -> nil)
+          ),
+        worst: worst,
+        best: best,
+        at: listed |> Enum.with_index() |> Map.new(),
+        x: table.(sent.x),
+        copied: table.(sent.copied),
+        errors: List.to_tuple(errors),
+        hits: hits && List.to_tuple(hits)
+      }
+    end
+  end
+
+  def unpack(_sent, _errors, _hits), do: nil
+
+  defp places(data, n) when is_binary(data) and rem(byte_size(data), 4) == 0 do
+    rows = for <<i::32-little <- data>>, do: i
+    if Enum.all?(rows, &(&1 < n)), do: rows
+  end
+
+  defp places(_data, _n), do: nil
+
+  defp floats(data, count) when is_binary(data) and byte_size(data) == 4 * count and count > 0,
+    do: data |> Nx.from_binary(:f32) |> Nx.to_flat_list()
+
+  defp floats(_data, _count), do: nil
+
+  @doc false
+  # How well the anomalies come first by these errors, of all the rows there are: nil with one
+  # that is no number.
+  def order(errors, hits) do
+    there = Enum.sum(hits)
+
+    if Enum.all?(errors, &is_number/1),
+      do: errors |> ranked(hits) |> in_order(there, length(hits) - there)
+  end
 
   ## In words
 

@@ -52,7 +52,7 @@ the widgets draw it: the curves, where the time goes (waiting for data, the step
 the gradient of each layer, the alerts (gradients that vanish or explode, a NaN, overfitting,
 a classifier that always gives the same class), and what the model gets wrong: the confusion
 matrix, the calibration, the threshold, the groups of rows it fails on, the labels that look
-wrong. `tycho.lightning.TychoCallback` and `tycho.hf.TychoCallback` do the same for Lightning
+wrong, the rows an autoencoder copies badly. `tycho.lightning.TychoCallback` and `tycho.hf.TychoCallback` do the same for Lightning
 and the Hugging Face Trainer.
 
 The guide, with breakpoints, what-if experiments and loss spikes from Python:
