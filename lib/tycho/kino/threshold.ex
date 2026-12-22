@@ -65,6 +65,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       y = Tycho.Args.tensor!(y, "y")
       Tycho.Args.same_rows!(x, y)
       Tycho.Predict.check_input!(model, x)
+      Tycho.Predict.one_answer!(model, x, @who)
       labels = Tycho.Examples.labels!(y, "Tycho.Kino.Threshold")
       outputs = Tycho.Predict.outputs(model, x)
       Tycho.Predict.check_classes!(labels, outputs, "Tycho.Kino.Threshold")

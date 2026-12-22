@@ -134,6 +134,8 @@ defmodule Tycho.Regression do
 
   @doc false
   def targets!(y, opts \\ []) do
+    one_answer!(y, opts, "Tycho.Regression")
+
     y
     |> column(Keyword.get(opts, :output, 0), "y")
     |> transform(Keyword.get(opts, :inverse))
@@ -152,6 +154,12 @@ defmodule Tycho.Regression do
                   else: ""
                 )
     end)
+  end
+
+  # Of several numbers a row the first is measured, and of a picture that is its corner: only
+  # when it is asked for.
+  defp one_answer!(y, opts, who) do
+    if opts[:output] == nil, do: Tycho.Args.one_answer!(Nx.shape(y), who, "y has shape")
   end
 
   defp column(t, output, what) do
@@ -450,6 +458,7 @@ defmodule Tycho.Regression do
     y = y |> Tycho.Args.tensor!("y") |> rows!()
     Tycho.Args.same_rows!(x, y)
     Tycho.Predict.check_input!(model, x)
+    if opts[:output] == nil, do: Tycho.Predict.one_answer!(model, x, "Tycho.Regression")
     names!(opts[:features], x)
     {[x, y], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, 1000))
     {x, setup(y, x, opts, indices)}
@@ -500,6 +509,15 @@ defmodule Tycho.Regression do
     y = y |> Tycho.Args.tensor!("y") |> rows!()
     x = x && Tycho.Args.tensor!(x, "x")
     Tycho.Args.same_rows!(predictions, y, {"the predictions", "y"})
+
+    if opts[:output] == nil,
+      do:
+        Tycho.Args.one_answer!(
+          Nx.shape(predictions),
+          "Tycho.Regression",
+          "the predictions have shape"
+        )
+
     if x, do: Tycho.Args.same_rows!(x, y)
     if x, do: names!(opts[:features], x)
 

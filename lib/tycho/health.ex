@@ -11,6 +11,7 @@ defmodule Tycho.Health do
   | `diverging`   | critical | the last losses are more than 5× its starting value, or one is 100× that of the first batch and the next is still above it (in a training that sends only epochs, those of the last two, or one, against the first) |
   | `exploding`   | critical | a layer's gradient norm is huge for this loss, or 100× the largest it had at first |
   | `last_step_only` | critical | a recurrent layer learns from the last step of the sequence alone: Nx before 1.0 gets its gradient wrong, unless it has `unroll: :static` (with the `:model` of `Tycho.Axon.attach/2`) |
+  | `stuck_averages` | critical | a batch norm learns and its averages (`"mean"`, `"var"`) are still those it started with: Axon loses them in a model with a connection that skips layers, and the model answers wrong outside training |
   | `spikes`      | warning  | the loss jumps far above its recent values, again and again (3 times in 500 readings) |
   | `noisy`       | warning  | the loss bounces a lot over 60 readings and is not going down, in them or since the last epoch (and is not yet near 0); `info` once less than half of it is left |
   | `overfitting` | warning  | 3+ epochs after its best, the validation loss is over 2% worse while that of training improved, and by more than the choice of the rows explains |
@@ -59,8 +60,8 @@ defmodule Tycho.Health do
   # batches of 4, some always jump.
   @span 500
   @levels %{"critical" => 0, "warning" => 1, "info" => 2}
-  @ids ~w(nan nan_weights diverging exploding last_step_only spikes noisy overfitting
-          validation_up dead big_updates one_class vanishing nan_metric no_loss plateau frozen
+  @ids ~w(nan nan_weights diverging exploding last_step_only stuck_averages spikes noisy
+          overfitting validation_up dead big_updates one_class vanishing nan_metric no_loss plateau frozen
           some_dead)
   # Fewer rows than this say little of a neuron that fires now and then.
   @few 20
@@ -604,6 +605,7 @@ defmodule Tycho.Health do
     state
     |> diverging_by_epoch(where)
     |> last_step_only(meta[:last_step_only], where)
+    |> stuck_averages(meta[:params], where)
     |> plateau(where)
     |> overfitting(where)
     |> gradients(meta[:gradients], train, on_purpose(meta), where)
@@ -656,6 +658,59 @@ defmodule Tycho.Health do
 
   defp last_step_only(state, _, _), do: state
 
+  # In training a batch norm uses the numbers of the batch, and outside it the averages it
+  # kept. Never written (0 and 1), the validation loss is that of another function: it goes up
+  # while the training is fine, which is not overfitting.
+  defp stuck_averages(state, params, where) do
+    case stuck(params, nil) do
+      [] ->
+        resolve(state, "stuck_averages")
+
+      names ->
+        names = Enum.sort_by(names, &Tycho.Topology.natural_order/1)
+        many? = length(names) > 1
+
+        state
+        |> resolve("overfitting")
+        |> resolve("validation_up")
+        |> raise_alert(
+          "stuck_averages",
+          "critical",
+          where,
+          "#{some(names)} never #{if many?, do: "update their", else: "updates its"} averages",
+          "Outside training a batch norm uses the averages it kept, and " <>
+            "#{if many?, do: "those of these are", else: "those of this one are"} still the " <>
+            "0 and 1 of the start, though #{if many?, do: "they have", else: "it has"} been " <>
+            "trained. The predictions and the validation are wrong, and the training loss is not.",
+          "Axon loses them when a layer is used twice and the branch with the batch norm comes first. Put the connection that skips first: Axon.add(skip, branch), Axon.concatenate([skip, branch]). Then train again: the averages of this training are lost."
+        )
+    end
+  end
+
+  defp some(names) when length(names) <= 4, do: Enum.join(names, ", ")
+
+  defp some(names),
+    do: Enum.join(Enum.take(names, 3), ", ") <> " and #{length(names) - 3} more"
+
+  # The scale or the shift moved, and the averages did not.
+  defp stuck(%{"mean" => %Nx.Tensor{} = mean, "var" => %Nx.Tensor{} = var} = p, name) do
+    moved? = differs?(p["gamma"], 1) or differs?(p["beta"], 0)
+    if moved? and not differs?(mean, 0) and not differs?(var, 1), do: [name], else: []
+  end
+
+  defp stuck(%{__struct__: Axon.ModelState, data: data}, name), do: stuck(data, name)
+
+  defp stuck(%{} = params, name) when not is_struct(params) do
+    Enum.flat_map(params, fn {k, p} -> stuck(p, if(name, do: "#{name}.#{k}", else: "#{k}")) end)
+  end
+
+  defp stuck(_, _), do: []
+
+  defp differs?(%Nx.Tensor{} = t, n),
+    do: t |> Nx.not_equal(n) |> Nx.any() |> Nx.to_number() == 1
+
+  defp differs?(_, _), do: false
+
   # The accuracy, unless the outputs are NaN: the largest of them is then the first class,
   # which is no answer. (Some losses of NaN outputs are numbers.)
   defp answers(state, m, val) do
@@ -667,7 +722,7 @@ defmodule Tycho.Health do
   # the time. Its errors say it: as many as those of always giving the same answer. Every
   # training starts there, so it is only said from the third epoch on, and forgotten when
   # it is over.
-  defp one_class(state, accuracy, %{rows: n, accuracy: base}, where)
+  defp one_class(state, accuracy, %{rows: n, accuracy: base} = baseline, where)
        when is_number(accuracy) and map_size(state.accuracy) >= 3 do
     wrong = round((1 - accuracy) * n)
     always = round((1 - base) * n)
@@ -684,7 +739,7 @@ defmodule Tycho.Health do
         ),
         "On validation it is wrong #{wrong} times in #{n} (accuracy #{pct(accuracy)}), and " <>
           "always saying the most common class would be #{always} times (#{pct(base)}).",
-        "Look at what it answers for the rare classes (Tycho.Kino.Confusion). If it hardly finds them: train longer or with a higher learning rate, then give them a weight in the loss or resample. The probabilities may already tell them apart, and then another threshold is enough (Tycho.Kino.Threshold)."
+        one_class_hint(baseline)
       )
     else
       forget(state, "one_class")
@@ -693,6 +748,14 @@ defmodule Tycho.Health do
 
   defp one_class(state, :none, _, _), do: forget(state, "one_class")
   defp one_class(state, _, _, _), do: state
+
+  defp one_class_hint(%{positions: true}),
+    do:
+      "Look at its answers next to the right ones (Tycho.Kino.Samples), and at the overlap (IoU) of each class: the accuracy of all the positions together hides the rare ones. If it hardly finds them: train longer or with a higher learning rate, then give them a weight in the loss."
+
+  defp one_class_hint(_),
+    do:
+      "Look at what it answers for the rare classes (Tycho.Kino.Confusion). If it hardly finds them: train longer or with a higher learning rate, then give them a weight in the loss or resample. The probabilities may already tell them apart, and then another threshold is enough (Tycho.Kino.Threshold)."
 
   # Almost all of the loss it started with is gone.
   defp learned?(state, loss) do
@@ -779,6 +842,8 @@ defmodule Tycho.Health do
   defp unmoved_advice(_),
     do:
       "The learning rate may be far too low, or so high that it undid the network in its first steps: Tycho.LRFinder shows which. If it is neither, see that each row still goes with its own answer (that x and y were shuffled together), and that the inputs are normalized. (A network that had already learned this starts low and stays there: then there is nothing wrong.)"
+
+  defp overfitting(%{alerts: %{"stuck_averages" => %{active: true}}} = state, _), do: state
 
   defp overfitting(state, where) do
     rows = for {e, t, v} <- state.epochs, is_number(v), do: {e, t, v}

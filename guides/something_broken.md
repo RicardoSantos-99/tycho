@@ -81,6 +81,19 @@ It is about the accuracy, and says nothing of how well the rows are ordered: loo
 recall of the rare class, and at a threshold other than 0.5 (`Tycho.Kino.Threshold`, in [From
 which probability on](can_its_confidence_be_trusted.md#from-which-probability-on)).
 
+### Batch norms that never update their averages
+
+A batch norm uses the numbers of the batch in training, and the averages it kept outside it. In
+a model with a connection that skips layers, Axon (0.8.1 and 0.9.0) loses the averages of the
+branch when the branch is given first: they stay at the 0 and 1 of the start, without an error.
+The training loss is right; the predictions and the validation are not, and a validation loss
+that goes up looks like overfitting. Give the connection that skips first:
+
+```elixir
+Axon.add(skip, branch)
+Axon.concatenate([skip, branch])
+```
+
 ### LSTM and GRU that learn from the last step alone
 
 With Nx before 1.0, the gradient of a recurrent layer of Axon stops one step before the end,

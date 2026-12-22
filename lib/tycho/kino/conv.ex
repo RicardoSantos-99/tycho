@@ -75,7 +75,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       end
 
       {[x, y], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :examples, 12))
-      outputs = Predict.outputs(model, x)
+      # An answer for each pixel is no prediction for the picture: the maps alone.
+      positions? = Predict.positions?(model, x)
+      if y, do: Predict.one_answer!(model, x, @who)
+      outputs = if not positions?, do: Predict.outputs(model, x)
       labels = if y, do: Tycho.Examples.labels!(y, @who)
 
       if y do
@@ -99,7 +102,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           map: apply(Tycho.Architecture, :from_axon, [model]),
           x: x,
           maps: Conv.maps(model, maps, max_channels: Keyword.get(opts, :max_maps, 64)),
-          predict: Predict.build(model),
+          predict: if(not positions?, do: Predict.build(model)),
           filters: [
             max_out: Keyword.get(opts, :max_filters, 64),
             max_in: Keyword.get(opts, :max_channels, 16)
@@ -337,18 +340,19 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           end
 
         try do
-          probs =
-            snap.params
-            |> a.predict.(example)
-            |> Tycho.Args.finite!("the probabilities")
-            |> Nx.to_flat_list()
-            |> Enum.map(&Float.round(&1, 4))
-
-          %{answer | probs: probs}
+          %{answer | probs: a.predict && probs(a.predict, snap.params, example)}
         rescue
           e -> %{answer | note: answer.note || "#{at}, #{Exception.message(e)}"}
         end
       end
+    end
+
+    defp probs(predict, params, example) do
+      params
+      |> predict.(example)
+      |> Tycho.Args.finite!("the probabilities")
+      |> Nx.to_flat_list()
+      |> Enum.map(&Float.round(&1, 4))
     end
 
     defp schedule(%{assigns: %{scheduled: true}} = ctx), do: ctx

@@ -106,6 +106,7 @@ module of the same name that works outside Livebook.
 | For whom does it fail? | `Slices`: the groups where the errors concentrate | [for_whom_does_it_fail](guides/for_whom_does_it_fail.md) |
 | Can its confidence be trusted? | `Calibration`, `Threshold` | [can_its_confidence_be_trusted](guides/can_its_confidence_be_trusted.md) |
 | The target is a number | `Regression` | [when_the_target_is_a_number](guides/when_the_target_is_a_number.md) |
+| An answer per pixel, or per word | what works on masks, and how to use the rest | [one_answer_per_pixel](guides/one_answer_per_pixel.md) |
 | A training in PyTorch? | the `tycho` Python package, with Lightning and Hugging Face callbacks | [from_python](guides/from_python.md) |
 | A loop without Axon? | `Tycho.emit/2`, `Tycho.Topology`, `Tycho.Loop`, `Tycho.Genetic` | [without_axon](guides/without_axon.md) |
 | Record, compare, replay | `record:`, `Tycho.Runs`, the `Runs` table, `Tycho.replay/2` | [record_and_replay](guides/record_and_replay.md) |

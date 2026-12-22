@@ -46,6 +46,20 @@
   report, where it said that the change could not be told from chance. When the metric did not
   move and others did, it says that, not that the change did nothing. The result has
   `:reported`, `:moved` and `:chance`.
+* Targets with an answer for each position of a row (the pixels of a mask, the words of a
+  sentence), and models that give one:
+  * Slices, Regression, Embeddings and `Tycho.Versus.models/4` measured the first of them, the
+    corner pixel, and showed its result as that of the model. They refuse now, as the other
+    panels that take one answer per row do, and the message says what to do. `output:` still
+    picks one;
+  * the validation `:accuracy` of `Tycho.Axon.attach/2` is over the positions, where it raised
+    at the end of the first epoch, and `meta.baseline` is sent for them: Health says when a
+    network of masks is hardly better than background everywhere;
+  * Conv shows the maps without a prediction, `Tycho.Data.check/3` says what the targets are,
+    and there is a guide, "One answer per pixel".
+* Health tells an overfitting from batch norms that never update their averages
+  (`stuck_averages`): Axon 0.8.1 and 0.9.0 lose them in a model with a connection that skips
+  layers, when the branch is given before it, and the validation loss goes up for that alone.
 
 ## 0.4.0 (2026-12-21)
 

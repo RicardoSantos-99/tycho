@@ -268,6 +268,9 @@ defmodule Tycho.Slices do
     y = Tycho.Args.tensor!(y, "y")
     Tycho.Args.same_rows!(x, y)
 
+    if opts[:output] == nil and Tycho.Args.targets(y) == :columns,
+      do: Tycho.Args.one_answer!(Nx.shape(y), who, "y has shape")
+
     case task!(y, Keyword.get(opts, :task, :auto), opts[:classes] != nil) do
       :classification -> {:classification, Tycho.Examples.labels!(y, who)}
       :regression -> {:regression, Tycho.Regression.targets!(y, opts)}
@@ -1854,6 +1857,9 @@ defmodule Tycho.Slices do
     if rows != setup.n,
       do: raise(ArgumentError, "the predictions have #{rows} rows, and x and y have #{setup.n}")
 
+    if is_struct(t, Nx.Tensor) and opts[:output] == nil,
+      do: Tycho.Args.one_answer!(Nx.shape(t), "Tycho.Slices", "the predictions have shape")
+
     if setup.task == :regression and Keyword.get(opts, :task, :auto) == :auto and
          probabilities?(t) do
       bad = Enum.find(setup.truth, &(not (&1 >= 0 and &1 == round(&1))))
@@ -2036,6 +2042,7 @@ defmodule Tycho.Slices do
     y = Tycho.Args.tensor!(y, "y")
     Tycho.Args.same_rows!(x, y)
     Tycho.Predict.check_input!(model, x)
+    if opts[:output] == nil, do: Tycho.Predict.one_answer!(model, x, who)
     opts = task_of(opts, model, x, y)
     {[xs, ys], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, 4000))
     {setup!(xs, ys, opts, who, indices), xs}

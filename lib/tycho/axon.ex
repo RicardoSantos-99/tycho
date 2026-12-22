@@ -121,7 +121,9 @@ if Code.ensure_loaded?(Axon) do
 
     With `:validation` and labels that are classes, epoch events carry `meta.baseline`,
     `%{rows, accuracy}`: how often always saying the most common class is right on them.
-    `Tycho.Health` compares the validation accuracy with it. From 50 rows on they also carry
+    `Tycho.Health` compares the validation accuracy with it. With an answer for each position
+    of a row (the pixels of a mask, as indices or one-hot) it is `%{rows, accuracy, positions:
+    true}`, of the positions, and so is the validation `:accuracy`. From 50 rows on they also carry
     `meta.validation_parts`, the validation loss of ten parts of the rows (the first, the
     eleventh, the twenty-first... make one): it tells with them a rise of that loss from what
     the choice of the rows explains.
@@ -1228,8 +1230,61 @@ if Code.ensure_loaded?(Axon) do
 
     @doc false
     # How often always saying the most common class is right, for labels that are classes:
-    # 0 and 1 in one column, an index per row, or one-hot rows. Nil for any other.
-    def baseline(%Nx.Tensor{} = y) do
+    # 0 and 1 in one column, an index per row, or one-hot rows. Nil for any other. Of an
+    # answer for each position (the pixels of a mask), how often it is right on the positions,
+    # `rows` being how many there are.
+    def baseline(%Nx.Tensor{shape: shape} = y) do
+      if Tycho.Args.positions?(shape), do: position_baseline(y), else: row_baseline(y)
+    end
+
+    def baseline(_), do: nil
+
+    defp position_baseline(y) do
+      k = Nx.axis_size(y, -1)
+      rows = Nx.reshape(y, {:auto, k})
+
+      # Told from some of the rows: a validation set of masks is millions of numbers.
+      some = Nx.slice_along_axis(rows, 0, min(Nx.axis_size(rows, 0), 4096))
+
+      hot? =
+        k > 1 and all?(Nx.equal(some, Nx.floor(some))) and
+          all?(Nx.greater_equal(some, 0)) and one_hot?(some)
+
+      counts =
+        if hot?,
+          do: rows |> Nx.as_type(:f32) |> Nx.mean(axes: [0]) |> Nx.to_flat_list(),
+          else: shares(y)
+
+      total = if hot?, do: Nx.axis_size(rows, 0), else: Nx.size(y)
+      if counts, do: %{rows: total, accuracy: Enum.max(counts), positions: true}
+    end
+
+    @most_classes 1000
+
+    # The share of each class; nil when they are no classes.
+    defp shares(y) do
+      n = Nx.axis_size(y, 0)
+      size = max(1, div(2_000_000, div(Nx.size(y), n)))
+
+      counts =
+        Enum.reduce_while(0..(n - 1)//size, %{}, fn i, counts ->
+          counts =
+            y
+            |> Nx.slice_along_axis(i, min(size, n - i))
+            |> Nx.to_flat_list()
+            |> Enum.frequencies()
+            |> Map.merge(counts, &sum/3)
+
+          whole? = Enum.all?(counts, fn {c, _} -> is_number(c) and c >= 0 and c == trunc(c) end)
+          if whole? and map_size(counts) <= @most_classes, do: {:cont, counts}, else: {:halt, nil}
+        end)
+
+      counts && Enum.map(counts, fn {_, times} -> times / Nx.size(y) end)
+    end
+
+    defp sum(_key, a, b), do: a + b
+
+    defp row_baseline(y) do
       n = Nx.axis_size(y, 0)
       whole? = fn -> all?(Nx.equal(y, Nx.floor(y))) and all?(Nx.greater_equal(y, 0)) end
 
@@ -1244,8 +1299,6 @@ if Code.ensure_loaded?(Axon) do
       most = if is_struct(most, Nx.Tensor), do: Nx.to_number(most), else: most
       if most && n > 0, do: %{rows: n, accuracy: most / n}
     end
-
-    def baseline(_), do: nil
 
     defp one_hot?(y),
       do: all?(Nx.less_equal(y, 1)) and all?(Nx.equal(Nx.sum(y, axes: [1]), 1))
@@ -1343,11 +1396,25 @@ if Code.ensure_loaded?(Axon) do
 
       if function_exported?(Axon.Metrics, atom, 3) or function_exported?(Axon.Metrics, atom, 2),
         do: fn y, p ->
+          {y, p, opts} = if atom == :accuracy, do: positions(y, p, opts), else: {y, p, opts}
           apply(Axon.Metrics, atom, [y, p | if(opts == [], do: [], else: [opts])])
         end
     rescue
       ArgumentError -> nil
     end
+
+    # Axon's accuracy takes a class per row: the positions (the pixels of a mask) are the rows.
+    # The targets are one-hot, or have the index of the class.
+    defp positions(%Nx.Tensor{} = y, %Nx.Tensor{} = p, opts) when tuple_size(p.shape) > 2 do
+      k = Nx.axis_size(p, -1)
+      p = Nx.reshape(p, {:auto, k})
+
+      if Nx.size(y) == Nx.size(p),
+        do: {Nx.reshape(y, {:auto, k}), p, opts},
+        else: {Nx.reshape(y, {:auto}), p, Keyword.put(opts, :sparse, true)}
+    end
+
+    defp positions(y, p, opts), do: {y, p, opts}
 
     defp axon_metric!(name, opts) do
       axon_metric(to_string(name), opts) ||

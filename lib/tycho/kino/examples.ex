@@ -129,6 +129,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       x = Tycho.Args.tensor!(x, "x")
       y = Tycho.Args.tensor!(y, "y")
       Tycho.Args.same_rows!(x, y)
+      Tycho.Predict.one_answer!(model, x, "Tycho.Kino.Examples")
       link = Tycho.Selection.link(x, opts)
       n = Nx.axis_size(x, 0)
       {x, y, indices} = Examples.sample(x, y, Keyword.get(opts, :samples, 1000))

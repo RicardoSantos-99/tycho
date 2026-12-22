@@ -67,6 +67,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       y = Tycho.Args.tensor!(y, "y")
       Tycho.Args.same_rows!(x, y)
       Tycho.Predict.check_input!(model, x)
+      Tycho.Predict.one_answer!(model, x, "Tycho.Kino.Confusion")
       id = Keyword.get(opts, :id, :tycho_confusion)
       link = Tycho.Selection.link(x, opts)
       samples = Keyword.get(opts, :samples, 2000)

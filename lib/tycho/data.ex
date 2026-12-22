@@ -625,7 +625,9 @@ defmodule Tycho.Data do
   end
 
   defp several(y) do
-    div(Nx.size(y), Nx.axis_size(y, 0))
+    if Tycho.Args.positions?(Nx.shape(y)),
+      do: {:positions, y |> Nx.shape() |> Tuple.delete_at(0)},
+      else: div(Nx.size(y), Nx.axis_size(y, 0))
   end
 
   defp target_values(y) do
@@ -1732,6 +1734,20 @@ defmodule Tycho.Data do
         "The targets were not checked",
         "y holds numbers that are not whole, and task: says that they are classes.",
         "Give the class of each row, counted from 0. For numbers, leave task: out."
+      )
+    ]
+  end
+
+  defp outputs_findings(%{outputs: {:positions, shape}}) do
+    [
+      finding(
+        "several_outputs",
+        "info",
+        "The targets were not checked",
+        "y has an answer for each position of a row (#{inspect(shape)}): a mask, or a tag per " <>
+          "word. Only x was looked at.",
+        "How rare each class is matters there too: of masks where 9 pixels in 10 are " <>
+          "background, a network that only answers background is right 90% of the time."
       )
     ]
   end

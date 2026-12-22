@@ -82,8 +82,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       layers = chosen(available, opts[:layers])
       if layers == [], do: raise(ArgumentError, "no layer to project")
       names = Enum.map(layers, & &1.name)
-      names!(opts[:classes], y)
       labels = Embeddings.labels(y, opts[:classes] != nil)
+      names!(opts[:classes], y)
       methods = methods(Keyword.get(opts, :projections, [:pca]))
 
       client = %{

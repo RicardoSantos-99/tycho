@@ -138,6 +138,8 @@ defmodule Tycho.Examples do
         y |> Nx.reshape({n, :auto}) |> Nx.argmax(axis: 1) |> Nx.to_list()
 
       :columns ->
+        Tycho.Args.one_answer!(Nx.shape(y), who, "y has shape")
+
         raise ArgumentError,
               "#{who} needs one class per row, and y has #{div(Nx.size(y), n)} columns that are " <>
                 "not one-hot: several labels a row, or several numbers. Give one label at a " <>
@@ -399,6 +401,7 @@ defmodule Tycho.Examples do
     y = Tycho.Args.tensor!(y, "y")
     Tycho.Args.same_rows!(x, y)
     Tycho.Predict.check_input!(model, x)
+    Tycho.Predict.one_answer!(model, x, "Tycho.Examples")
     {x, y, indices} = sample(x, y, Keyword.get(opts, :samples, 1000))
     labels = labels!(y)
     Tycho.Predict.check_classes!(labels, Tycho.Predict.outputs(model, x), "Tycho.Examples")

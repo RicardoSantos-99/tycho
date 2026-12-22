@@ -1002,6 +1002,15 @@ defmodule Tycho.WhatIf do
   defp score(:number, model, state, x, y) do
     rows = {Nx.axis_size(y, 0), :auto}
     out = Tycho.Predict.run(model).(state, x) |> Nx.as_type(:f32) |> Nx.reshape(rows)
+
+    if Nx.size(out) != Nx.size(y) and Tycho.Args.positions?(Nx.shape(y)),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.WhatIf.examples/6: y has shape #{inspect(Nx.shape(y))}, and the model gives " <>
+            "#{Nx.axis_size(out, 1)} numbers a row. Classes for each position go one-hot"
+        )
+
     out |> Nx.subtract(Nx.reshape(y, rows)) |> Nx.pow(2) |> Nx.mean(axes: [1]) |> Nx.negate()
   end
 

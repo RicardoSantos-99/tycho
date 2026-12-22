@@ -106,6 +106,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       y_all = opts[:y] && Tycho.Args.tensor!(opts[:y], "y:")
       Tycho.Args.same_rows!(x, y_all, {"x", "y:"})
       Predict.check_input!(model, x)
+      if not is_integer(opts[:output]), do: Predict.one_answer!(model, x, @who)
       outputs = Predict.outputs(model, x)
       link = Tycho.Selection.link(x, opts)
       text = text(opts[:text], x)

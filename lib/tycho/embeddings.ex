@@ -144,7 +144,7 @@ defmodule Tycho.Embeddings do
   How points are colored: `{:classes, [index]}` for one-hot or integer labels (up to 20
   distinct, or any number with `classes?`: someone who names the classes says that there
   are classes), `{:values, [number]}` otherwise. Of several values per row (several labels, or
-  an autoencoder's own input), the first: give `y[[.., 2]]` for another.
+  numbers), the first: give `y[[.., 2]]` for another. A picture or a mask per row is refused.
   """
   def labels(y, classes? \\ false)
 
@@ -154,8 +154,21 @@ defmodule Tycho.Embeddings do
     case Tycho.Args.targets(y) do
       :column -> column_labels(flat, classes?)
       :classes -> {:classes, flat |> Nx.argmax(axis: 1) |> Nx.to_list()}
-      :columns -> {:values, numbers(Nx.to_list(flat[[.., 0]]))}
+      :columns -> {:values, numbers(Nx.to_list(first!(y)))}
     end
+  end
+
+  defp first!(y) do
+    if Tycho.Args.positions?(Nx.shape(y)),
+      do:
+        raise(
+          ArgumentError,
+          "the points are colored by one value per row, and y has shape " <>
+            "#{inspect(Nx.shape(y))}: an answer for each position of a row. Give a label per " <>
+            "row: the class that most of a mask has, say, or how much of it is not background"
+        )
+
+    Nx.reshape(y, {Nx.axis_size(y, 0), :auto})[[.., 0]]
   end
 
   defp column_labels(y, classes?) do

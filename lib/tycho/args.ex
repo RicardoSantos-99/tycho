@@ -161,6 +161,29 @@ defmodule Tycho.Args do
 
   defp true?(t), do: Nx.to_number(t) == 1
 
+  @doc """
+  Whether a tensor of this shape has an answer for each position of a row (a class per pixel,
+  a tag per word), and not one per row: more than one axis besides the rows and the last one.
+  Axes of size 1 do not count.
+  """
+  def positions?(shape) when tuple_size(shape) > 2,
+    do: shape |> Tuple.to_list() |> tl() |> Enum.count(&(&1 != 1)) > 1
+
+  def positions?(_shape), do: false
+
+  @doc "Raises when the targets, or the predictions, have an answer for each position of a row."
+  def one_answer!(shape, who, what) do
+    if positions?(shape) do
+      raise ArgumentError,
+            "#{who} takes one answer per row, and #{what} #{inspect(shape)}: an answer for " <>
+              "each position of a row (each pixel of a mask, each word). See the guide " <>
+              "\"One answer per pixel\": the positions as rows, one error per row in " <>
+              "Tycho.Slices.from_errors/3, or a single position"
+    end
+
+    :ok
+  end
+
   @doc "Raises unless `x` and `y` have as many rows."
   def same_rows!(x, y, names \\ {"x", "y"})
   def same_rows!(_x, nil, _names), do: :ok

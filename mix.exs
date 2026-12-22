@@ -67,7 +67,7 @@ defmodule Tycho.MixProject do
              is_it_fast_enough learning_rate_and_optimizers how_is_it_learning hyperparameters
              is_the_difference_real what_if what_is_it_getting_wrong for_whom_does_it_fail
              can_its_confidence_be_trusted
-             when_the_target_is_a_number
+             when_the_target_is_a_number one_answer_per_pixel
              convolutions why_this_prediction
              record_and_replay training_elsewhere from_python outside_livebook without_axon)
 

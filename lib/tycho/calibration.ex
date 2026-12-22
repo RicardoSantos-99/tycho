@@ -1056,6 +1056,7 @@ defmodule Tycho.Calibration do
     y = Tycho.Args.tensor!(y, "y")
     Tycho.Args.same_rows!(x, y)
     Tycho.Predict.check_input!(model, x)
+    Tycho.Predict.one_answer!(model, x, who)
     bins!(opts)
 
     {[x, taken], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, 2000))

@@ -196,6 +196,10 @@ defmodule Tycho.Versus do
     sides
     |> each_run(fn name, {model, params} ->
       Tycho.Predict.check_input!(model, x)
+
+      if opts[:output] == nil,
+        do: Tycho.Predict.one_answer!(model, x, "Tycho.Versus.models/4")
+
       errors = params |> Slices.predictor(model, setup, opts).(x) |> Slices.measure(setup)
       missing = Enum.count(errors, &is_nil/1)
 

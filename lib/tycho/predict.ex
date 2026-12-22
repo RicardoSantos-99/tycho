@@ -72,15 +72,41 @@ defmodule Tycho.Predict do
 
   def outputs(model, x) do
     if Code.ensure_loaded?(Axon) and is_struct(model, Axon) do
-      template = Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
+      shape = output_shape(model, x)
+      shape && Tuple.product(shape)
+    end
+  end
 
-      case Axon.get_output_shape(model, template) do
-        %Nx.Tensor{shape: shape} -> Tuple.product(shape)
-        shape when is_tuple(shape) -> Tuple.product(shape)
-      end
+  # Of one row; nil for a model with several inputs or outputs.
+  defp output_shape(model, x) do
+    template = Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
+
+    case Axon.get_output_shape(model, template) do
+      %Nx.Tensor{shape: shape} -> shape
+      shape when is_tuple(shape) -> shape
     end
   rescue
     _ -> nil
+  end
+
+  @doc false
+  # Raises when the model gives an answer for each position of a row. What a function gives is
+  # not known before it runs.
+  def one_answer!(model, x, who) do
+    if positions?(model, x),
+      do:
+        model
+        |> output_shape(x)
+        |> put_elem(0, Nx.axis_size(x, 0))
+        |> Tycho.Args.one_answer!(who, "the model gives")
+
+    :ok
+  end
+
+  @doc false
+  def positions?(model, x) do
+    shape = Code.ensure_loaded?(Axon) and is_struct(model, Axon) and output_shape(model, x)
+    is_tuple(shape) and Tycho.Args.positions?(shape)
   end
 
   @doc false
