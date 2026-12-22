@@ -281,6 +281,19 @@ class PositionsTest(unittest.TestCase):
         self.assertLess(max(columns), 2 * len(at) / 64)
         self.assertEqual(Predictions().of(y, logits=out, samples=50)[0]["shape"], [50, 2])
 
+    def test_an_answer_of_nan_is_never_right(self):
+        import torch
+
+        out, y = torch.zeros(1, 3, 2, 2), torch.zeros(1, 2, 2).long()
+        out[0, 2, 0, 0] = float("nan")
+        for labels, logits in [(y, out), (y.numpy(), out.numpy())]:
+            self.assertEqual(Predictions().of(labels, logits=logits)[1], {"accuracy": 0.75, "iou": 0.75})
+        self.assertEqual(Predictions().of(y, logits=torch.full((1, 1, 2, 2), float("nan")))[1]["accuracy"], 0.0)
+        rows = torch.tensor([[float("nan")] * 3, [1.0, 0.0, 0.0]])
+        for logits in (rows, rows.numpy(), rows.tolist()):
+            self.assertEqual(Predictions().of([0, 0], logits=logits)[1], {"accuracy": 0.5})
+        self.assertEqual(Predictions().of([0, 0], logits=[float("nan"), -1.0])[1], {"accuracy": 0.5})
+
     def test_what_is_wrong_with_positions_is_said(self):
         import torch
 

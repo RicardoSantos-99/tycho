@@ -441,13 +441,85 @@ defmodule Tycho.PredictionsTest do
     assert html =~ "The errors concentrate where feature 1"
   end
 
+  describe "an answer for each position" do
+    # Masks of three classes, the last one rare, with some pixels that have none.
+    defp masks do
+      key = Nx.Random.key(5)
+      {at, key} = Nx.Random.uniform(key, shape: {8, 40, 50})
+      y = Nx.select(Nx.less(at, 0.7), 0, Nx.select(Nx.less(at, 0.99), 1, 2))
+      y = Nx.put_slice(y, [0, 0, 0], Nx.broadcast(255, {1, 10, 50}))
+      {scores, _} = Nx.Random.normal(key, shape: {8, 40, 50, 3})
+      right = y |> Nx.new_axis(-1) |> Nx.equal(Nx.tensor([0, 1, 2]))
+      {y, Nx.add(scores, right)}
+    end
+
+    test "all of them are counted" do
+      {y, scores} = masks()
+      found = Predictions.measure(scores, y)
+      pairs = Enum.zip(Nx.to_flat_list(y), scores |> Nx.argmax(axis: -1) |> Nx.to_flat_list())
+      pairs = for {c, s} <- pairs, c != 255, do: {c, s}
+      assert found.count == length(pairs) and found.count == 15_500
+      assert_in_delta found.accuracy, Enum.count(pairs, fn {c, s} -> c == s end) / 15_500, 1.0e-9
+
+      for c <- 0..2 do
+        both = Enum.count(pairs, &(&1 == {c, c}))
+        either = Enum.count(pairs, fn {a, b} -> a == c or b == c end)
+        assert_in_delta Enum.at(found.classes, c).iou, both / either, 1.0e-9
+      end
+
+      assert_in_delta found.iou, Enum.sum(for(c <- found.classes, do: c.iou)) / 3, 1.0e-9
+
+      # One-hot, where a pixel without a class is a row of zeros.
+      hot = y |> Nx.new_axis(-1) |> Nx.equal(Nx.tensor([0, 1, 2]))
+      assert Predictions.measure(scores, hot) == found
+      # One answer per row.
+      rows = Predictions.measure(Nx.tensor([[0.9, 0.1], [0.2, 0.8], [0.6, 0.4]]), [0, 1, 1])
+      assert_in_delta rows.accuracy, 2 / 3, 1.0e-9
+    end
+
+    test "an answer with a NaN in it is never right" do
+      nan = Nx.broadcast(Nx.Constants.nan(), {2, 4, 4, 3})
+
+      for c <- 0..2,
+          do: assert(Predictions.measure(nan, Nx.broadcast(c, {2, 4, 4})).accuracy == 0)
+    end
+
+    test "some are sent, with the rare class, the same at every epoch" do
+      {y, scores} = masks()
+      me = self()
+      Tycho.listen(:positions_sent, fn _, meta -> send(me, meta) end)
+      for e <- 0..1, do: Predictions.emit(Nx.multiply(scores, e + 1), y, run: "seg", epoch: e)
+      Tycho.stop(:positions_sent)
+      assert_received %{type: :predictions, epoch: 0} = first
+      assert_received %{type: :predictions, epoch: 1} = second
+      [first, second] = Enum.map([first, second], &Predictions.from_event!/1)
+      assert first.index == second.index and first.rows == 16_000
+      assert first.index == Enum.uniq(first.index)
+
+      assert Nx.to_flat_list(first.y) ==
+               y |> Nx.flatten() |> Nx.take(Nx.tensor(first.index)) |> Nx.to_flat_list()
+
+      counts = first.y |> Nx.to_flat_list() |> Enum.frequencies()
+      assert length(first.index) >= 2000 and counts[2] > 60 and counts[255] == nil
+      # Of all of the columns, about as many of each.
+      columns = first.index |> Enum.frequencies_by(&rem(&1, 50)) |> Map.values()
+      assert length(columns) == 50 and Enum.max(columns) < 2 * length(first.index) / 50
+    end
+  end
+
   test "what is not a prediction for each row is refused" do
     refused = fn message, outputs, y, opts ->
       assert_raise ArgumentError, message, fn -> Predictions.emit(outputs, y, opts) end
     end
 
     refused.(~r/3 rows/, Nx.iota({3, 2}), Nx.tensor([0, 1]), [])
-    refused.(~r/One answer per pixel/, Nx.iota({2, 3, 4, 4}), Nx.tensor([0, 1]), [])
+    refused.(~r/the classes come last/, Nx.iota({2, 3, 4, 4}), Nx.tensor([0, 1]), [])
+    masks = Nx.broadcast(0, {2, 3, 4})
+    refused.(~r/index: is of the rows/, Nx.iota({2, 3, 4, 4}), masks, index: [0, 1])
+    refused.(~r/a class is 9, and the model gives 4/, Nx.iota({2, 3, 4, 4}), Nx.add(masks, 9), [])
+    refused.(~r/no position has a class/, Nx.iota({2, 3, 4, 4}), Nx.add(masks, 255), [])
+    refused.(~r/not whole/, Nx.iota({2, 3, 4, 4}), Nx.add(masks, 0.5), [])
+    refused.(~r/One answer per pixel/, Nx.iota({2, 3, 4, 4}), masks, task: :regression)
     refused.(~r/task:/, Nx.iota({2, 2}), Nx.tensor([0, 1]), task: :numbers)
     refused.(~r/one number for each row/, Nx.iota({2, 2}), Nx.tensor([0, 1]), task: :regression)
     refused.(~r/index:/, Nx.iota({2, 2}), Nx.tensor([0, 1]), index: [1])

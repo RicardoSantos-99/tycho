@@ -1,7 +1,8 @@
 defmodule Tycho.Predictions do
   @moduledoc """
   The answers of a model to a fixed set of rows, at each epoch, from a training that
-  predicts by itself: one written in Python (`run.predictions`), or a loop of yours.
+  predicts by itself: one written in Python (`run.predictions`), one of Axon that is asked to
+  (`predictions: true` in `Tycho.Axon.attach/2`), or a loop of yours (`emit/3`).
 
   > #### Experimental {: .warning}
   >
@@ -30,6 +31,8 @@ defmodule Tycho.Predictions do
       Tycho.Threshold.choose(last.outputs, last.y, cost: {50, 1})
   """
 
+  alias Tycho.Positions
+
   @who "Tycho.Predictions.emit/3"
   @tasks [:classification, :regression]
   @types %{"f32" => {:f, 32}, "u8" => {:u, 8}, "s32" => {:s, 32}}
@@ -45,6 +48,12 @@ defmodule Tycho.Predictions do
   probabilities (`{n, classes}`, or the one column of a sigmoid), or the numbers it
   predicts (`task: :regression`), and `y` the class indices (or one-hot rows), or the targets.
   Before the event of the epoch, with the same rows every time.
+
+  Of a model that gives an answer for each position of a row (the pixels of a mask, the words of
+  a text), `outputs` is `{n, h, w, classes}` or `{n, words, classes}` and `y` has the class of
+  each, as an index (below 0, or 255: none) or one-hot. Some thousands of them are sent, spread
+  over all the rows and the same ones every time, each as a row: enough for the rarest class to
+  be seen. `measure/2` counts all of them.
 
   Options:
     * `:run`, `:epoch` (counted from 0, as in the other events);
@@ -76,13 +85,22 @@ defmodule Tycho.Predictions do
     outputs = Tycho.Args.tensor!(outputs, "outputs")
     y = Tycho.Args.tensor!(y, "y")
     Tycho.Args.same_rows!(outputs, y, {"the predictions", "y"})
-    n = Nx.axis_size(outputs, 0)
-    Tycho.Args.one_answer!(Nx.shape(outputs), @who, "the predictions have shape")
 
-    {outputs, y} =
-      if task == :classification,
-        do: {Tycho.Predict.probabilities(outputs), Nx.tensor(Tycho.Examples.labels!(y, @who))},
-        else: {number!(outputs, "the predictions"), number!(y, "y")}
+    {outputs, y, opts} =
+      cond do
+        task == :classification and Tycho.Args.positions?(Nx.shape(outputs)) ->
+          positions!(outputs, y, opts)
+
+        task == :classification ->
+          y = Nx.tensor(Tycho.Examples.labels!(y, @who))
+          {Tycho.Predict.probabilities(outputs), y, opts}
+
+        true ->
+          Tycho.Args.one_answer!(Nx.shape(outputs), @who, "the predictions have shape")
+          {number!(outputs, "the predictions"), number!(y, "y"), opts}
+      end
+
+    n = Nx.axis_size(outputs, 0)
 
     index = Keyword.get_lazy(opts, :index, fn -> Enum.to_list(0..(n - 1)//1) end)
 
@@ -114,6 +132,55 @@ defmodule Tycho.Predictions do
         classes: classes && Enum.map(classes, &to_string/1)
       }
     })
+  end
+
+  # Some of the positions, each as a row.
+  defp positions!(outputs, y, opts) do
+    for key <- [:index, :rows, :inputs, :features, :categories],
+        opts[key] != nil,
+        do:
+          raise(
+            ArgumentError,
+            "#{@who}: #{key}: is of the rows, and these are an answer for each position"
+          )
+
+    {at, some, y} = outputs |> Positions.read!(y, @who) |> Positions.pick()
+
+    opts =
+      Keyword.merge(opts, index: at, rows: Nx.size(outputs) |> div(Nx.axis_size(outputs, -1)))
+
+    {Tycho.Predict.probabilities(some), y, opts}
+  end
+
+  @doc """
+  How often the answers are right, of all of them, with the overlap of each class: for the masks
+  of a segmentation, where the accuracy hides the small classes.
+
+      Tycho.Predictions.measure(Axon.predict(model, state, x_test), masks)
+      #=> %{accuracy: 0.979, iou: 0.685, count: 819_200, classes: [%{class: 0, ...}, ...]}
+
+  Both as `emit/3` takes them, with an answer for each position or one for each row. The `:iou`
+  (intersection over union) of a class is what was right over all that is of it or was said to be,
+  and that of the whole is the mean over the classes there are. Of each class, `:classes` also
+  has `:count`, how many are of it, `:said`, how many were said to be, and `:right`, the share of
+  its own that were found.
+  """
+  def measure(outputs, y) do
+    who = "Tycho.Predictions.measure/2"
+    outputs = Tycho.Args.tensor!(outputs, "outputs")
+    y = Tycho.Args.tensor!(y, "y")
+    Tycho.Args.same_rows!(outputs, y, {"the predictions", "y"})
+
+    if Tycho.Args.positions?(Nx.shape(outputs)) do
+      outputs |> Positions.read!(y, who) |> Positions.measure()
+    else
+      labels = Nx.tensor(Tycho.Examples.labels!(y, who))
+
+      outputs
+      |> Nx.reshape({Nx.axis_size(outputs, 0), :auto})
+      |> Positions.read_rows!(labels, who)
+      |> Positions.measure()
+    end
   end
 
   defp by_column(categories) do

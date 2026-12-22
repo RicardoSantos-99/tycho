@@ -60,10 +60,11 @@ defmodule Tycho.Predict do
   # (:logits) or we cannot tell (:auto, decided by the values).
   @probs ~w(sigmoid hard_sigmoid softmax)
 
-  defp output_kind(%{layers: layers}),
+  @doc false
+  def output_kind(%{layers: layers}),
     do: if(List.last(layers).activation in @probs, do: :probs, else: :logits)
 
-  defp output_kind(%{__struct__: Axon, output: id, nodes: nodes}) do
+  def output_kind(%{__struct__: Axon, output: id, nodes: nodes}) do
     case nodes[id] do
       %{op_name: op} when op in [:sigmoid, :hard_sigmoid, :softmax] -> :probs
       %{op_name: op} when op in [:dense, :linear, :bias, :conv] -> :logits
@@ -71,7 +72,7 @@ defmodule Tycho.Predict do
     end
   end
 
-  defp output_kind(_), do: :auto
+  def output_kind(_), do: :auto
 
   @doc false
   # How many numbers the model gives per row, or nil when that takes running it (a function,
@@ -86,8 +87,9 @@ defmodule Tycho.Predict do
     end
   end
 
+  @doc false
   # Of one row; nil for a model with several inputs or outputs.
-  defp output_shape(model, x) do
+  def output_shape(model, x) do
     template = Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
 
     case Axon.get_output_shape(model, template) do

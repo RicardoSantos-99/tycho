@@ -40,6 +40,119 @@ defmodule Tycho.AxonTest do
     assert Nx.shape(g["dense_0"]["kernel"]) == {2, 3}
   end
 
+  describe "predictions:" do
+    defp fit(model, loss, {x, y}, opts, epochs \\ 2) do
+      model
+      |> Axon.Loop.trainer(loss, :adam, log: 0, seed: 0)
+      |> Tycho.Axon.attach(
+        Keyword.merge(
+          [run: "p", model: model, loss: loss, validation: {x, y}, predictions: true],
+          opts
+        )
+      )
+      |> Axon.Loop.run([{x, y}], Axon.ModelState.empty(), epochs: epochs)
+      |> Tycho.Axon.model_state()
+    end
+
+    defp sent do
+      receive do
+        {:event, _, %{type: :predictions} = meta} ->
+          [Tycho.Predictions.from_event!(meta) | sent()]
+      after
+        0 -> []
+      end
+    end
+
+    defp close?(a, b),
+      do: a |> Nx.subtract(b) |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number() < 1.0e-5
+
+    test "sends the answers for the validation rows, before the epoch" do
+      {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {60, 2})
+      y = Nx.greater(x[[.., 0..0]], 0)
+      # The model gives scores, and no sigmoid says it: its last layer does.
+      model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1)
+      loss = &Axon.Losses.binary_cross_entropy(&1, &2, from_logits: true, reduction: :mean)
+      named = [inputs: true, features: ["a", "b"], classes: ["no", "yes"]]
+      state = fit(model, loss, {x, y}, predictions: named)
+
+      types = for {:event, _, meta} <- elem(Process.info(self(), :messages), 1), do: meta.type
+
+      assert Enum.filter(types, &(&1 in [:predictions, :epoch])) ==
+               ~w(predictions epoch predictions epoch)a
+
+      assert_received {:event, %{"validation_accuracy" => first}, %{type: :epoch, epoch: 0}}
+      assert_received {:event, %{"validation_accuracy" => _}, %{type: :epoch, epoch: 1}}
+
+      assert [zero, last] = sent()
+      assert zero.classes == ["no", "yes"] and zero.features == ["a", "b"]
+      assert Nx.to_binary(zero.inputs) == Nx.to_binary(x)
+      assert last.inputs == nil and last.epoch == 1 and last.index == Enum.to_list(0..59)
+      p = model |> Axon.predict(state, x) |> Nx.sigmoid()
+      assert close?(last.outputs[[.., 1..1]], p)
+
+      right = Nx.equal(Nx.greater(zero.outputs[[.., 1]], 0.5), zero.y)
+      assert_in_delta first, right |> Nx.mean() |> Nx.to_number(), 1.0e-6
+    end
+
+    test "of numbers, and of the pixels of a mask" do
+      {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {60, 2})
+      y = Nx.multiply(x[[.., 0]], 30)
+      model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1) |> Axon.reshape({:batch})
+      fit(model, :mean_squared_error, {x, y}, predictions: [samples: 20])
+      assert [_, %{task: :regression, rows: 60} = last] = sent()
+      assert length(last.index) == 20 and last.y == Nx.take(y, Nx.tensor(last.index))
+
+      {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {4, 12, 12, 1})
+      y = Nx.greater(x, 0.5) |> then(&Nx.concatenate([Nx.logical_not(&1), &1], axis: -1))
+
+      model =
+        Axon.input("x", shape: {nil, 12, 12, 1})
+        |> Axon.conv(2, kernel_size: 1, activation: :softmax)
+
+      state = fit(model, :categorical_cross_entropy, {x, y}, [])
+      assert [_, last] = sent()
+      assert length(last.index) == 576 and last.rows == 576
+      told = model |> Axon.predict(state, x) |> Nx.reshape({576, 2})
+      assert close?(last.outputs, told)
+      found = Tycho.Predictions.measure(Nx.reshape(told, {4, 12, 12, 2}), y)
+      assert_received {:event, %{"validation_iou" => iou} = m, %{type: :epoch, epoch: 1}}
+      assert_in_delta iou, found.iou, 1.0e-6
+      assert_in_delta m["validation_accuracy"], found.accuracy, 1.0e-6
+    end
+
+    test "what it cannot send is refused before the training" do
+      x = Nx.iota({4, 2}, type: :f32)
+      model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(3, activation: :softmax)
+
+      for {message, y, opts} <- [
+            {~r/a label is 7/, Nx.tensor([0, 1, 7, 2]), []},
+            {~r/are not one-hot/s, Nx.tensor([[1, 1, 0], [1, 0, 1], [0, 0, 0], [0, 1, 0]]), []},
+            {~r/samples: is how many/, Nx.tensor([0, 1, 1, 2]), predictions: [samples: 0]},
+            {~r/unknown option/, Nx.tensor([0, 1, 1, 2]), predictions: [sample: 9]},
+            {~r/sent with inputs: true/, Nx.tensor([0, 1, 1, 2]),
+             predictions: [features: ["a", "b"]]}
+          ],
+          do:
+            assert_raise(ArgumentError, message, fn ->
+              fit(model, :categorical_cross_entropy, {x, y}, opts)
+            end)
+
+      # A language model, whose classes are the words.
+      model = Axon.input("x", shape: {nil, 4}) |> Axon.embedding(1200, 2) |> Axon.dense(1200)
+      words = Nx.broadcast(0, {3, 4})
+
+      assert_raise ArgumentError, ~r/1200 classes, and up to 1000/, fn ->
+        fit(model, :categorical_cross_entropy, {words, words}, [])
+      end
+
+      assert_raise ArgumentError, ~r/predictions: are of the rows of validation:/, fn ->
+        model
+        |> Axon.Loop.trainer(:mean_squared_error, :sgd)
+        |> Tycho.Axon.attach(predictions: true)
+      end
+    end
+  end
+
   test "model_state/1 gives the weights of a trained loop, on Axon 0.8 and 0.9" do
     x = Nx.tensor([[0.1, 0.2], [0.5, -0.3], [-0.4, 0.8], [0.9, 0.1]])
     y = Nx.tensor([[1.0], [0.0], [1.0], [0.0]])

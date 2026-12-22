@@ -236,13 +236,16 @@ def _class(v, k):
 
 
 def _accuracy(out, y, kind, k):
+    # An answer with a NaN in it says no class: argmax would give one, often the first.
     if k == 1:
         cut = 0.0 if kind == "logits" else 0.5
-        said = [int(_number(v) > cut) for v in _lists(out)]
+        said = [int(v > cut) if v == v else None for v in map(_number, _lists(out))]
     elif isinstance(out, list):
-        said = [max(range(k), key=row.__getitem__) for row in out]
+        said = [max(range(k), key=row.__getitem__) if all(v == v for v in row) else None
+                for row in out]
     else:
-        said = _lists(out.argmax(1))
+        lost = _lists((out != out).any(1))
+        said = [None if nan else c for c, nan in zip(_lists(out.argmax(1)), lost)]
     return sum(a == b for a, b in zip(said, y)) / len(y)
 
 

@@ -28,6 +28,12 @@ itself at the run's `:done` event (`until: :stop` waits for `Tycho.Recorder.stop
 instead). `params: false` keeps only the metrics, for much smaller files. Recording to
 an existing file appends to it.
 
+With `validation: {x, y}` and `predictions: true`, what the model answers for those rows is
+recorded too, at each epoch: the report then has the confusion matrix, the calibration and where
+the model fails, long after the model and the data are gone (some 70 KB an epoch, for three
+classes). The rows themselves are recorded only when asked: `predictions: [inputs: true,
+features: names]`.
+
 ## What a run carries
 
 A recording starts with what is needed to understand it weeks later: the

@@ -44,9 +44,14 @@ class Positions:
         return True
 
     def _count(self, out, y, axis):
-        cut = 0.0 if self.kind == "logits" else 0.5
+        k, cut = self.k, 0.0 if self.kind == "logits" else 0.5
         said = out > cut if axis is None else out.argmax(axis)
-        there, truth, table = _table(y, said, self.k)
+        lost = out != out
+        if bool(lost.any()):
+            # An answer with a NaN in it says no class: argmax would give one, often the first.
+            lost = lost if axis is None else lost.any(axis)
+            said = said * ~lost + lost * k
+        there, truth, table = _table(y, said, k)
         self.table = table if self.table is None else self.table + table
         if len(there) == 0:
             return
@@ -83,7 +88,7 @@ class Positions:
 
     def metrics(self):
         table, said = self.table.tolist(), self.table.sum(0).tolist()
-        right, there = [table[c][c] for c in range(self.k)], self.in_class()
+        right, there = [table[c][c] for c in range(self.k)], self.in_class()  # (the last: NaN)
         found = {"accuracy": sum(right) / self.n}
         if self.masks:
             # Of each class: what is of it and said to be, in all that is or is said to be.
@@ -131,7 +136,7 @@ def _shaped(out, labels, kind):
 
 def _table(y, said, k):
     """`(the positions that have an answer, their classes, how many of each class were said to
-    be of each)`."""
+    be of each, and of none)`."""
     if hasattr(y, "detach"):
         import torch
 
@@ -154,7 +159,8 @@ def _table(y, said, k):
     truth = whole[there]
     if len(there) > 0 and int(truth.max()) >= k:
         raise ValueError("label %d out of the %d classes of a position" % (int(truth.max()), k))
-    return there, truth, count(truth * k + said[there], minlength=k * k).reshape(k, k)
+    return there, truth, count(truth * (k + 1) + said[there],
+                               minlength=k * (k + 1)).reshape(k, k + 1)
 
 
 def _arange(start, n, like):

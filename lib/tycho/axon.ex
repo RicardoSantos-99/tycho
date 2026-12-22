@@ -40,6 +40,15 @@ if Code.ensure_loaded?(Axon) do
         `{name, opts}` (e.g. `{:accuracy, sparse: true}`) or `{"label", fun}` with
         `fun.(y, predicted)`. Default `:auto`: the training metrics that exist in
         `Axon.Metrics`, with default options.
+      * `:predictions`: `true`: what the model answers for the validation rows is sent too, at
+        each epoch, so that a recording has it. Its report then shows the confusion matrix, the
+        calibration and where the model fails, and `Tycho.Kino.Confusion.new(run: "mnist")` and
+        the like need neither the model nor the data. Of a large set some thousands of rows are
+        sent (`samples: n` for another number), as are the pixels of a mask, whose
+        `"validation_iou"` is measured. In place of `true`, `[classes: names]` and
+        `[inputs: true, features: names, categories: map]`: the rows themselves are sent, once,
+        only when asked. `task: :regression` for numbers, when they could be read as classes.
+        See `Tycho.Predictions`.
       * `:gradients`: `{x, y}`: also emit, at the end of each epoch, the loss gradients
         on this fixed sample, in inference mode as the validation (no dropout; batch
         normalization with its running statistics). Use a small one (a few hundred rows):
@@ -219,6 +228,7 @@ if Code.ensure_loaded?(Axon) do
           :loss,
           :validation,
           :metrics,
+          :predictions,
           :gradients,
           :timing,
           :record,
@@ -335,6 +345,13 @@ if Code.ensure_loaded?(Axon) do
       if Keyword.has_key?(opts, :metrics) and opts[:validation] == nil,
         do: raise(ArgumentError, "#{@where}: metrics: are computed on validation:, not given")
 
+      if opts[:predictions] not in [nil, false] and opts[:validation] == nil,
+        do:
+          raise(
+            ArgumentError,
+            "#{@where}: predictions: are of the rows of validation:, not given"
+          )
+
       if is_list(opts[:metrics]), do: metric_fns(opts[:metrics], %{})
 
       with {x, y} <- opts[:gradients], do: same_rows!(x, y, "gradients")
@@ -406,6 +423,7 @@ if Code.ensure_loaded?(Axon) do
           Process.put({__MODULE__, :running}, %{counter: counter, run: run, about: about})
           if record, do: Tycho.Recorder.begin(record, run, about.hyperparams)
           Process.delete({__MODULE__, counter, :best})
+          Process.delete({__MODULE__, counter, :sent})
           Process.delete({__MODULE__, counter, :forks})
           Process.delete({__MODULE__, counter, :first_loss})
           # The same loop can be run again: start counting from zero, or from where a
@@ -1007,7 +1025,10 @@ if Code.ensure_loaded?(Axon) do
 
       {t_validation, {validation, parts}} =
         timed(fn ->
-          if extras.validation, do: extras.validation.measure.(state), else: {%{}, nil}
+          if extras.validation,
+            do:
+              extras.validation.measure.(state, &predictions(&1, &2, state, extras.counter, run)),
+            else: {%{}, nil}
         end)
 
       meta = if parts, do: Map.put(meta, :validation_parts, parts), else: meta
@@ -1057,6 +1078,14 @@ if Code.ensure_loaded?(Axon) do
       # reduce_lr_on_plateau, checkpoint) can monitor "validation_loss".
       metrics = Map.merge(state.metrics, Map.new(validation, fn {k, v} -> {k, Nx.tensor(v)} end))
       {:continue, %{state | metrics: metrics}}
+    end
+
+    # The names and the rows go with the first ones of a run.
+    defp predictions(nil, _predicted, _state, _counter, _run), do: %{}
+
+    defp predictions(send, predicted, state, counter, run) do
+      first? = Process.put({__MODULE__, counter, :sent}, true) == nil
+      send.(predicted, run, state.epoch, first?)
     end
 
     # Axon's trainer keeps "loss" as a running average since the *start of training*
@@ -1186,7 +1215,11 @@ if Code.ensure_loaded?(Axon) do
           metrics = Keyword.get(opts, :metrics, :auto)
           by_parts = Nx.Defn.jit(&loss_by_parts(loss, &1, &2))
 
-          measure = fn %{step_state: step_state, metrics: train_metrics} ->
+          sender =
+            if opts[:predictions] not in [nil, false],
+              do: Tycho.Validation.sender!(model, x, y, opts[:predictions])
+
+          measure = fn %{step_state: step_state, metrics: train_metrics}, send ->
             pred = predict_batched(predict, step_weights(step_state), x)
 
             measured =
@@ -1194,6 +1227,8 @@ if Code.ensure_loaded?(Axon) do
               |> Map.new(fn {label, fun} -> {"validation_" <> label, number(fun.(y, pred))} end)
               |> Map.put("validation_loss", number(loss.(y, pred)))
 
+            # (What the training measures itself stays as it says.)
+            measured = Map.merge(send.(sender, pred), measured)
             {measured, parts(by_parts, y, pred)}
           end
 

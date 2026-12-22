@@ -56,9 +56,15 @@
     PyTorch has them, one for each pixel or token. The accuracy and the `validation_iou` are of
     all of them, but those to be ignored (255, or below 0), and some thousands are sent: enough
     for the rarest class to be seen. The callbacks send these too;
+  * `Tycho.Axon.attach/2` sends them with `predictions: true`, those of the validation rows, so that
+    the report of a recorded training has these panels, and what they find;
   * `Tycho.Predictions` sends the same from a loop in Elixir, and reads them back from a
     recording. The report and the runs table open these panels for a run that has them, and the
     report's diagnosis has what they find.
+* **`Tycho.Predictions.measure/2`**: the accuracy and the overlap (IoU) of each class, of answers for
+  each row, pixel or token. `Tycho.Predictions.emit/3` takes an answer for each pixel or token too.
+* A model that answered NaN could pass for a good one in a training in Python: the
+  `validation_accuracy` of `run.predictions` took NaN for the first class. It is now never right.
 * **Columns of categories are told by their names**: `categories: %{"marital" => ["Married",
   "Single"]}` says what the numbers of a column stand for. `Tycho.Slices` then looks at each
   category ("marital = Married") and not at ranges of codes, `Tycho.Regression` tells which ones

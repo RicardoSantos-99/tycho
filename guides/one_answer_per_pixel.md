@@ -59,22 +59,33 @@ end)
 
 ## How well each class is found
 
-The accuracy of all the pixels together hides the small classes. The overlap of each one, what
-was right over all that is of the class or was said to be, does not:
+The accuracy of all the pixels together hides the small classes. The overlap of each one (the
+IoU: what was right over all that is of the class or was said to be) does not:
 
 ```elixir
-answers = model |> Axon.predict(state, x_test) |> Nx.argmax(axis: -1)
-masks = Nx.argmax(y_test, axis: -1)
-
-iou =
-  for class <- 0..(Nx.axis_size(y_test, -1) - 1) do
-    said = Nx.equal(answers, class)
-    is = Nx.equal(masks, class)
-    both = said |> Nx.logical_and(is) |> Nx.sum() |> Nx.to_number()
-    either = said |> Nx.logical_or(is) |> Nx.sum() |> Nx.to_number()
-    if either > 0, do: both / either
-  end
+model |> Axon.predict(state, x_test) |> Tycho.Predictions.measure(y_test)
+#=> %{accuracy: 0.979, iou: 0.581, classes: [%{class: 0, iou: 0.99, ...}, ...], ...}
 ```
+
+During the training, `predictions:` measures it at each epoch, as `validation_iou`, and sends
+some of the pixels, a few thousand spread over the pictures, with enough of the rarest class:
+
+```elixir
+Tycho.Axon.attach(loop,
+  model: model,
+  loss: :categorical_cross_entropy,
+  validation: {x_test, y_test},
+  predictions: [classes: ["background", "disc", "square"]],
+  run: "masks",
+  record: "runs"
+)
+```
+
+They are what `Tycho.Kino.Confusion.new(run: "masks")`, `Calibration.new/1`, `Slices.new/1` and
+`Examples.new/1` show, with no model and no data, and the report of the recording has them. Of a
+small network, right about 98% of the pixels, the report said *Never its answer: square*: they
+were 2% of the pixels, and nine in ten of them were taken for discs. Of 100 masks of 64 x 64 that took
+18 ms an epoch.
 
 ## A training in Python
 
@@ -86,17 +97,13 @@ run.predictions(masks, logits=logits, classes=["background", "disc", "square"])
 run.epoch(validation_loss=val_loss)
 ```
 
-Some thousands of the pixels, spread over the pictures, go to `Tycho.Kino.Confusion.new/1`,
-`Calibration.new/1`, `Slices.new/1` and `Examples.new/1`, and to the report. In a small network
-that was right about 98% of the pixels, the matrix showed that 63% of those of the squares were
-taken for discs. See [Trainings in Python](from_python.md).
+The same widgets and the report show them. See [Trainings in Python](from_python.md).
 
 ## What takes one answer per row
 
 With a model and its data, Confusion, Examples, Calibration, Threshold, Slices, Regression,
-Attribution, Embeddings and
-`Tycho.Versus.models/4` measure one answer per row, and refuse targets with more. There are
-three ways to give them one.
+Attribution, Embeddings and `Tycho.Versus.models/4` measure one answer per row, and refuse
+targets with more. Besides what the training sends, there are three ways to give them one.
 
 **The pixels as rows**, for the functions that take probabilities. Some pictures are enough:
 
@@ -115,6 +122,8 @@ the calibration, which takes them for separate, is too small.
 **One error per picture**, to find the pictures it does worst on, and what they have in common:
 
 ```elixir
+answers = model |> Axon.predict(state, x_test) |> Nx.argmax(axis: -1)
+masks = Nx.argmax(y_test, axis: -1)
 errors = answers |> Nx.not_equal(masks) |> Nx.mean(axes: [1, 2])
 worst = errors |> Nx.argsort(direction: :desc) |> Nx.slice([0], [8])
 
