@@ -372,13 +372,16 @@ defmodule Tycho.Calibration do
   end
 
   defp fit(probs, labels, opts, before) do
-    n = Nx.axis_size(probs, 0)
     logits = probs |> Nx.max(@floor) |> Nx.log() |> Nx.to_list()
-    rows = Enum.zip(logits, labels)
 
-    # NLL is convex in 1/T: a golden-section search over log(1/T) finds its minimum.
-    nll = fn u -> nll(rows, :math.exp(u)) / n end
-    beta = :math.exp(golden(nll, :math.log(0.02), :math.log(50.0)))
+    rows =
+      Enum.zip_with(logits, labels, fn row, label ->
+        own = Enum.at(row, label)
+        row = Enum.map(row, &(&1 - own))
+        {Enum.max(row), row}
+      end)
+
+    beta = best_beta(rows)
     scaled = probs |> scaled(1 / beta) |> measured(labels, [scaled: true] ++ opts)
 
     %{
@@ -419,32 +422,51 @@ defmodule Tycho.Calibration do
     |> Tycho.Topology.activate("softmax")
   end
 
-  defp nll(rows, beta) do
-    Enum.reduce(rows, 0.0, fn {row, label}, acc ->
-      top = Enum.max(row) * beta
-      sum = Enum.reduce(row, 0.0, fn l, s -> s + :math.exp(l * beta - top) end)
-      acc + top + :math.log(sum) - Enum.at(row, label) * beta
+  # The slope of the NLL in beta, and the slope of that: of each row, how far its logits are
+  # from the one of its label, averaged as the probabilities at beta weigh them, and their
+  # variance. A row is `{top, those differences}`, `top` the largest.
+  defp slope(rows, beta) do
+    Enum.reduce(rows, {0.0, 0.0}, fn {top, row}, {g, h} ->
+      {sum, first, second} =
+        Enum.reduce(row, {0.0, 0.0, 0.0}, fn l, {sum, first, second} ->
+          p = :math.exp((l - top) * beta)
+          {sum + p, first + p * l, second + p * l * l}
+        end)
+
+      mean = first / sum
+      {g + mean, h + max(second / sum - mean * mean, 0.0)}
     end)
   end
 
-  @golden (:math.sqrt(5) - 1) / 2
+  @betas {0.02, 50.0}
 
-  defp golden(f, a, b) do
-    c = b - @golden * (b - a)
-    d = a + @golden * (b - a)
-    golden(f, a, b, c, d, f.(c), f.(d), 40)
+  # NLL is convex in beta: its minimum, inside the limits, is where the slope is 0, or else a
+  # limit. Newton's steps from beta 1, halving the interval when one would leave it.
+  defp best_beta(rows) do
+    {low, high} = @betas
+
+    cond do
+      # Every class as likely as the others, in every row: no temperature changes that.
+      Enum.all?(rows, fn {_, row} -> Enum.all?(row, &(&1 == 0)) end) -> 1.0
+      elem(slope(rows, low), 0) >= 0 -> low
+      elem(slope(rows, high), 0) <= 0 -> high
+      true -> newton(rows, 1.0, low, high, 60)
+    end
   end
 
-  defp golden(_f, a, b, _c, _d, _fc, _fd, 0), do: (a + b) / 2
+  defp newton(_rows, beta, _low, _high, 0), do: beta
 
-  defp golden(f, a, _b, c, d, fc, fd, steps) when fc <= fd do
-    c2 = d - @golden * (d - a)
-    golden(f, a, d, c2, c, f.(c2), fc, steps - 1)
-  end
+  defp newton(rows, beta, low, high, left) do
+    {g, h} = slope(rows, beta)
 
-  defp golden(f, _a, b, c, d, _fc, fd, steps) do
-    d2 = c + @golden * (b - c)
-    golden(f, c, b, d, d2, fd, f.(d2), steps - 1)
+    if g == 0 or (h > 0 and abs(g / h) <= 1.0e-9 * beta) do
+      beta
+    else
+      {low, high} = if g > 0, do: {low, beta}, else: {beta, high}
+      next = if h > 0, do: beta - g / h, else: low
+      next = if next > low and next < high, do: next, else: (low + high) / 2
+      newton(rows, next, low, high, left - 1)
+    end
   end
 
   ## Over the epochs
