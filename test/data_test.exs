@@ -138,6 +138,65 @@ defmodule Tycho.DataTest do
     refute r.leakage.by_chance or r.duplicates.by_chance
   end
 
+  describe "numbers that stand for a missing value" do
+    # A column of 500 values, those of the first `times` rows replaced by the code.
+    defp coded(fun, code, times),
+      do: for(i <- 0..499, do: [if(i < times, do: code, else: fun.(i)), rem(i * 7, 500) / 3.1])
+
+    defp code_of(rows, opts \\ []) do
+      r = Data.check(Nx.tensor(rows, type: :f32), [features: ~w(a b)] ++ opts)
+      assert Enum.at(r.features, 1).code == nil
+      {hd(r.features).code, find(r, "missing_code"), r}
+    end
+
+    test "the usual ones, one that is far from all, and -1 before a count" do
+      age = &(20 + rem(&1 * 13, 60))
+      cold = &(rem(&1 * 13, 60) - 30.5)
+      year = &(1950 + rem(&1 * 13, 60))
+
+      {code, found, r} = code_of(coded(age, -999, 10))
+      assert %{value: -999.0, rows: 10, next: 20.0} = code
+      assert found.level == "warning"
+      assert found.detail == "a is -999 in 10 rows (2.0%), and no other value is below 20."
+      # Said once: they are its extreme values too.
+      assert hd(r.features).far == 10 and find(r, "outliers") == nil
+
+      assert {%{value: 9999.0}, %{detail: above}, _} = code_of(coded(age, 9999, 30))
+      assert above =~ "no other value is above 79"
+      assert {%{value: -999.0}, %{}, _} = code_of(coded(cold, -999, 3))
+      assert {%{value: +0.0}, %{level: "warning"}, _} = code_of(coded(year, 0, 5))
+      assert {%{value: -1.0}, %{level: "info"}, _} = code_of(coded(age, -1, 5))
+      assert {%{value: -999.0}, %{}, _} = code_of(coded(&rem(&1, 2), -999, 5))
+
+      # NaN next to them, and the rows that the sample does not have.
+      nan = coded(age, -999, 10) |> List.replace_at(20, [:nan, 1.0])
+      assert {%{value: -999.0, rows: 10}, %{}, _} = code_of(nan)
+      assert {%{rows: 100, seen: seen}, _, _} = code_of(coded(age, -999, 100), samples: 100)
+      assert seen < 100
+    end
+
+    test "not a limit, a rare value, a flag, or a number seen once or twice" do
+      age = &(20 + rem(&1 * 13, 79))
+
+      for rows <- [
+            coded(age, 99, 10),
+            coded(age, -999, 2),
+            coded(age, 0, 10),
+            coded(&(rem(&1 * 13, 60) - 30.5), -1, 10),
+            coded(&(rem(&1 * 13, 60) / 7), -1, 10),
+            coded(&(rem(&1, 3) - 1), -1, 3),
+            coded(fn _ -> 0 end, 999, 10),
+            coded(fn _ -> 0 end, -1, 10)
+          ],
+          do: assert({nil, nil, _} = code_of(rows))
+
+      # Another value far from the others is still told.
+      far = coded(&(20 + rem(&1 * 13, 60)), -999, 3) |> List.replace_at(9, [90_000, 1.0])
+      assert {_, _, r} = code_of(far)
+      assert find(r, "outliers")
+    end
+  end
+
   test "how far a target is far goes with the rows, and one huge value is no drift" do
     {y, key} = Nx.Random.normal(Nx.Random.key(4), shape: {10_000})
     x = Nx.iota({10_000, 1})

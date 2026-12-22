@@ -44,6 +44,7 @@ do about it. The tabs below hold the details:
 | One class only, or a target that never changes | there is nothing to learn | was the file sorted, and only its start read? |
 | Identical rows, different labels | no model can get them all right | find the wrong label, or drop them |
 | Train and test differ | the test set does not look like the training set | check how the split was made |
+| A number that may stand for a missing value | -999 or 99999 is taken for a measure, and moves the mean and the standard deviation | the mean of the others in its place, and a column that says where it was |
 | Extreme values | a typo, a unit error or a long tail | look at the rows; fix, clip or take a log |
 | Very different scales | gradient descent struggles | standardize each feature, [inside the model](for_whom_does_it_fail.md#give-it-the-data-in-its-own-units) to keep reading it in its own units |
 | Unbalanced classes | accuracy can look fine while rare classes are ignored | watch per-class recall; class weights or resampling |
@@ -65,8 +66,13 @@ train and test, takes two or three seconds. Duplicates are exact copies, byte fo
 also have [near copies](#almost-the-same-image).
 
 A value is extreme from 6 standard deviations on. Among fewer than 38 rows none can be that far,
-however wrong, as it widens the standard deviation itself; nor can a code for "not known", such
-as -999, in more than one row in 37. Those show in the histograms.
+however wrong, as it widens the standard deviation itself. Those show in the histograms.
+
+A code for "not known" is looked for apart: the same number in three rows or more, at one end of a
+feature. It has to be one of those used for it (-999, 9999, or -1 where the others count from 0)
+or to be much further from the others than they are from each other. In a table of the census of
+1994, *capital-gain is 99999 in 159 rows (0.5%), and no other value is above 41310*. A code
+between the other values, such as a 0 for an age, is not found.
 
 Whole numbers are read as classes up to 20 different ones, and as a numeric target beyond
 that. With names (`classes:`) or `task: :classification` they are classes however many.

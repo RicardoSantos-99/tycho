@@ -20,8 +20,10 @@ defmodule Tycho.Data do
       maximum, mean, standard deviation, a 20-bin histogram, NaN and infinite values,
       constant features (in the numbers given, or once in f32), values more than 6 standard
       deviations from the mean, and features whose scales differ by more than 1000 times.
-      Among fewer than 38 rows no value can be that far, nor can a code such as -999 in more
-      than one row in 37: look at the histograms;
+      Among fewer than 38 rows no value can be that far: look at the histograms;
+    * **codes for a missing value** (tables): the same number in 3 rows or more, at one end of a
+      feature and apart from the rest: -999, 9999 and the like, -1 where all the others count
+      from 0, or any number much further from the others than they are from each other;
     * **duplicates**: identical rows in the training set, and those whose labels
       disagree (in a table whose columns have so few different values that chance alone makes
       equal rows, that is said, and they are not called copies); with `:text`, different texts that became the same ids are told apart from
@@ -418,7 +420,11 @@ defmodule Tycho.Data do
         if(labels,
           do: %{train: alone(labels), test: if(test_labels, do: alone(test_labels), else: 0)}
         ),
-      features: stats |> features(test_stats, names, image) |> constants(raw, picked),
+      features:
+        stats
+        |> features(test_stats, names, image)
+        |> constants(raw, picked)
+        |> codes(raw, if(tokens, do: nil, else: flat)),
       pixels: image && pixels(flat, stats, flat_test, test_stats),
       duplicates: copies,
       leakage: leaked,
@@ -1230,6 +1236,84 @@ defmodule Tycho.Data do
     end)
   end
 
+  # The number that stands for "not known" in each feature, if one seems to: `rows` counts it in
+  # all of them, `seen` in the sample.
+  defp codes(features, _raw, nil), do: Enum.map(features, &Map.put(&1, :code, nil))
+
+  defp codes(features, raw, flat) do
+    size = Nx.axis_size(flat, 0) * 4
+    bin = flat |> Nx.transpose() |> Nx.backend_copy(Nx.BinaryBackend) |> Nx.to_binary()
+
+    Enum.map(features, fn f ->
+      code =
+        if f.min != nil and f.min < f.max,
+          do: code(binary_part(bin, f.index * size, size), f.min, f.max)
+
+      Map.put(f, :code, code && Map.put(code, :rows, times(raw, f.index, code.value)))
+    end)
+  end
+
+  defp times(raw, column, value) do
+    raw
+    |> Nx.slice_along_axis(column, 1, axis: 1)
+    |> Nx.as_type(:f32)
+    |> Nx.equal(value)
+    |> Nx.sum()
+    |> Nx.to_number()
+  end
+
+  @nines [99, 999, 9999, 99_999, 999_999, 9_999_999]
+
+  defp code(bin, lo, hi) do
+    {lows, highs, above, below} = ends(bin, lo, hi, 0, 0, hi, lo)
+
+    # The value, how often, the nearest of the others, and how far apart the others are.
+    [{lo, lows, above, hi - above}, {hi, highs, below, below - lo}]
+    |> Enum.filter(fn {value, times, next, range} ->
+      times >= 3 and range > 0 and code?(bin, value, abs(value - next), range)
+    end)
+    |> case do
+      [{value, times, next, _} | _] -> %{value: value, seen: times, next: next}
+      [] -> nil
+    end
+  end
+
+  defp code?(bin, value, gap, range) do
+    cond do
+      trunc(abs(value)) == abs(value) and trunc(abs(value)) in @nines and
+          (gap > range or (value < 0 and gap >= -value)) ->
+        true
+
+      value == -1.0 and gap >= 1 ->
+        others = others(bin, value)
+        length(others) >= 10 and Enum.all?(others, &(&1 == trunc(&1)))
+
+      gap > 5 * range ->
+        length(others(bin, value)) >= 10
+
+      true ->
+        false
+    end
+  end
+
+  # The different values there are besides this one.
+  defp others(bin, value) do
+    for <<v::float-32-native <- bin>>, v != value, uniq: true, do: v
+  end
+
+  defp ends(<<v::float-32-native, rest::binary>>, lo, hi, lows, highs, above, below) do
+    cond do
+      v == lo -> ends(rest, lo, hi, lows + 1, highs, above, below)
+      v == hi -> ends(rest, lo, hi, lows, highs + 1, above, below)
+      true -> ends(rest, lo, hi, lows, highs, min(above, v), max(below, v))
+    end
+  end
+
+  defp ends(<<_::32, rest::binary>>, lo, hi, lows, highs, above, below),
+    do: ends(rest, lo, hi, lows, highs, above, below)
+
+  defp ends(<<>>, _lo, _hi, lows, highs, above, below), do: {lows, highs, above, below}
+
   # A feature that does not change in the sample may in the other rows (a flag that is rarely
   # on), and one whose values are 2 billion and some hundredths changes, but not in f32.
   defp constants(features, raw, picked) do
@@ -1712,6 +1796,7 @@ defmodule Tycho.Data do
       &duplicate_findings/1,
       &unseen_findings/1,
       &drift_findings/1,
+      &code_findings/1,
       &far_findings/1,
       &scale_findings/1,
       &constant_findings/1,
@@ -2282,8 +2367,49 @@ defmodule Tycho.Data do
 
   defp drift_findings(_), do: []
 
+  defp code_findings(%{image: nil, features: features, rows: n}) do
+    case Enum.filter(features, & &1.code) do
+      [] ->
+        []
+
+      coded ->
+        said =
+          coded
+          |> Enum.take(3)
+          |> Enum.map_join("; ", fn %{name: name, code: c} ->
+            "#{name} is #{plain(c.value)} in #{count(c.rows, "row")} (#{pct(c.rows, n)}), and " <>
+              "no other value is #{if(c.value < c.next, do: "below", else: "above")} #{plain(c.next)}"
+          end)
+
+        more = length(coded) - 3
+
+        [
+          finding(
+            "missing_code",
+            if(Enum.all?(coded, &(&1.code.value == -1.0)), do: "info", else: "warning"),
+            "A number that may stand for a missing value",
+            said <> if(more > 0, do: "; and #{more} more features", else: "") <> ".",
+            "If it does, the network takes it for a measure, and a mean or a standard deviation " <>
+              "with it in is wrong. Put the mean of the others in its place, and a column that " <>
+              "says where it was. If it is a real value, such as a limit, leave it."
+          )
+        ]
+    end
+  end
+
+  defp code_findings(_), do: []
+
+  defp plain(v) when v == trunc(v) and abs(v) < 1.0e15, do: "#{trunc(v)}"
+  defp plain(v), do: fmt(v)
+
   defp far_findings(%{image: nil, tokens: false, features: features}) do
-    far = features |> Enum.filter(&(&1.far > 0)) |> Enum.sort_by(&(-&1.zmax))
+    # Those that are the code of a missing value were told as such.
+    far? = fn %{code: code} = f ->
+      coded = if code && abs(code.value - f.mean) > @far * f.std, do: code.seen, else: 0
+      f.far > coded
+    end
+
+    far = features |> Enum.filter(far?) |> Enum.sort_by(&(-&1.zmax))
 
     if far == [] do
       []

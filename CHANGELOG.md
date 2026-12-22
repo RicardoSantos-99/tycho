@@ -166,6 +166,9 @@
   as soon as it started, since 0.4.0; the recording and `Tycho.diagnose/2` had it. It stays
   now, and the check made for the next training while another is shown waits for its own.
 
+* `Tycho.Data.check/3` finds the numbers that stand for a missing value: -999, 99999, -1 where the
+  others count from 0, or one repeated far from all the others. In 1669 columns of real tables it
+  names one, the 99999 of a census.
 * `Tycho.Loop` sends what `Tycho.Axon.attach/2` does of the time, the gradients and the
   validation, so that `Tycho.Kino.Performance`, `Tycho.Kino.GradientFlow` and the checks of
   `Tycho.Health` work on a hand-written training:
