@@ -15,6 +15,7 @@ import warnings
 
 from tycho import Run
 from tycho.etf import decode, read_frames
+from tycho.positions import Positions
 from tycho.predictions import Predictions
 
 HAS_TORCH = importlib.util.find_spec("torch") is not None
@@ -36,20 +37,20 @@ def of(*args, **kwargs):
 
 class OfTest(unittest.TestCase):
     def test_probabilities_of_logits_and_of_a_sigmoid(self):
-        found, accuracy, baseline = Predictions().of([0, 1, 1], logits=[[2.0, 0.0], [0.0, 1.0], [3.0, 0.0]])
+        found, metrics, baseline = Predictions().of([0, 1, 1], logits=[[2.0, 0.0], [0.0, 1.0], [3.0, 0.0]])
         self.assertEqual((found["task"], found["shape"], found["rows"]), ("classification", [3, 2], 3))
         self.assertAlmostEqual(floats(found["outputs"])[0], 1 / (1 + math.exp(-2)), 6)
         self.assertEqual(floats(found["y"]), [0, 1, 1])
         self.assertEqual(floats(found["index"], "i"), [0, 1, 2])
-        self.assertAlmostEqual(accuracy, 2 / 3)
+        self.assertAlmostEqual(metrics["accuracy"], 2 / 3)
         self.assertEqual(baseline, {"rows": 3, "accuracy": 2 / 3})
 
-        found, accuracy, _ = Predictions().of([[0.0], [1.0]], logits=[[-800.0], [math.inf]])
+        found, metrics, _ = Predictions().of([[0.0], [1.0]], logits=[[-800.0], [math.inf]])
         self.assertEqual(floats(found["outputs"]), [0.0, 1.0])
-        self.assertEqual((found["shape"], accuracy), ([2, 1], 1.0))
+        self.assertEqual((found["shape"], metrics), ([2, 1], {"accuracy": 1.0}))
         # The cut of a probability is a half, that of a logit is 0.
-        self.assertEqual(Predictions().of([0, 1], probs=[0.4, 0.6])[1], 1.0)
-        self.assertEqual(Predictions().of([0, 1], logits=[0.4, 0.6])[1], 0.5)
+        self.assertEqual(Predictions().of([0, 1], probs=[0.4, 0.6])[1]["accuracy"], 1.0)
+        self.assertEqual(Predictions().of([0, 1], logits=[0.4, 0.6])[1]["accuracy"], 0.5)
 
     def test_one_hot_labels_and_scores_that_do_not_add_up(self):
         found = of([[1, 0], [0, 1]], probs=[[0.5, 0.5], [0.2, 0.2]])
@@ -63,8 +64,8 @@ class OfTest(unittest.TestCase):
         self.assertEqual(floats(of([0.0], values=[1e300])["outputs"]), [math.inf])
 
     def test_numbers(self):
-        found, accuracy, baseline = Predictions().of([[1.5], [2.0]], values=[1.0, 3.0], inputs=[4, 5])
-        self.assertEqual((found["task"], accuracy, baseline), ("regression", None, None))
+        found, metrics, baseline = Predictions().of([[1.5], [2.0]], values=[1.0, 3.0], inputs=[4, 5])
+        self.assertEqual((found["task"], metrics, baseline), ("regression", {}, None))
         self.assertEqual((floats(found["y"]), floats(found["outputs"])), ([1.5, 2.0], [1.0, 3.0]))
         self.assertEqual((found["inputs"]["shape"], found["inputs"]["type"]), ([2, 1], "s32"))
 
@@ -129,8 +130,8 @@ class OfTest(unittest.TestCase):
         x = torch.randn(3000, 2)
         of_lists = Predictions().of(y.tolist(), logits=out.tolist(), inputs=x.tolist())
         for y, out, x in [(y, out, x), (y.numpy(), out.numpy(), x.numpy())]:
-            found, accuracy, baseline = Predictions().of(y, logits=out, inputs=x)
-            self.assertEqual((accuracy, baseline), of_lists[1:])
+            found, metrics, baseline = Predictions().of(y, logits=out, inputs=x)
+            self.assertEqual((metrics, baseline), of_lists[1:])
             self.assertEqual(found, of_lists[0])
         with torch.no_grad():
             half = of([0, 1], logits=torch.ones(2, 2, dtype=torch.bfloat16))
@@ -210,6 +211,91 @@ class OfTest(unittest.TestCase):
         self.assertNotIn("texts", last)
         with self.assertRaisesRegex(ValueError, "2 rows for 3"):
             Predictions().of(y, probs=probs, inputs=lambda rows: ["a", "b"], samples=3)
+
+
+@unittest.skipUnless(HAS_TORCH and HAS_NUMPY, "torch and NumPy are not installed")
+class PositionsTest(unittest.TestCase):
+    def test_the_pixels_of_a_mask(self):
+        import torch
+
+        torch.manual_seed(0)
+        out, y = torch.randn(6, 3, 40, 50), torch.randint(0, 3, (6, 40, 50))
+        y[0, :10], y[1, 5] = 255, -100
+        found, metrics, baseline = Predictions().of(y, logits=out, classes=["a", "b", "c"])
+        flat, truth = out.permute(0, 2, 3, 1).reshape(-1, 3), y.reshape(-1)
+        keep = (truth >= 0) & (truth < 255)
+        flat, truth = flat[keep], truth[keep]
+        said = flat.argmax(1)
+        ious = [float(((said == c) & (truth == c)).sum() / ((said == c) | (truth == c)).sum())
+                for c in range(3)]
+        self.assertAlmostEqual(metrics["accuracy"], float((said == truth).float().mean()), 6)
+        self.assertAlmostEqual(metrics["iou"], sum(ious) / 3, 6)
+        self.assertEqual(baseline, {"rows": len(truth), "positions": True,
+                                    "accuracy": int(truth.bincount().max()) / len(truth)})
+        # Those sent are the answers of the places they say.
+        at = floats(found["index"], "i")
+        self.assertEqual((found["shape"], found["rows"]), ([2000, 3], len(truth)))
+        self.assertEqual((sorted(set(at)), found["classes"]), (at, ["a", "b", "c"]))
+        self.assertEqual(floats(found["y"]), truth[at].tolist())
+        for a, b in zip(floats(found["outputs"]), flat.softmax(1)[at].reshape(-1).tolist()):
+            self.assertAlmostEqual(a, b, 5)
+        # The classes last, and arrays, say the same.
+        for y2, out2 in [(y, out.permute(0, 2, 3, 1)), (y.numpy(), out.numpy()), (y[:, None], out)]:
+            again, *rest = Predictions().of(y2, logits=out2, classes=["a", "b", "c"])
+            self.assertEqual((again["index"], again["y"], rest), (found["index"], found["y"], [metrics, baseline]))
+
+    def test_the_tokens_of_a_text_and_the_one_channel_of_a_sigmoid(self):
+        import torch
+
+        y = torch.tensor([[1, 0, -100], [2, 2, 1]])
+        out = torch.nn.functional.one_hot(torch.tensor([[1, 1, 0], [2, 0, 1]]), 3).float() * 9
+        found, metrics, baseline = Predictions().of(y, logits=out)
+        self.assertEqual((found["shape"], metrics), ([5, 3], {"accuracy": 3 / 5}))
+        self.assertEqual((floats(found["y"]), baseline["rows"]), ([1, 0, 2, 2, 1], 5))
+
+        mask = torch.tensor([[[0.0, 1.0], [1.0, 1.0]]])
+        probs = torch.tensor([[[[0.2, 0.9], [0.4, 0.8]]]])
+        for labels in (mask, mask[:, None]):
+            found, metrics, _ = Predictions().of(labels, probs=probs)
+            self.assertEqual((found["shape"], floats(found["y"])), ([4, 1], [0, 1, 1, 1]))
+            self.assertEqual(metrics, {"accuracy": 3 / 4, "iou": (1 / 2 + 2 / 3) / 2})
+
+    def test_the_same_ones_however_they_come(self):
+        import torch
+
+        torch.manual_seed(1)
+        out, y = torch.randn(40, 2, 64, 64), (torch.rand(40, 64, 64) < 0.004).long()
+        whole = Positions("logits")
+        whole.add(out, y)
+        parts = Positions("logits")
+        for i in range(0, 40, 7):
+            parts.add(out[i:i + 7], y[i:i + 7])
+        found, metrics, baseline = Predictions().of(whole)
+        self.assertEqual(Predictions().of(parts), (found, metrics, baseline))
+        # Enough of the rare class, and spread over the rows and the columns.
+        self.assertGreater(sum(floats(found["y"])), 60)
+        at = floats(found["index"], "i")
+        columns = [0] * 64
+        for i in at:
+            columns[i % 64] += 1
+        self.assertLess(max(columns), 2 * len(at) / 64)
+        self.assertEqual(Predictions().of(y, logits=out, samples=50)[0]["shape"], [50, 2])
+
+    def test_what_is_wrong_with_positions_is_said(self):
+        import torch
+
+        out = torch.zeros(2, 3, 4, 4)
+        for words, y, of_them in [
+            ("without their classes", torch.zeros(2, 4, 5).long(), out),
+            ("label 7 out of the 3 classes", torch.full((2, 4, 4), 7), out),
+            ("all of the labels are to be ignored", torch.full((2, 4, 4), 255), out),
+            ("not whole", torch.full((2, 4, 4), 0.5), out),
+            ("up to 1000", torch.zeros(2, 5).long(), torch.zeros(2, 5, 1200)),
+        ]:
+            with self.subTest(words), self.assertRaisesRegex(ValueError, words):
+                of(y, logits=of_them)
+        with self.assertWarnsRegex(RuntimeWarning, "inputs= are not sent"):
+            of(torch.zeros(2, 4, 4).long(), logits=out, inputs=torch.zeros(2, 1, 4, 4))
 
 
 class RunTest(unittest.TestCase):

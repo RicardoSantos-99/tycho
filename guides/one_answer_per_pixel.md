@@ -76,9 +76,25 @@ iou =
   end
 ```
 
+## A training in Python
+
+`run.predictions` takes the masks and the logits as they are, and measures the accuracy and the
+overlap of all the pixels:
+
+```python
+run.predictions(masks, logits=logits, classes=["background", "disc", "square"])
+run.epoch(validation_loss=val_loss)
+```
+
+Some thousands of the pixels, spread over the pictures, go to `Tycho.Kino.Confusion.new/1`,
+`Calibration.new/1`, `Slices.new/1` and `Examples.new/1`, and to the report. In a small network
+that was right about 98% of the pixels, the matrix showed that 63% of those of the squares were
+taken for discs. See [Trainings in Python](from_python.md).
+
 ## What takes one answer per row
 
-Confusion, Examples, Calibration, Threshold, Slices, Regression, Attribution, Embeddings and
+With a model and its data, Confusion, Examples, Calibration, Threshold, Slices, Regression,
+Attribution, Embeddings and
 `Tycho.Versus.models/4` measure one answer per row, and refuse targets with more. There are
 three ways to give them one.
 

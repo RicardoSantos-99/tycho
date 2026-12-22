@@ -168,6 +168,10 @@ class _Said:
         names = getattr(config, "id2label", None) or {}
         named = any(str(v) != "LABEL_%s" % k for k, v in names.items())
         self.classes = [names[k] for k in sorted(names)] if named else None
+        # An answer for each token. The labels of a language model, which have the same shape, are
+        # a token behind its answers.
+        self.tokens = type(getattr(model, "module", model)).__name__.endswith(
+            "ForTokenClassification")
 
     def add(self, prediction, run):
         said, labels = getattr(prediction, "predictions", None), getattr(prediction, "label_ids", None)
@@ -184,8 +188,9 @@ class _Said:
         if isinstance(said, (tuple, list)):  # with the hidden states, or the attention
             said = said[0] if len(said) > 0 else None
         shape = getattr(said, "shape", ())
-        if getattr(getattr(said, "dtype", None), "kind", "") != "f" or len(shape) not in (1, 2):
-            self.off = True  # classes already, or an answer for each token
+        if getattr(getattr(said, "dtype", None), "kind", "") != "f" or (
+                len(shape) not in (1, 2) and not (self.tokens and len(shape) == 3)):
+            self.off = True  # classes already, or a vocabulary
             return
         self.last = (labels, said)
 
@@ -195,14 +200,16 @@ class _Said:
             return
         labels, said = last
         one = len(said.shape) == 1 or said.shape[1] == 1
-        if one and (self.problem == "regression" or labels.dtype.kind == "f"):
+        if len(said.shape) == 3:
+            given = {"logits": said, "classes": self.classes}
+        elif one and (self.problem == "regression" or labels.dtype.kind == "f"):
             given = {"values": said}
         elif self.problem in (None, "single_label_classification") and not one:
             given = {"logits": said, "classes": self.classes}
         else:
             self.off = True
             return
-        if self.dataset is not None:
+        if self.dataset is not None and len(said.shape) < 3:
             given["inputs"] = functools.partial(self.dataset.rows, labels)
         try:
             run.predictions(labels, **given)

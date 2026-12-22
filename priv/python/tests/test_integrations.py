@@ -250,7 +250,22 @@ class LightningTest(unittest.TestCase):
         self.assertEqual((sent[1]["task"], sent[1]["rows"]), ("regression", 64))
         self.assertAlmostEqual(array.array("f", sent[1]["outputs"])[5], float(out[5]), 5)
 
-        # The classes predicted, an answer for each position, or nothing: there is nothing to send.
+        # An answer for each token, when it is returned with its labels: of all the batches.
+        def tokens(out, _):
+            out = out.reshape(-1, 3, 2)
+            return {"logits": out, "labels": torch.arange(out.shape[0] * 3).reshape(-1, 3) % 2}
+
+        sent, epochs, logits = fit(tokens, y, 6, classes=["low", "high"])
+        self.assertEqual([p["shape"] for p in sent], [[192, 2]] * 2)
+        self.assertEqual(sent[0]["classes"], ["low", "high"])
+        said = array.array("f", sent[1]["outputs"])
+        for a, b in zip(said, logits.reshape(-1, 2).softmax(1).flatten().tolist()):
+            self.assertAlmostEqual(a, b, 5)
+        self.assertEqual(epochs[0][1]["baseline"], {"rows": 192, "accuracy": 0.5, "positions": True})
+        self.assertIn("validation_accuracy", epochs[1][0])
+        self.assertEqual(fit(lambda out, _: {"logits": out.reshape(-1, 3, 2)}, y, 6)[0], [])
+
+        # The classes predicted, something else, or nothing: there is nothing to send.
         for returns in (lambda out, _: {"preds": out.argmax(1)}, lambda out, _: None,
                         lambda out, _: {"logits": out[:, :, None]}, lambda out, _: out.sum()):
             self.assertEqual(fit(returns, y, 2)[0], [])
@@ -708,6 +723,26 @@ class HuggingFaceTest(unittest.TestCase):
         sent, _, out = train(numbers, 1)
         self.assertEqual((sent[1]["task"], sent[1]["rows"]), ("regression", 64))
         self.assertAlmostEqual(array.array("f", sent[1]["outputs"])[5], float(out[5]), 5)
+
+        # An answer for each token, of a model that classifies them: those of a language model,
+        # with labels of the same shape, are of the next one.
+        class TinyForTokenClassification(Model):
+            def forward(self, x, labels=None):
+                out = self.net(x).reshape(len(x), 3, 2)
+                return {"loss": torch.nn.functional.cross_entropy(out.transpose(1, 2), labels),
+                        "logits": out}
+
+        tags = torch.stack([y, 1 - y, torch.full_like(y, -100)], 1)
+        Model = TinyForTokenClassification
+        sent, epochs, logits = train(tags, 6, Config())
+        said = logits.reshape(-1, 3, 2)[:, :2]
+        self.assertEqual((sent[1]["shape"], sent[0]["classes"]), ([128, 2], ["low", "high"]))
+        for a, b in zip(array.array("f", sent[1]["outputs"]), said.softmax(2).flatten().tolist()):
+            self.assertAlmostEqual(a, b, 5)
+        right = float((said.argmax(2) == tags[:, :2]).float().mean())
+        self.assertAlmostEqual(epochs[1][0]["validation_accuracy"], right, 6)
+        TinyForTokenClassification.__name__ = "TinyForCausalLM"
+        self.assertEqual(train(tags, 6, Config())[0], [])
 
     def test_what_if(self):
         # Each branch a Trainer of its own, resumed from a checkpoint of the training,

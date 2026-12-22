@@ -55,6 +55,7 @@ except ImportError:  # the older package name
 
 from . import flight as _flight
 from .labels import Labels
+from .positions import Positions
 from .rows import Kept, asked, of_batch, tokenizer
 from .run import Run, _numbers, _set_variant
 from .state import seed_all
@@ -284,17 +285,22 @@ class _Said:
         self.off, self.kind, self.last = False, None, None
         self.parts, self.size = [], 0
         self.inputs, self.classes, self.features = inputs, classes, features
-        self.tokenizer, self.kept = tokenizer, Kept()
+        self.tokenizer, self.kept, self.positions = tokenizer, Kept(), None
 
     def add(self, outputs, batch):
         if self.off or not isinstance(outputs, dict):
             return
         key = next((k for k in self.KINDS if hasattr(outputs.get(k), "detach")), None)
         y = next((outputs[k] for k in ("labels", "label", "targets", "target", "y")
-                  if hasattr(outputs.get(k), "detach")), _targets(batch))
+                  if hasattr(outputs.get(k), "detach")), None)
+        returned = y is not None
+        y = y if returned else _targets(batch)
         if key is None or not hasattr(y, "detach"):
             return
         said, y = outputs[key].detach(), y.detach()
+        if said.ndim > 2 and said.is_floating_point() and self.KINDS[key] != "values":
+            self._add_positions(said, y, self.KINDS[key], returned)
+            return
         self.size += said.numel()
         # An answer for each row, and as many as fit in the memory without weighing on it. The
         # classes predicted say too little: their probabilities are what is looked at.
@@ -309,13 +315,31 @@ class _Said:
         elif self.inputs:
             self.kept.add(lambda: of_batch(batch, self.tokenizer), len(y))
 
+    def _add_positions(self, said, y, kind, returned):
+        """An answer for each pixel or token: counted now, and some kept."""
+        # The labels of a language model may be its own inputs, a token behind its answers: those
+        # of texts are only taken when they are returned with them.
+        try:
+            self.positions = self.positions or Positions(kind)
+            if (said.ndim == 3 and not returned) or not self.positions.add(said, y):
+                self.off, self.positions = True, None
+        except (ValueError, TypeError, RuntimeError):  # of something else
+            self.off, self.positions = True, None
+
     def end(self):
-        self.last, self.parts, self.size = self.parts, [], 0
+        self.last, self.parts, self.size = self.positions or self.parts, [], 0
+        self.positions = None
         self.kept.end()
 
     def send(self, run):
         parts, self.last = self.last, None
         if self.off or not parts:
+            return
+        if isinstance(parts, Positions):
+            classes = self.classes
+            if classes is not None and len(classes) != parts.k:
+                classes = None
+            self._send(run, parts, classes=classes)
             return
         import torch
 
@@ -323,8 +347,11 @@ class _Said:
         given = {self.kind: torch.cat([said for said, _ in parts])}
         if self.kind != "values" and _fits(self.classes, given[self.kind]):
             given["classes"] = self.classes
+        self._send(run, labels, inputs=self.kept.rows, features=self.features, **given)
+
+    def _send(self, run, labels, **given):
         try:
-            run.predictions(labels, inputs=self.kept.rows, features=self.features, **given)
+            run.predictions(labels, **given)
         except (ValueError, TypeError, RuntimeError) as error:
             self.off = True
             warnings.warn("Tycho: the predictions of validation_step are not sent: %s" % error,

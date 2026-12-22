@@ -138,7 +138,7 @@ class Run:
         # the validation rows is the answer.
         self._clock, self._layers, self._baseline = Clock(), None, None
         # What was sent of the predictions, and how many of this epoch's are right.
-        self._predictions, self._accuracy = Predictions(), None
+        self._predictions, self._answered = Predictions(), {}
         self._samples = Samples()
         self._device = None
         self._first_loss, self._rows = None, None
@@ -259,7 +259,7 @@ class Run:
         self._clock.restart(self._device)
         self._first_loss = None
         self._finite, self._nan_told, self._order, self._fresh = None, None, None, 0
-        self._predictions, self._accuracy = Predictions(), None
+        self._predictions, self._answered = Predictions(), {}
         self._samples = Samples()
         if validation_labels is not None:
             self._baseline = Labels(validation_labels).baseline()
@@ -429,9 +429,9 @@ class Run:
         for k, values in self._epoch_extra.items():
             if k not in ("learning_rate", "lr"):  # (by step they say more)
                 m.setdefault(k, _mean(values))
-        if self._accuracy is not None:
-            m.setdefault("validation_accuracy", self._accuracy)
-            self._accuracy = None
+        for name, value in self._answered.items():
+            m.setdefault("validation_" + name, value)
+        self._answered = {}
         meta = self._meta("epoch")
         if self._held:
             meta[_A("held")], self._held = self._held, 0.0
@@ -548,6 +548,13 @@ class Run:
         or a function that is given which rows are sent, a list of positions, and returns those
         (of data too large to be at hand). `classes` are the names of the classes.
 
+        Of an answer for each position (the pixels of a mask, the tokens of a text), `labels` are
+        the class of each and the predictions have the classes besides, as PyTorch's loss takes
+        them, `(n, classes, h, w)`, or last, `(n, tokens, classes)`. The positions whose label is
+        below 0 or 255 (`ignore_index`) are left out. Some thousands of positions are sent; the
+        accuracy, and for masks the `validation_iou` (the mean over the classes of the overlap),
+        are of all of them. `inputs` do not go with these.
+
         About 2000 rows are sent, evenly spaced (fewer of hundreds of classes, more when one of
         two classes is rare), or as many as `samples` says; the inputs only once. `index` are the
         rows of the data that these are, when they are not all of it.
@@ -566,9 +573,9 @@ class Run:
         """
         if self._started is None:
             self.start()
-        found, accuracy, baseline = self._predictions.of(
+        found, metrics, baseline = self._predictions.of(
             labels, probs, logits, values, index, inputs, samples, classes, features)
-        self._accuracy = accuracy
+        self._answered = metrics
         if baseline is not None:
             self._baseline = baseline
         meta = self._meta("predictions")

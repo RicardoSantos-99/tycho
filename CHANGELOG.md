@@ -52,6 +52,10 @@
   * the rows are sent once, as tables, images or texts, so that a click shows them and Slices
     finds where the model fails. The callbacks send them when asked, with `inputs=True`: the texts
     or the images of the validation set;
+  * of a segmentation or a tagger, `run.predictions(masks, logits=logits)` takes the answers as
+    PyTorch has them, one for each pixel or token. The accuracy and the `validation_iou` are of
+    all of them, but those to be ignored (255, or below 0), and some thousands are sent: enough
+    for the rarest class to be seen. The callbacks send these too;
   * `Tycho.Predictions` sends the same from a loop in Elixir, and reads them back from a
     recording. The report and the runs table open these panels for a run that has them, and the
     report's diagnosis has what they find.

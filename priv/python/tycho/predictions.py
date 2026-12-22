@@ -9,6 +9,7 @@ import warnings
 import zlib
 
 from .labels import Labels
+from .positions import Positions
 
 __all__ = ["Predictions"]
 
@@ -32,8 +33,10 @@ class Predictions:
 
     def of(self, labels, probs=None, logits=None, values=None, index=None, inputs=None,
            samples=None, classes=None, features=None):
-        """`(the event's predictions, the accuracy, the baseline)`, the last two `None` for
-        numbers."""
+        """`(the event's predictions, the metrics of all the rows, the baseline)`: no metrics and
+        `None` for numbers."""
+        if isinstance(labels, Positions):
+            return self._of_positions(labels, classes, inputs)
         given = [(k, v) for k, v in (("probs", probs), ("logits", logits), ("values", values))
                  if v is not None]
         if len(given) != 1:
@@ -41,6 +44,10 @@ class Predictions:
         if samples is not None and not (isinstance(samples, int) and samples > 0):
             raise ValueError("samples: a number of rows, got: %r" % (samples,))
         (kind, out), = given
+        if kind != "values":
+            positions = Positions(kind, samples)
+            if positions.add(out, labels):
+                return self._of_positions(positions, classes, inputs)
         out, labels = _plain(out), _plain(labels)
         n = len(labels)
         if len(out) != n:
@@ -56,7 +63,7 @@ class Predictions:
 
         _check_rank(out, kind)
         k = _width(out)
-        found, accuracy, baseline = {"task": "classification"}, None, None
+        found, metrics, baseline = {"task": "classification"}, {}, None
         if kind == "values":
             if k != 1:
                 raise ValueError("values: one number for each row, got %d: give one column at a "
@@ -68,7 +75,7 @@ class Predictions:
         else:
             y = [_class(v, k) for v in _lists(labels)]
             rows = self._pick(y, n, samples, k)
-            accuracy = _accuracy(out, y, kind, k)
+            metrics = {"accuracy": _accuracy(out, y, kind, k)}
             baseline = Labels(y).baseline()
             y = [y[i] for i in rows]
             outputs = _probabilities(_take(out, rows), kind)
@@ -79,25 +86,48 @@ class Predictions:
             index=_bytes(array.array("i", rows if index is None else [index[i] for i in rows])),
             rows=n if index is None else max(max(index) + 1, n),
         )
-        # What each row is does not change with the epochs.
-        sent = zlib.crc32(found["y"], zlib.crc32(found["index"]))
-        if sent != self.given:
-            if self.given is not None and not self.warned:
-                self.warned = True
-                warnings.warn("Tycho: the rows of these predictions are not those of the epoch "
-                              "before (a loader that shuffles?): give the same ones, in the same "
-                              "order, for the epochs to be compared", RuntimeWarning, stacklevel=3)
-            self.given, self.shown = sent, False
-            names = _names(classes)
-            if names and kind != "values":
-                found["classes"] = names
+        self._known(found, None if kind == "values" else classes)
         if inputs is not None and not self.shown:
             if callable(inputs):
                 inputs, n, rows = inputs(list(rows)), len(rows), range(len(rows))
             if inputs is not None:
                 self.shown = True
                 found.update(_inputs(inputs, n, rows, features))
-        return found, accuracy, baseline
+        return found, metrics, baseline
+
+    def _known(self, found, classes):
+        """What each row is does not change with the epochs: the names are sent once."""
+        sent = zlib.crc32(found["y"], zlib.crc32(found["index"]))
+        if sent != self.given:
+            if self.given is not None and not self.warned:
+                self.warned = True
+                warnings.warn("Tycho: the rows of these predictions are not those of the epoch "
+                              "before (a loader that shuffles?): give the same ones, in the same "
+                              "order, for the epochs to be compared", RuntimeWarning, stacklevel=4)
+            self.given, self.shown = sent, False
+            names = _names(classes)
+            if names:
+                found["classes"] = names
+
+    def _of_positions(self, positions, classes, inputs):
+        """Of an answer for each position: the metrics count all of them, and some are sent as
+        the rows."""
+        if inputs is not None and not self.shown:
+            self.shown = True
+            warnings.warn("Tycho: inputs= are not sent with an answer for each position",
+                          RuntimeWarning, stacklevel=4)
+        at, y, out = positions.picked()
+        outputs = _probabilities(out, positions.kind)
+        found = {
+            "task": "classification",
+            "shape": [len(at), len(outputs) // len(at)],
+            "outputs": _f32(outputs),
+            "y": _f32(y),
+            "index": _bytes(array.array("i", at)),
+            "rows": positions.n,
+        }
+        self._known(found, classes)
+        return found, positions.metrics(), positions.baseline()
 
     def _pick(self, labels, n, samples, k):
         """The rows to send, evenly spaced as Tycho takes them: the same while there are as
@@ -164,8 +194,10 @@ def _check_rank(out, kind):
             isinstance(first, (list, tuple)) and any(isinstance(v, (list, tuple)) for v in first))
     if deep:
         raise ValueError(
-            "%s: one answer for each row, got %s: the positions (pixels, tokens) are to be given "
-            "as rows" % (kind, "shape %s" % (tuple(shape),) if shape is not None else "rows of rows"))
+            "%s: one answer for each row, got %s: %s"
+            % (kind, "shape %s" % (tuple(shape),) if shape is not None else "rows of rows",
+               "the positions (pixels, tokens) are to be given as rows" if kind == "values" else
+               "those of positions (pixels, tokens) are to be tensors or arrays, and their labels"))
 
 
 def _width(out):

@@ -310,6 +310,12 @@ Tycho.Kino.Examples.new(run: "resnet")
   in the unit to be read (undo the scaling first). They feed `Tycho.Kino.Regression` and
   `Tycho.Kino.Slices`.
 * **The rows themselves**, `inputs=`: with them, a click on a cell of the confusion matrix
+* **An answer for each position**, of a segmentation or a tagger: `logits=` (or `probs=`) of
+  shape `(n, classes, h, w)` or `(n, tokens, classes)`, and `labels` the class of each, as
+  `cross_entropy` takes them. Those below 0, or 255 (`ignore_index`), are left out. The
+  `validation_accuracy` and, of masks, the `validation_iou` (the overlap, averaged over the
+  classes) are of all of them. Some thousands are sent, each as a row, without the pictures:
+  more when a class is rare. For 40 masks of 256 x 256 and 21 classes that took 0.6 s on the CPU.
   shows its rows, and Slices searches for where the model fails ("the errors concentrate where
   age ≥ 63"). Rows of numbers, with the names of the columns in `features=` (a table of
   pandas has them), images, or a list of texts. They are sent once, and take 8 MB at most:
@@ -328,7 +334,9 @@ Lists, NumPy arrays and tensors on any device do.
 `compute_metrics` (what it gets is what is sent, with the names of the model's `id2label`).
 Lightning's, when `validation_step` returns a dict with the `"logits"`, the `"probs"`, or the
 `"preds"` of a regression (`"labels"` or `"targets"` in it, or else those of the batch).
-Neither sends an answer for each token or pixel.
+An answer for each pixel is sent too, and one for each token when it is a model
+`...ForTokenClassification`, or when `validation_step` returns their `"labels"` with them (those
+of a language model are often its own inputs, one token behind its answers).
 
 They leave the rows themselves out unless `inputs=True` says otherwise, since a recording, and a
 report made of it, then hold some 2000 rows of your data:
