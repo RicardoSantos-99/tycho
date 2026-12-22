@@ -116,7 +116,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           link: link
         })
 
-      relay = Relay.start(widget)
+      relay = Relay.start(widget, asks: true)
 
       Tycho.listen(
         id,
@@ -284,6 +284,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          error: nil,
          left: nil,
          generation: 0,
+         # The epoch being projected, a layer at a time, and what came meanwhile.
+         work: nil,
+         queue: :queue.new(),
          neighbor: Map.new(opts.methods -- [:pca], &{&1, idle()})
        )}
     end
@@ -320,26 +323,43 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     @impl true
-    def handle_cast({:event, meta, pid, params}, ctx) do
+    def handle_cast(message, ctx),
+      do: {:noreply, next(update(ctx, :queue, &:queue.in(message, &1)))}
+
+    # A network of many wide layers takes seconds: a page that opens meanwhile is answered
+    # between two of them. What the training sends waits for its turn, in order.
+    defp next(%{assigns: %{work: nil}} = ctx) do
+      case :queue.out(ctx.assigns.queue) do
+        {{:value, message}, queue} -> ctx |> assign(queue: queue) |> take(message) |> next()
+        {:empty, _} -> ctx
+      end
+    end
+
+    defp next(ctx), do: ctx
+
+    defp take(ctx, {:finish, ref}) do
+      Relay.finished(ref)
+      ctx
+    end
+
+    defp take(ctx, {:event, meta, pid, params}) do
       case Follow.event(ctx.assigns.follow, meta, pid) do
         {:leave, follow, nil} ->
-          {:noreply, assign(ctx, follow: follow)}
+          assign(ctx, follow: follow)
 
         {:leave, follow, name} ->
-          ctx = assign(ctx, follow: follow)
-          {:noreply, note(ctx, left: Follow.left_out(name, follow))}
+          ctx |> assign(follow: follow) |> note(left: Follow.left_out(name, follow))
 
         {:clear, follow} ->
-          ctx = ctx |> assign(follow: follow, left: nil) |> restart(nil)
-          {:noreply, show(ctx, meta, params)}
+          ctx |> assign(follow: follow, left: nil) |> restart(nil) |> show(meta, params)
 
         # The same one, from an epoch: what it had until there stays, and where it starts from
         # is the last of it.
         {:goes_on, follow} ->
-          {:noreply, ctx |> assign(follow: follow) |> restart(meta.epoch)}
+          ctx |> assign(follow: follow) |> restart(meta.epoch)
 
         {:keep, follow} ->
-          {:noreply, ctx |> assign(follow: follow) |> show(meta, params)}
+          ctx |> assign(follow: follow) |> show(meta, params)
       end
     end
 
@@ -363,45 +383,65 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         why -> note(ctx, nothing: why)
       end
     rescue
-      e -> note(ctx, error: "Could not project the layers: " <> Exception.message(e))
+      e -> failed(ctx, e)
     end
 
-    defp project(ctx, epoch, params) do
-      all = ctx.assigns.activations.(params, ctx.assigns.x)
-      {acts, broken} = Map.split_with(all, fn {_, t} -> measured?(t) end)
-      frame = Embeddings.frame(acts, ctx.assigns.labels, ctx.assigns.previous)
-      shown = Map.new(frame, fn {layer, f} -> {layer, client_frame(epoch, f)} end)
-      frames = push(ctx.assigns.frames, "pca", shown, ctx.assigns.max)
-      broadcast_event(ctx, "frame", %{method: "pca", layers: shown})
+    defp failed(ctx, e),
+      do: note(ctx, error: "Could not project the layers: " <> Exception.message(e))
 
-      ctx =
-        ctx
-        |> assign(frames: frames, previous: Map.merge(ctx.assigns.previous || %{}, frame))
-        |> note(error: broken(ctx, epoch, broken))
+    defp project(ctx, epoch, params) do
+      acts = ctx.assigns.activations.(params, ctx.assigns.x)
+      # The one a page opens on comes first.
+      layers = Enum.sort_by(Map.keys(acts), &(&1 != ctx.assigns.client.default))
+      send(self(), :layer)
+      assign(ctx, work: %{epoch: epoch, acts: acts, layers: layers, linear: %{}, broken: []})
+    end
+
+    defp layer(%{assigns: %{work: %{layers: [name | rest]} = work}} = ctx) do
+      acts = Map.take(work.acts, [name])
+
+      if measured?(acts[name]) do
+        frame = Embeddings.frame(acts, ctx.assigns.labels, ctx.assigns.previous)
+        shown = %{name => client_frame(work.epoch, frame[name])}
+        broadcast_event(ctx, "frame", %{method: "pca", layers: shown})
+        linear = Map.put(work.linear, name, frame[name].linear)
+
+        assign(ctx,
+          frames: push(ctx.assigns.frames, "pca", shown, ctx.assigns.max),
+          previous: Map.merge(ctx.assigns.previous || %{}, frame),
+          work: %{work | layers: rest, linear: linear}
+        )
+      else
+        assign(ctx, work: %{work | layers: rest, broken: [name | work.broken]})
+      end
+    end
+
+    defp layer(%{assigns: %{work: work}} = ctx) do
+      ctx = ctx |> assign(work: nil) |> note(error: broken(ctx, work.epoch, work.broken))
 
       # t-SNE and UMAP: started now if idle, otherwise the newest epoch waits its turn.
       job = %{
         generation: ctx.assigns.generation,
-        epoch: epoch,
-        acts: acts,
-        linear: Map.new(frame, fn {layer, f} -> {layer, f.linear} end)
+        epoch: work.epoch,
+        acts: Map.drop(work.acts, work.broken),
+        linear: work.linear
       }
 
-      if acts == %{},
+      if job.acts == %{},
         do: ctx,
         else: Enum.reduce(Map.keys(ctx.assigns.neighbor), ctx, &queue(&2, &1, job))
     end
 
     # Numbers whose squares add up to one, as the projection needs them to.
-    defp measured?(t) do
-      sum = t |> Nx.subtract(Nx.mean(t, axes: [0])) |> Nx.pow(2) |> Nx.sum() |> Nx.to_number()
-      is_number(sum)
-    end
+    defp measured?(t), do: Nx.Defn.jit(&spread/1).(t) |> Nx.to_number() |> is_number()
 
-    defp broken(_ctx, _epoch, broken) when broken == %{}, do: nil
+    defp spread(t),
+      do: t |> Nx.subtract(Nx.mean(t, axes: [0])) |> Tycho.Linalg.square() |> Nx.sum()
+
+    defp broken(_ctx, _epoch, []), do: nil
 
     defp broken(ctx, epoch, broken) do
-      names = for %{name: name} <- ctx.assigns.client.layers, broken[name], do: name
+      names = for %{name: name} <- ctx.assigns.client.layers, name in broken, do: name
       at = if epoch, do: "At epoch #{epoch + 1}", else: "At the start"
 
       "#{at}, the values of #{Enum.join(names, ", ")} are NaN, infinite or too large to " <>
@@ -414,6 +454,19 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     @impl true
+    def handle_info(:layer, %{assigns: %{work: %{}}} = ctx) do
+      ctx =
+        try do
+          ctx = layer(ctx)
+          if ctx.assigns.work, do: send(self(), :layer)
+          ctx
+        rescue
+          e -> ctx |> assign(work: nil) |> failed(e)
+        end
+
+      {:noreply, next(ctx)}
+    end
+
     def handle_info({:DOWN, ref, :process, _pid, reason}, ctx) do
       case Enum.find(ctx.assigns.neighbor, fn {_, n} -> n.ref == ref end) do
         nil ->

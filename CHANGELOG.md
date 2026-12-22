@@ -18,6 +18,10 @@
 
   The options they had are the same. `new/1` returns the widget, where it returned a layout of
   charts, and neither needs `kino_vega_lite` any more (LRFinder and Boundary still do).
+* **Embeddings is about four times faster on wide networks with EXLA**, and a page opened
+  during the training no longer waits for the epoch being projected: the layers go out one at a
+  time, the one on the screen first. On a U-Net of 20 layers of up to 32 768 values, a page
+  waited 15 s to open at the first epoch, and waits 2 s.
 * Epochs are counted from 1 in everything a person reads: the panels and their charts
   (Runs, Report, Flight, Health, Calibration, Slices, Regression, Threshold, Examples,
   Performance, Progress, Diagnosis, Fork, What if), the alerts, the findings and the log.

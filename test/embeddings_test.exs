@@ -17,6 +17,29 @@ defmodule Tycho.PCATest do
     for {a, b} <- Enum.zip(explained, exact), do: assert_in_delta(a, b, 1.0e-3)
   end
 
+  test "on tensors as on lists, with more columns than samples and with fewer" do
+    for {n, d} <- [{40, 90}, {90, 40}] do
+      {x, _} = Nx.Random.normal(Nx.Random.key(8), shape: {n, d})
+      x = Nx.multiply(x, Nx.tensor(for j <- 0..(d - 1), do: 5.0 * 0.6 ** j))
+      centered = Nx.subtract(x, Nx.mean(x, axes: [0]))
+      total = centered |> Nx.pow(2) |> Nx.sum() |> Nx.to_number()
+      {values, _} = centered |> Nx.dot(Nx.transpose(centered)) |> Nx.to_list() |> PCA.eigh()
+      exact = values |> Enum.sort(:desc) |> Enum.take(3) |> Enum.map(&(&1 / total))
+
+      for lists? <- [true, false] do
+        {scores, explained} = PCA.fit(x, 3, lists?: lists?)
+        for {a, b} <- Enum.zip(explained, exact), do: assert_in_delta(a, b, 1.0e-4)
+
+        # The variance along each one is what it says it carries, and they are at right angles.
+        gram = scores |> Nx.transpose() |> Nx.dot(scores) |> Nx.divide(total) |> Nx.to_list()
+
+        for {row, i} <- Enum.with_index(gram), {v, j} <- Enum.with_index(row) do
+          assert_in_delta v, if(i == j, do: Enum.at(exact, i), else: 0.0), 1.0e-4
+        end
+      end
+    end
+  end
+
   test "pads when the data has fewer dimensions than asked" do
     x = Nx.tensor([[1.0, 2.0], [2.0, 4.1], [3.0, 5.9], [4.0, 8.0]])
     {scores, explained} = PCA.fit(x, 3)
@@ -448,8 +471,16 @@ defmodule Tycho.Kino.EmbeddingsStatesTest do
   # What a page that opens now gets, once the widget has handled what was sent to it.
   defp page(widget) do
     Process.sleep(300)
-    :sys.get_state(widget.pid, 30_000)
+    idle(widget)
     connect(widget, nil, 30_000)
+  end
+
+  # It projects a layer at a time, and answers in between.
+  defp idle(widget) do
+    if :sys.get_state(widget.pid, 30_000).ctx.assigns.work do
+      Process.sleep(5)
+      idle(widget)
+    end
   end
 
   defp epochs(page), do: Enum.map(page.frames, & &1.epoch)
@@ -479,6 +510,56 @@ defmodule Tycho.Kino.EmbeddingsStatesTest do
     got = page(widget)
     assert epochs(got) == [nil, 0]
     assert got.left == nil
+  end
+
+  test "a page that opens between two layers has what is ready, and gets the rest", c do
+    x = Nx.tile(c.x, [10, 1])
+    deep = Enum.reduce(1..12, Axon.input("x", shape: {nil, 3}), &Axon.dense(&2, 40 + &1))
+    params = params(deep, x)
+    widget = Embeddings.new(deep, x, Nx.tile(c.y, [10]), id: :emb_states)
+    names = for i <- 0..11, do: "dense_#{i}"
+    epoch("r", 0, params)
+    epoch("r", 1, params)
+    Tycho.emit(%{}, %{type: :done, run: "r"})
+
+    # The first one is there, and the last is not.
+    first = connect(widget, nil, 10_000).default
+    assert_broadcast_event(widget, "frame", %{layers: %{^first => %{epoch: 0}}}, 10_000)
+    state = :sys.get_state(widget.pid, 30_000).ctx.assigns
+    assert state.work.epoch == 0 and length(state.work.layers) > 3
+    assert epochs(connect(widget, nil, 10_000)) == [0]
+
+    idle(widget)
+    assert epochs(page(widget)) == [0, 1]
+
+    for name <- names do
+      push_event(widget, "history", %{"layer" => name})
+      assert_receive {:event, "history", %{layer: ^name, frames: frames}, _}, 1000
+      assert Enum.map(frames, & &1.epoch) == [0, 1]
+    end
+  end
+
+  test "another training, and the end of one, wait for the epoch being projected", c do
+    widget = new(c)
+    epoch("a", 0, c.params)
+    assert epochs(page(widget)) == [0]
+    relay = Tycho.Kino.Relay.start(widget, asks: true)
+    ref = Process.monitor(widget.pid, alias: :reply_demonitor)
+
+    # All in its mailbox at once.
+    :sys.suspend(widget.pid)
+    Kino.JS.Live.cast(widget, {:event, %{type: :epoch, run: "a", epoch: 1}, self(), c.params})
+    Kino.JS.Live.cast(widget, {:finish, ref})
+    :sys.resume(widget.pid)
+    assert_receive {^ref, :finished}, 10_000
+    assert :sys.get_state(widget.pid).ctx.assigns.work == nil
+    assert List.last(epochs(connect(widget, nil, 10_000))) == 1
+    assert Tycho.Kino.Relay.finish(relay) == :ok
+
+    Tycho.emit(%{}, %{type: :done, run: "a"})
+    Tycho.emit(%{}, %{type: :start, run: "b", params: c.params})
+    epoch("b", 0, c.params)
+    assert epochs(page(widget)) == [nil, 0]
   end
 
   test "no weights, and those of another model", c do

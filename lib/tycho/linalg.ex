@@ -35,6 +35,10 @@ defmodule Tycho.Linalg do
     end
   end
 
+  # On EXLA a power computed by itself takes ten times what a product does.
+  @doc "The square of each value."
+  def square(%Nx.Tensor{} = t), do: Nx.multiply(t, t)
+
   @doc "`‖t‖`, the Euclidean norm of all the values, as a float."
   def norm(%Nx.Tensor{} = t), do: distance(t, nil)
 

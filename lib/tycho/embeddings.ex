@@ -253,7 +253,7 @@ defmodule Tycho.Embeddings do
   # wrong instead of the share of a class.
   defp left_out(acts, targets) do
     n = Nx.axis_size(acts, 0)
-    a = acts |> Nx.as_type(:f32) |> standardize() |> narrow()
+    a = acts |> Nx.as_type(:f32) |> then(Nx.Defn.jit(&standardize/1)) |> narrow()
     mean = Nx.mean(targets, axes: [0], keep_axes: true)
     y = Nx.subtract(targets, mean)
 
@@ -262,15 +262,38 @@ defmodule Tycho.Embeddings do
     weights = a |> Linalg.tdot(y) |> Nx.transpose() |> Nx.to_list() |> Enum.map(&solve(l, &1))
     fit = Linalg.dot(a, weights |> Nx.tensor(type: :f32) |> Nx.transpose())
 
-    # hᵢᵢ = |L⁻¹·aᵢ|², below 1 with any penalty.
-    h =
-      for row <- Nx.to_list(a) do
-        z = forward(l, row)
-        [min(dot(z, z, 0.0), 1 - 1.0e-6)]
-      end
-
-    h = Nx.tensor(h, type: :f32)
+    h = leverage(a, l)
     fit |> Nx.subtract(Nx.multiply(h, y)) |> Nx.divide(Nx.subtract(1, h)) |> Nx.add(mean)
+  end
+
+  # hᵢᵢ = |L⁻¹·aᵢ|², below 1 with any penalty.
+  defp leverage(a, l) do
+    {n, d} = Nx.shape(a)
+
+    # On EXLA one product with L⁻¹ takes less than going through the rows. With few rows h is
+    # close to 1, and what is left of it needs more digits than f32 has.
+    if n > d and not Linalg.binary?(a) do
+      # Column i of L⁻¹ is zero above its row i: the rows before it are left out.
+      inverse =
+        for i <- 0..(d - 1) do
+          column = l |> Enum.drop(i) |> forward([1.0 | List.duplicate(0.0, d - 1 - i)])
+          List.duplicate(0.0, i) ++ Enum.reverse(column)
+        end
+
+      a
+      |> Linalg.dot(Nx.tensor(inverse, type: :f32))
+      |> Linalg.square()
+      |> Nx.sum(axes: [1], keep_axes: true)
+      |> Nx.min(1 - 1.0e-6)
+    else
+      h =
+        for row <- Nx.to_list(a) do
+          z = forward(l, row)
+          [min(dot(z, z, 0.0), 1 - 1.0e-6)]
+        end
+
+      Nx.tensor(h, type: :f32)
+    end
   end
 
   defp standardize(a) do
@@ -282,7 +305,7 @@ defmodule Tycho.Embeddings do
     spread = Nx.subtract(Nx.reduce_max(a, axes: [0]), Nx.reduce_min(a, axes: [0]))
     moves = Nx.greater(spread, level)
     unit = centered |> Nx.multiply(moves) |> Nx.divide(Nx.select(moves, top, 1.0))
-    sd = unit |> Nx.pow(2) |> Nx.mean(axes: [0]) |> Nx.sqrt()
+    sd = unit |> Linalg.square() |> Nx.mean(axes: [0]) |> Nx.sqrt()
     Nx.divide(unit, Nx.select(moves, sd, 1.0))
   end
 
@@ -351,7 +374,10 @@ defmodule Tycho.Embeddings do
     ArithmeticError -> dense(a, dense)
   end
 
-  defp dense(a, dense), do: Nx.dot(a, [1], Nx.backend_copy(dense, Nx.default_backend()), [1])
+  defp dense(a, dense),
+    do: Nx.Defn.jit(&across/2).(a, Nx.backend_copy(dense, Nx.default_backend()))
+
+  defp across(a, dense), do: Nx.dot(a, [1], dense, [1])
 
   defp project(a, columns, dense, binary?) do
     if binary? do

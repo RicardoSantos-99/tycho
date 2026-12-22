@@ -16,10 +16,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @bytes 64_000_000
 
     @doc false
-    # `opts` has other limits, for the tests: `:most`, `:behind` (ms) and `:bytes`.
+    # `opts` has other limits, for the tests: `:most`, `:behind` (ms) and `:bytes`; and
+    # `:asks`, for a widget that works on an epoch a piece at a time, answering its pages in
+    # between: it says itself when it is done, as in `finish/2`.
     def start(%Kino.JS.Live{pid: pid} = widget, opts \\ []) do
       held = Process.get({__MODULE__, :held})
       opts = if held, do: Keyword.put(opts, :most, elem(held, 0)), else: opts
+      {asks, opts} = Keyword.pop(opts, :asks, false)
       limits = Map.merge(%{most: @most, behind: @behind, bytes: @bytes}, Map.new(opts))
 
       relay =
@@ -28,6 +31,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
           loop(%{
             widget: widget,
+            asks: asks,
             ref: ref,
             limits: limits,
             # Newest first, as %{key, message, at, bytes}; `at` counts the messages.
@@ -126,13 +130,23 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp released(s, from) do
       for m <- Enum.reverse(s.waiting), do: Kino.JS.Live.cast(s.widget, m.message)
-      handled(s.widget)
+      handled(s.widget, s.asks)
       send(from, {from, :released})
       %{s | waiting: [], held: false}
     end
 
     # Returns once the widget has handled what was sent to it before.
-    defp handled(widget) do
+    defp handled(widget, true) do
+      ref = Process.monitor(widget.pid, alias: :reply_demonitor)
+      Kino.JS.Live.cast(widget, {:finish, ref})
+
+      receive do
+        {^ref, :finished} -> :ok
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      end
+    end
+
+    defp handled(widget, false) do
       :sys.statistics(widget.pid, :get, :infinity)
     catch
       :exit, _ -> :ok
@@ -198,7 +212,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp flush(%{busy: nil, waiting: [_ | _]} = s) do
       {plain, rest} = s.waiting |> Enum.reverse() |> Enum.split_while(&(&1.key == nil))
       {one, rest} = Enum.split(rest, 1)
-      %{widget: widget} = s
+      %{widget: widget, asks: asks} = s
       messages = for m <- plain ++ one, do: m.message
       me = self()
       busy = make_ref()
@@ -206,7 +220,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       spawn(fn ->
         started = System.monotonic_time(:millisecond)
         for message <- messages, do: Kino.JS.Live.cast(widget, message)
-        handled(widget)
+        handled(widget, asks)
 
         ms = if one != [], do: System.monotonic_time(:millisecond) - started
         send(me, {:handled, busy, ms})

@@ -11,48 +11,58 @@ defmodule Tycho.PCA do
   @oversample 4
   # With no more columns than this all of them are kept, and the components are exact.
   @exact 16
+  # Up to this many samples, the products of every two of them are computed once.
+  @products 1024
 
   @doc """
   The scores of each sample on the top `k` components, `{samples, k}` (columns of zeros
   when the data has fewer than `k` dimensions), and the fraction of the variance each
   component carries.
-  """
-  def fit(x, k) do
-    x = x |> Nx.as_type(:f32) |> then(&Nx.reshape(&1, {Nx.axis_size(&1, 0), :auto}))
-    Tycho.Args.finite!(x, "the values")
-    {n, d} = Nx.shape(x)
-    centered = Nx.subtract(x, Nx.mean(x, axes: [0]))
-    total = centered |> Nx.pow(2) |> Nx.sum() |> Nx.to_number()
 
-    unless is_number(total),
-      do: raise(ArgumentError, "the values are too large to measure: did the training diverge?")
+  On lists on the binary backend, on tensors elsewhere (`lists?: false`, for the tests).
+  """
+  def fit(x, k, opts \\ []) do
+    x = x |> Nx.as_type(:f32) |> then(&Nx.reshape(&1, {Nx.axis_size(&1, 0), :auto}))
+    {n, d} = Nx.shape(x)
+    {scaled, whole, total, spread, top, moves} = Nx.Defn.jit(&center/1).(x)
+
+    # A NaN or an infinite anywhere is in this sum too.
+    unless is_number(Nx.to_number(whole)) do
+      Tycho.Args.finite!(x, "the values")
+      raise ArgumentError, "the values are too large to measure: did the training diverge?"
+    end
 
     rank = Enum.min([k, d, max(n - 1, 1)])
-    spread = centered |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number()
-    top = x |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number()
-
-    moves =
-      Nx.reduce_max(x, axes: [0])
-      |> Nx.subtract(Nx.reduce_min(x, axes: [0]))
-      |> Nx.reduce_max()
-      |> Nx.to_number()
+    [total, spread, top, moves] = Enum.map([total, spread, top, moves], &Nx.to_number/1)
 
     # What f32 leaves of values that are all the same is not a spread.
     {scores, explained} =
       if spread == 0 or moves <= 3.0e-7 * top do
         {Nx.broadcast(0.0, {n, rank}), List.duplicate(0.0, rank)}
       else
-        centered = Nx.divide(centered, spread)
-        total = centered |> Nx.pow(2) |> Nx.sum() |> Nx.to_number()
-        {scores, explained} = components(centered, rank, total)
+        {scores, explained} = components(scaled, rank, total, Keyword.get(opts, :lists?, true))
         {Nx.multiply(scores, spread), explained}
       end
 
     {pad(scores, k), pad_list(explained, k)}
   end
 
-  defp components(centered, rank, total) do
-    if Linalg.binary?(centered) do
+  # Compiled as one function where there is a compiler (EXLA): the first time at each width,
+  # an operation at a time takes longer to compile than all the rest does to run.
+  defp center(x) do
+    centered = Nx.subtract(x, Nx.mean(x, axes: [0]))
+    spread = centered |> Nx.abs() |> Nx.reduce_max()
+    scaled = Nx.divide(centered, Nx.select(Nx.equal(spread, 0), 1.0, spread))
+
+    moves =
+      Nx.reduce_max(x, axes: [0]) |> Nx.subtract(Nx.reduce_min(x, axes: [0])) |> Nx.reduce_max()
+
+    {scaled, Nx.sum(Linalg.square(centered)), Nx.sum(Linalg.square(scaled)), spread,
+     x |> Nx.abs() |> Nx.reduce_max(), moves}
+  end
+
+  defp components(centered, rank, total, lists?) do
+    if lists? and Linalg.binary?(centered) do
       try do
         components_lists(centered, rank, total)
       rescue
@@ -111,6 +121,7 @@ defmodule Tycho.PCA do
     {scores, Enum.map(values, &(max(&1, 0.0) / total))}
   end
 
+  # Twice, for stability.
   defp gram_schmidt(columns) do
     Enum.reduce(columns, [], fn v, done ->
       v = Enum.reduce(done ++ done, v, fn u, v -> axpy(-inner(u, v), u, v) end)
@@ -122,18 +133,27 @@ defmodule Tycho.PCA do
   defp components_nx(centered, rank, total) do
     {n, d} = Nx.shape(centered)
     q = width(rank, n, d)
-    {omega, _} = Nx.Random.normal(Nx.Random.key(17), shape: {d, q}, type: :f32)
+
+    # X·Xᵀ·Q again and again. With more columns than samples X·Xᵀ is the smaller matrix, and
+    # going through the data once is enough to have it.
+    {start, again} =
+      if n <= d and n <= @products do
+        products = Nx.Defn.jit(&products/1).(centered)
+        again = &Linalg.dot(products, &1)
+        {again.(random(n, q)), again}
+      else
+        {Linalg.dot(centered, random(d, q)),
+         &Linalg.dot(centered, orthonormal(Linalg.tdot(centered, &1)))}
+      end
 
     basis =
-      Enum.reduce(1..@iterations, orthonormal(Linalg.dot(centered, omega)), fn _, basis ->
-        z = orthonormal(Linalg.tdot(centered, basis))
-        orthonormal(Linalg.dot(centered, z))
+      Enum.reduce(1..@iterations, orthonormal(start), fn _, basis ->
+        basis |> again.() |> orthonormal()
       end)
 
     # X ≈ Q·B with B = Qᵀ·X small (q × d). With B·Bᵀ = W·Λ·Wᵀ, the scores on the top
     # components are Q·W·√Λ, and Λ are the variances along them.
-    b = Linalg.tdot(basis, centered)
-    {values, vectors} = b |> Linalg.dot(Nx.transpose(b)) |> Nx.to_list() |> eigh()
+    {values, vectors} = Nx.Defn.jit(&within/2).(centered, basis) |> Nx.to_list() |> eigh()
 
     {values, vectors} =
       values
@@ -148,22 +168,22 @@ defmodule Tycho.PCA do
     {scores, Enum.map(values, &(max(&1, 0.0) / total))}
   end
 
-  # Gram-Schmidt on the columns (twice, for stability). Nx.LinAlg.qr is far slower on
-  # the binary backend; here there are only a handful of columns.
+  defp products(x), do: Nx.dot(x, Nx.transpose(x))
+
+  defp within(x, basis) do
+    b = Nx.dot(Nx.transpose(basis), x)
+    Nx.dot(b, Nx.transpose(b))
+  end
+
+  defp random(n, q),
+    do: Nx.Random.key(17) |> Nx.Random.normal(shape: {n, q}, type: :f32) |> elem(0)
+
+  # A handful of columns: on lists, since on EXLA each of the hundreds of small operations
+  # would be a call of its own.
   defp orthonormal(m) do
-    columns = for j <- 0..(Nx.axis_size(m, 1) - 1), do: m[[.., j]]
-
-    columns
-    |> Enum.reduce([], fn v, done ->
-      v =
-        Enum.reduce(done ++ done, v, fn u, v -> Nx.subtract(v, Nx.multiply(Nx.dot(u, v), u)) end)
-
-      norm = v |> Nx.pow(2) |> Nx.sum() |> Nx.sqrt() |> Nx.to_number()
-      if norm > 1.0e-10, do: done ++ [Nx.divide(v, norm)], else: done
-    end)
-    |> case do
+    case m |> Nx.transpose() |> Nx.to_list() |> gram_schmidt() do
       [] -> m
-      done -> Nx.stack(done, axis: 1)
+      columns -> columns |> Nx.tensor(type: :f32) |> Nx.transpose()
     end
   end
 
@@ -272,7 +292,9 @@ defmodule Tycho.PCA do
 
   @doc "Scales the points so their root mean square distance to the center is 1."
   def normalize(scores) do
-    rms = scores |> Nx.pow(2) |> Nx.sum(axes: [1]) |> Nx.mean() |> Nx.sqrt() |> Nx.to_number()
+    rms =
+      scores |> Linalg.square() |> Nx.sum(axes: [1]) |> Nx.mean() |> Nx.sqrt() |> Nx.to_number()
+
     if rms > 1.0e-12, do: Nx.divide(scores, rms), else: scores
   end
 end
