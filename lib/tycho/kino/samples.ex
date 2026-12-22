@@ -33,6 +33,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     lowest and highest value of each epoch, and the widget says so. An output and its
     expected value are compared by value: tensors by their numbers, `2.0` as `2`.
 
+    ## Without the model
+
+    A training that makes its samples itself, in Python (`run.samples`) or in a loop of yours
+    (`Tycho.Samples.emit/2`), sends them, and a recording keeps them:
+
+        Tycho.Kino.Samples.new(run: "gan")
+
+    takes those, with no function. It takes the options `:keep`, `:run` and `:id`.
+
     It follows one training at a time: another that trains meanwhile is left out, and the
     widget says so. One that goes on from an epoch keeps the samples before it; a new one
     starts over.
@@ -50,11 +59,34 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS.Live
     use Tycho.Kino.Assets, "samples.js"
 
-    alias Tycho.{History, Image, Predict}
+    alias Tycho.{History, Predict}
     alias Tycho.Kino.Follow
 
     @doc "See the moduledoc."
-    def new(fun, opts \\ [])
+    def new(fun \\ [], opts \\ [])
+
+    def new(sent, []) when is_list(sent) do
+      Tycho.Args.options!(sent, ~w(keep run id)a, "Tycho.Kino.Samples.new/1, without a function")
+      keep = positive!(:keep, Keyword.get(sent, :keep, 200))
+
+      widget =
+        Kino.JS.Live.new(__MODULE__, %{fun: nil, image: nil, keep: keep, every: 1})
+
+      Tycho.listen(
+        Keyword.get(sent, :id, :tycho_samples),
+        fn
+          _measurements, %{type: type} = meta when type in [:start, :samples, :epoch, :done] ->
+            meta = Map.take(meta, [:type, :run, :epoch, :step, :samples, :language])
+            Kino.JS.Live.cast(widget, {:event, meta, self(), nil})
+
+          _, _ ->
+            :ok
+        end,
+        Tycho.Kino.Assets.listening(widget, sent)
+      )
+
+      widget
+    end
 
     def new(fun, opts) when is_function(fun, 1) or is_function(fun, 2) do
       Tycho.Args.options!(opts, ~w(every image keep run id)a, "Tycho.Kino.Samples.new/2")
@@ -132,7 +164,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @impl true
     def handle_cast({:event, meta, pid, params}, ctx) do
-      case Follow.event(ctx.assigns.follow, meta, pid) do
+      # Samples tell which training is on, as its steps and epochs do.
+      seen = if meta.type == :samples, do: %{meta | type: :step}, else: meta
+
+      case Follow.event(ctx.assigns.follow, seen, pid) do
         {:leave, follow, nil} ->
           {:noreply, assign(ctx, follow: follow)}
 
@@ -153,6 +188,29 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           {:noreply, ctx |> assign(follow: follow) |> sample(meta, params)}
       end
     end
+
+    defp sample(ctx, %{type: :samples} = meta, _params) do
+      entry = Map.merge(Tycho.Samples.shown(meta), %{epoch: meta[:epoch], step: meta[:step]})
+
+      ctx
+      |> assign(keep: min(ctx.assigns.keep, fit(entry)))
+      |> note(nothing: nil)
+      |> push(entry)
+    end
+
+    defp sample(%{assigns: %{fun: nil, entries: []}} = ctx, %{type: type} = meta, _params)
+         when type in [:epoch, :done] do
+      how =
+        if meta[:language] == "python",
+          do: "run.samples(...) sends them.",
+          else: "Tycho.Samples.emit/2 sends them, or give the function that makes them."
+
+      note(ctx,
+        nothing: "This training has sent no samples#{if type == :epoch, do: " yet"}: #{how}"
+      )
+    end
+
+    defp sample(%{assigns: %{fun: nil}} = ctx, _meta, _params), do: ctx
 
     defp sample(ctx, %{type: :start}, params) when params in [nil, %{}], do: ctx
 
@@ -217,23 +275,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           other -> %{kind: "error", message: "the function stopped: #{inspect(other)}"}
         end
 
-      key = ctx.assigns.key + 1
       ms = System.monotonic_time(:millisecond) - started
-      entry = Map.merge(entry, %{key: key, epoch: epoch, ms: ms})
-
-      ctx =
-        assign(ctx,
-          entries: History.push(ctx.assigns.entries, entry, ctx.assigns.keep),
-          key: key,
-          worker: nil
-        )
-
-      # Only the new entry goes, with the keys still kept (older ones may be thinned out).
-      broadcast_event(ctx, "entry", %{
-        entry: entry,
-        keys: Enum.map(ctx.assigns.entries, & &1.key),
-        skipped: ctx.assigns.skipped
-      })
+      ctx = ctx |> assign(worker: nil) |> push(Map.merge(entry, %{epoch: epoch, ms: ms}))
 
       ctx =
         case ctx.assigns.waiting do
@@ -245,6 +288,29 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     def handle_info(_msg, ctx), do: {:noreply, ctx}
+
+    defp push(ctx, entry) do
+      key = ctx.assigns.key + 1
+      entry = Map.put(entry, :key, key)
+      entries = History.push(ctx.assigns.entries, entry, ctx.assigns.keep)
+      ctx = assign(ctx, entries: entries, key: key)
+
+      # Only the new entry goes, with the keys still kept (older ones may be thinned out).
+      broadcast_event(ctx, "entry", %{
+        entry: entry,
+        keys: Enum.map(ctx.assigns.entries, & &1.key),
+        skipped: ctx.assigns.skipped
+      })
+
+      ctx
+    end
+
+    # How many of the images sent fit in a page: all of them go to one that opens.
+    @page 16_000_000
+    defp fit(%{kind: "images", images: %{data: data}}),
+      do: max(8, div(@page, max(1, data |> Enum.map(&byte_size/1) |> Enum.sum())))
+
+    defp fit(_entry), do: 200
 
     # One run at a time; an epoch that ends meanwhile waits, and replaces any that was
     # already waiting, which is then skipped.
@@ -292,91 +358,6 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     @doc false
-    # How a result is shown: %{kind: "text" | "rows" | "images" | "error", ...}.
-    def show(out, image \\ nil)
-
-    def show(text, _image) when is_binary(text), do: %{kind: "text", items: [text]}
-
-    def show(%Nx.Tensor{} = t, image) do
-      case Image.option(t, image) do
-        nil ->
-          %{kind: "text", items: [inspect(t)]}
-
-        _ ->
-          Tycho.Args.finite!(t, "the pixels of these images")
-          lo = t |> Nx.reduce_min() |> Nx.to_number()
-          hi = t |> Nx.reduce_max() |> Nx.to_number()
-          range = range(lo, hi, Nx.Type.integer?(Nx.type(t)))
-          images = Image.option(t, image, range)
-          %{kind: "images", images: images, range: [lo, hi], fixed: range && Tuple.to_list(range)}
-      end
-    end
-
-    def show([_ | _] = list, image) do
-      cond do
-        Enum.all?(list, &is_binary/1) ->
-          %{kind: "text", items: list}
-
-        Enum.all?(list, &row?/1) ->
-          rows = Enum.map(list, &row/1)
-          scored = Enum.filter(rows, &Map.has_key?(&1, :ok))
-
-          %{
-            kind: "rows",
-            rows: rows,
-            right: if(scored != [], do: Enum.count(scored, & &1.ok)),
-            scored: length(scored)
-          }
-
-        true ->
-          show(inspect(list, pretty: true, limit: 50), image)
-      end
-    end
-
-    def show(other, _image), do: %{kind: "text", items: [inspect(other, pretty: true, limit: 50)]}
-
-    # A scale that stays the same from one epoch to the next, when the values allow one.
-    defp range(lo, hi, _integer) when lo >= 0 and hi <= 1, do: {0, 1}
-    defp range(lo, hi, _integer) when lo >= -1 and hi <= 1, do: {-1, 1}
-    defp range(lo, hi, true) when lo >= 0 and hi <= 255, do: {0, 255}
-    defp range(_lo, _hi, _integer), do: nil
-
-    defp row?({_, _}), do: true
-    defp row?({_, _, _}), do: true
-    defp row?(%{output: _}), do: true
-    defp row?(_), do: false
-
-    defp row({input, output}), do: row(%{input: input, output: output})
-
-    defp row({input, output, expected}),
-      do: row(%{input: input, output: output, expected: expected})
-
-    defp row(%{output: output} = m) do
-      base = %{input: m[:input] && text(m[:input]), output: text(output)}
-
-      cond do
-        not Map.has_key?(m, :expected) ->
-          base
-
-        value(m.expected) == value(output) ->
-          Map.merge(base, %{expected: text(m.expected), ok: true})
-
-        # Different, though written the same (2 and "2"): as Elixir writes them.
-        text(m.expected) == base.output ->
-          %{base | output: inspect(output, limit: 20)}
-          |> Map.merge(%{expected: inspect(m.expected, limit: 20), ok: false})
-
-        true ->
-          Map.merge(base, %{expected: text(m.expected), ok: false})
-      end
-    end
-
-    # Tensors by their numbers, whatever their backend or type.
-    defp value(%Nx.Tensor{} = t), do: Nx.to_list(t)
-    defp value(other), do: other
-
-    defp text(s) when is_binary(s), do: s
-    defp text(%Nx.Tensor{} = t), do: t |> Nx.to_flat_list() |> inspect(limit: 20)
-    defp text(other), do: inspect(other, limit: 20)
+    defdelegate show(out, image \\ nil), to: Tycho.Samples
   end
 end

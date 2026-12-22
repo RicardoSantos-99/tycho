@@ -225,6 +225,37 @@ defmodule Tycho.PythonTest do
              Tycho.Predictions.read(path, run: "numbers")
   end
 
+  @generated """
+  import sys
+  sys.path.insert(0, sys.argv[1])
+  import tycho
+
+  run = tycho.Run("writer", path=sys.argv[2], git=False, every=1)
+  run.start(epochs=4)
+  for epoch in range(4):
+      run.step(d_loss=1.0, g_loss=float(epoch))
+      run.samples(["the"] * 5, inputs=list("abcde"), expected=["the", "a", "a", "a", "a"])
+      run.epoch()
+  run.done()
+  """
+
+  test "what a model generates is shown, read back and checked", %{tmp_dir: dir} do
+    path = Path.join(dir, "generated.tycho")
+    script = Path.join(dir, "generated.py")
+    File.write!(script, @generated)
+    assert {_, 0} = python([script, Python.path(), path])
+
+    assert [_, _, _, %{epoch: 3, step: 4, outputs: ["the" | _], inputs: ["a" | _]}] =
+             Tycho.Samples.read(path)
+
+    [run] = Tycho.Runs.list(path)
+    assert :samples in Tycho.Run.analyses(run)
+    assert run.metrics == %{"d_loss" => 1.0, "g_loss" => 3.0}
+    assert alike = Enum.find(Tycho.diagnose(run).findings, &(&1.title =~ "all alike"))
+    assert alike.detail =~ "Of the 5 texts made at step 4 (epoch 4), all are the same"
+    assert Tycho.Report.html(run) =~ "What it produces"
+  end
+
   # The examples of a training seen from Python: 6 of them, 3 classes, 5 epochs. Example
   # 0 is learned at once; 1 late; 2 is forgotten; 3 never learned; 4 always predicted as
   # another class with confidence (a wrong label); 5 is given as logits.

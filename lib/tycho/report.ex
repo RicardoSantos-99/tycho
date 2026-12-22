@@ -55,6 +55,7 @@ defmodule Tycho.Report do
   @widgets [
     diagnosis: {Tycho.Kino.Diagnosis, "Diagnosis"},
     health: {Tycho.Kino.Health, "Training health"},
+    samples: {Tycho.Kino.Samples, "What it produces"},
     confusion: {Tycho.Kino.Confusion, "Confusion matrix"},
     threshold: {Tycho.Kino.Threshold, "Threshold"},
     calibration: {Tycho.Kino.Calibration, "Calibration"},
@@ -74,6 +75,8 @@ defmodule Tycho.Report do
   # The network drawn with every weight, at as many epochs as fit in this many numbers
   # (about 10 bytes each in the file): the last one always, the first when two fit.
   @graph_numbers 500_000
+
+  @sample_bytes 6_000_000
 
   @options ~w(run title analyses smoothing max_points)a
 
@@ -315,6 +318,15 @@ defmodule Tycho.Report do
 
     keep = max(1, div(@graph_numbers, max(per, 1)))
     %{payload | history: spread(history, keep)}
+  end
+
+  # As many samples as fit in half of what a page takes of them.
+  defp fit(:samples, %{entries: [_ | _] = entries} = payload) do
+    sizes =
+      for %{images: %{data: data}} <- entries, do: data |> Enum.map(&byte_size/1) |> Enum.sum()
+
+    keep = if sizes == [], do: 200, else: max(5, div(@sample_bytes, max(1, Enum.max(sizes))))
+    %{payload | entries: spread(entries, keep)}
   end
 
   defp fit(_kind, payload), do: payload

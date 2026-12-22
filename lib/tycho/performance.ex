@@ -375,7 +375,7 @@ defmodule Tycho.Performance do
            do: "what the training does after its last step",
            else: "what your function does after its last step"
          ), s.rest,
-         "If it is a validation: use fewer rows (a few thousand say as much), or run it every few epochs."},
+         "If it is a validation: use fewer rows (a few thousand say as much), or run it every few epochs. If it makes samples: fewer or shorter ones."},
         {if(python?, do: "measuring the layers", else: "copying the weights"), s.params,
          if(python?,
            do: "Leave model= out of run.start if nobody looks at the gradients.",

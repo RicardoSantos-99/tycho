@@ -130,6 +130,7 @@ if Code.ensure_loaded?(Kino) do
             :histograms -> Tycho.Kino.Histograms.new(model, run: as, id: id.(:histograms))
             :gradient_flow -> Tycho.Kino.GradientFlow.new(model, run: as, id: id.(:gradient_flow))
             :performance -> Tycho.Kino.Performance.new(run: as, id: id.(:performance))
+            :samples -> Tycho.Kino.Samples.new(run: as, id: id.(:samples))
             :confusion -> Tycho.Kino.Confusion.new(run: as, id: id.(:confusion))
             :threshold -> Tycho.Kino.Threshold.new(run: as, id: id.(:threshold))
             :calibration -> Tycho.Kino.Calibration.new(run: as, id: id.(:calibration))

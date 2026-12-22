@@ -78,7 +78,7 @@ defmodule Tycho.Python do
             params validation memory memory_of first_loss validation_parts baseline rows
             accuracy positions gradient weight update frozen predictions task shape outputs y
             inputs texts data classes features weights gradients mean sd low high percentiles
-            first_nan)a
+            first_nan samples images range fixed distinct)a
 
   @advice [
     {"clip the gradients (Polaris.Updates.clip_by_global_norm)",

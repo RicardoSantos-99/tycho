@@ -163,6 +163,7 @@ defmodule Tycho.Run do
   end
 
   defp predicted(%{type: :examples}), do: [:examples]
+  defp predicted(%{type: :samples}), do: [:samples]
   defp predicted(_), do: []
 
   @doc false
@@ -337,6 +338,7 @@ defmodule Tycho.Run do
       {:histograms, MapSet.member?(has, :params) or MapSet.member?(has, :weights)},
       {:gradient_flow, MapSet.member?(has, :gradients) or MapSet.member?(has, :layers)},
       {:performance, MapSet.member?(has, :timing)},
+      {:samples, MapSet.member?(has, :samples)},
       {:confusion, MapSet.member?(has, :classes)},
       {:calibration, MapSet.member?(has, :classes)},
       {:threshold, MapSet.member?(has, :two_classes)},

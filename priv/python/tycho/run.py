@@ -18,6 +18,7 @@ from .etf import Atom, decode, encode, ending, frame, read_frames
 from .labels import Labels
 from .layers import Layers, check_model
 from .predictions import Predictions
+from .samples import Samples
 from .state import State, check as _check_state, random_state, seed_all, set_random_state
 
 __all__ = ["Run", "metric_name"]
@@ -111,7 +112,7 @@ class Run:
         self._held = 0.0
         self._done = False
         self._interval = []
-        self._epoch_losses = []
+        self._epoch_losses, self._epoch_extra = [], {}
         self._extra = {}
         self._steps_per_epoch = None
         self._ended_epoch = False
@@ -136,6 +137,7 @@ class Run:
         self._clock, self._layers, self._baseline = Clock(), None, None
         # What was sent of the predictions, and how many of this epoch's are right.
         self._predictions, self._accuracy = Predictions(), None
+        self._samples = Samples()
         self._device = None
         self._first_loss, self._rows = None, None
         # The last loss that was a number, the step the first NaN was told at, and whether
@@ -231,7 +233,8 @@ class Run:
         if self._started is not None and int(epoch) == 0:
             # Started again: from the first step.
             self.steps = 0
-            self._interval, self._extra, self._epoch_losses = [], {}, []
+            self._interval, self._extra = [], {}
+            self._epoch_losses, self._epoch_extra = [], {}
             self._ended_epoch = self._at_epoch_end = False
         elif self._started is None and self.steps == 0 and int(epoch) > 0 and steps_per_epoch:
             # It goes on in another process: from the steps there were.
@@ -255,6 +258,7 @@ class Run:
         self._first_loss = None
         self._finite, self._nan_told, self._order, self._fresh = None, None, None, 0
         self._predictions, self._accuracy = Predictions(), None
+        self._samples = Samples()
         if validation_labels is not None:
             self._baseline = Labels(validation_labels).baseline()
         if model is not None and _is_first_process():
@@ -292,8 +296,14 @@ class Run:
             self.start()
         self._at_epoch_end = False
         self.steps += 1
-        # On a GPU, reading the loss waits for the step to be done: it is part of it.
+        # On a GPU, reading these waits for the step to be done: it is part of it.
         value = _one(loss, "loss")
+        for k, v in metrics.items():
+            v = _one(v, k)
+            if v is not None:
+                self._extra.setdefault(metric_name(k), []).append(v)
+                self._epoch_extra.setdefault(metric_name(k), []).append(v)
+        first_nan = self._first_nan(value)
         if self._clock.outside:
             self._clock.to("compute")
         else:
@@ -311,11 +321,6 @@ class Run:
                 if found is not None:
                     self._spike(value, *found, batch)
         self._epoch_step += 1
-        for k, v in metrics.items():
-            v = _one(v, k)
-            if v is not None:
-                self._extra.setdefault(metric_name(k), []).append(v)
-        first_nan = self._first_nan(value)
         if first_nan or self.steps % self.every == 0 and (self._interval or self._extra):
             # As the loss: the mean of the steps since the last step event.
             m = {k: _mean(vs) for k, vs in self._extra.items()}
@@ -396,8 +401,8 @@ class Run:
 
     def epoch(self, **metrics):
         """The end of an epoch, with its metrics (`loss`, `validation_loss`,
-        `accuracy`...; `val_` and `eval_` names become `validation_`). Without `loss`,
-        the mean of the epoch's steps. Returns False once the run is stopped.
+        `accuracy`...; `val_` and `eval_` names become `validation_`). Of `loss` and of
+        the other metrics given to `step()`, without them here, the mean of the epoch's steps. Returns False once the run is stopped.
 
         `validation_loss` can be the loss of each row (`reduction="none"`), the rows always in
         the same order, 50 of them at least: their mean is what is drawn, and `Tycho.Health`
@@ -414,6 +419,9 @@ class Run:
         m = _metrics(metrics)
         if "loss" not in m and self._epoch_losses:
             m["loss"] = _mean(self._epoch_losses)
+        for k, values in self._epoch_extra.items():
+            if k not in ("learning_rate", "lr"):  # (by step they say more)
+                m.setdefault(k, _mean(values))
         if self._accuracy is not None:
             m.setdefault("validation_accuracy", self._accuracy)
             self._accuracy = None
@@ -436,7 +444,7 @@ class Run:
         meta[_A("decide")] = self._next_decision()
         self._emit(m, meta)
         self.current_epoch += 1
-        self._epoch_losses = []
+        self._epoch_losses, self._epoch_extra = [], {}
         self._epoch_step = 0
         self._ended_epoch = True
         self._last_metrics = m
@@ -557,6 +565,43 @@ class Run:
         meta = self._meta("predictions")
         meta[_A("predictions")] = _atoms(found)
         self._emit({}, meta)
+
+    def samples(self, outputs, inputs=None, expected=None):
+        """What the model produces now, for `Tycho.Kino.Samples` and the report: the images of a
+        GAN or of a diffusion model, from the same noise every time, or the texts of a language
+        model, from the same prompts. As often as wanted, at the end of an epoch or every so
+        many steps; the first 64 are sent.
+
+        `outputs` are images, as a tensor or an array `(n, h, w)`, `(n, h, w, c)` or
+        `(n, c, h, w)`, or a list of them or of PIL images; or texts, a string or a list. With
+        texts, `inputs` are the prompts, and `expected` the right answers, to mark each one as
+        right or wrong. `Tycho.Health` warns when all of them are alike.
+
+        A sample that cannot be shown is told in a warning, and the training goes on.
+
+        >>> import tempfile, os
+        >>> d = tempfile.mkdtemp()
+        >>> run = Run("doc", path=os.path.join(d, "doc.tycho"), git=False)
+        >>> run.samples(["4", "5"], inputs=["2+2", "3+3"], expected=["4", "6"])
+        >>> run.done()
+        """
+        if self._started is None:
+            self.start()
+        try:
+            found = self._samples.of(outputs, inputs, expected)
+        except (ValueError, TypeError, ImportError) as error:
+            warnings.warn("Tycho: these samples are not shown: %s" % error, RuntimeWarning,
+                          stacklevel=2)
+            return
+        meta = self._meta("samples")
+        if self._ended_epoch and self._epoch_step == 0:
+            meta[_A("epoch")] = self.current_epoch - 1  # right after epoch(): of that one
+        elif self.steps == 0:
+            meta[_A("epoch")] = None  # before the training
+        meta[_A("step")] = self.steps
+        meta[_A("samples")] = _atoms(found)
+        self._emit({}, meta)
+        self._clock.to("rest")  # making them is no part of a step
 
     def what_if(self, change, train=None, state=None, seeds=3, epochs=2, _asked=None):
         """What if the training changed here? `change` (a dict: `{"learning_rate": 3e-4}`)

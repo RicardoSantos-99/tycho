@@ -111,6 +111,9 @@ defmodule Tycho.Diagnosis do
             epoch: if(type == :epoch, do: Map.get(meta, :epoch), else: state.epoch)
         }
 
+      %{type: :samples} ->
+        %{state | health: Health.observe(state.health, measurements, meta)}
+
       _ ->
         state
     end

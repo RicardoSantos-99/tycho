@@ -22,6 +22,7 @@ defmodule Tycho.Health do
   | `vanishing`   | warning  | a layer's gradient norm is practically zero, or 10⁴× below the largest (not one frozen on purpose) |
   | `nan_metric`  | warning  | the validation loss is NaN or infinite and that of training is not; `info` for any other metric |
   | `no_loss`     | info     | no measurement has the name of the loss and another looks like one: it is not being checked (see `:loss`) |
+  | `alike`       | warning  | what the model generates (`Tycho.Samples`) is the same whatever it is given, three times in a row, or twice once it had not been |
   | `plateau`     | info     | the training loss improved less than 0.5% in 5 epochs, or went up (and is not yet near 0); `warning` when after 6 epochs or more it is still where it started, or hardly below its first epoch |
   | `frozen`      | info     | a layer's weights stopped changing for 3 epochs (not one frozen on purpose) |
   | `some_dead`   | info     | a quarter or more of a ReLU layer does (`:dead` moves both)   |
@@ -63,7 +64,7 @@ defmodule Tycho.Health do
   @levels %{"critical" => 0, "warning" => 1, "info" => 2}
   @ids ~w(nan nan_weights diverging exploding last_step_only stuck_averages spikes noisy
           overfitting validation_up dead big_updates one_class vanishing nan_metric no_loss plateau frozen
-          some_dead)
+          some_dead alike)
   # Fewer rows than this say little of a neuron that fires now and then.
   @few 20
 
@@ -117,6 +118,9 @@ defmodule Tycho.Health do
       first_nan: nil,
       # The gradient was NaN while the loss was a number: the loss does not say it is over.
       gradient?: false,
+      # How many times in a row the samples were all alike, and whether they ever were not.
+      alike: 0,
+      varied: false,
       loss?: false,
       calm: [],
       high: 0,
@@ -167,6 +171,7 @@ defmodule Tycho.Health do
     case meta do
       %{type: :step} -> step(state, measurements, meta, where(meta))
       %{type: :epoch} -> epoch(state, measurements, meta, where(meta))
+      %{type: :samples} -> samples(state, Tycho.Samples.variety(meta), made(meta))
       _ -> state
     end
   end
@@ -188,6 +193,56 @@ defmodule Tycho.Health do
 
   defp where(%{epoch: e}) when e != nil, do: "epoch #{e + 1}"
   defp where(_), do: "an epoch"
+
+  # (Samples can be made before the first epoch, or several times in one.)
+  defp made(%{step: s} = meta) when is_integer(s) and s > 0, do: where(%{meta | type: :step})
+  defp made(%{epoch: e} = meta) when e != nil, do: where(meta)
+  defp made(_), do: "the start"
+
+  ## Samples
+
+  # A few that are alike are the prompts' or chance, and all of them at the first epochs, before
+  # a network has learned to tell its inputs apart. Three times in a row, or twice once they had
+  # been different, is a network that gives the same to every input.
+  defp samples(state, {different, all, what}, where) when all >= 4 do
+    alike? = different <= max(1, div(all, 4))
+    varied? = different > all / 2
+    state = %{state | alike: if(alike?, do: state.alike + 1, else: 0)}
+    state = %{state | varied: state.varied or varied?}
+
+    cond do
+      state.alike >= 3 or (state.alike == 2 and state.varied) ->
+        raise_alert(
+          state,
+          "alike",
+          "warning",
+          where,
+          "The samples are all alike",
+          "Of the #{all} #{what} made at #{where}, #{alike(different, what)}, and it was so #{state.alike} times in a row.",
+          alike_hint(what)
+        )
+
+      alike? ->
+        state
+
+      true ->
+        resolve(state, "alike")
+    end
+  end
+
+  defp samples(state, _, _), do: state
+
+  defp alike(1, "images"), do: "all are nearly the same"
+  defp alike(1, _), do: "all are the same"
+  defp alike(n, _), do: "only #{n} are different"
+
+  defp alike_hint("images"),
+    do:
+      "In a GAN, the generator collapsed to what the discriminator lets through: a lower learning rate for the generator, or a discriminator that learns faster (a higher rate, more steps). In an autoencoder that samples, the decoder ignores its code: a smaller weight for the KL term. Check too that each sample gets its own noise."
+
+  defp alike_hint(_),
+    do:
+      "It answers the same whatever it is given: check that each sample gets its own prompt, and that the prompt reaches the model (the attention mask, the end of the text, the padding side). Early in a training, the most common answer comes first."
 
   ## Steps
 

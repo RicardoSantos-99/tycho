@@ -52,7 +52,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Tycho.listen(
         id,
         fn measurements, meta ->
-          if Map.get(meta, :type) in [:start, :step, :epoch, :done] do
+          if Map.get(meta, :type) in [:start, :step, :epoch, :samples, :done] do
             Kino.JS.Live.cast(widget, {:event, measurements, meta, self()})
           end
 

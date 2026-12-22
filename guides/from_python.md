@@ -311,6 +311,32 @@ gives them back as tensors, for `Tycho.Calibration`, `Tycho.Threshold` and your 
 in Elixir that does not go through `Tycho.Axon` sends the same with
 `Tycho.Predictions.emit/3`.
 
+## What the model generates
+
+The drawings of a GAN or of a diffusion model, the texts of a language model:
+`run.samples` sends them, as often as wanted, and `Tycho.Kino.Samples.new()` and the report show
+how they change as it trains. Give the same noise, or the same prompts, every time:
+
+```python
+fixed = torch.randn(36, 64, device=device)
+prompts = ["the movie is", "a funny"]
+
+for epoch in range(epochs):
+    ...                                    # the epoch's steps
+    with torch.no_grad():
+        run.samples(generator(fixed))      # images: (n, c, h, w), (n, h, w, c) or (n, h, w)
+    run.samples([complete(model, p) for p in prompts], inputs=prompts)   # or texts
+    run.epoch()
+```
+
+A list of PIL images will do too, as `diffusers` returns them, and `expected=` the right answers of
+the texts, to mark each one. Up to 64 go at a time, large images made smaller. With the callbacks
+the run is theirs: `callback.run.samples(...)`.
+
+**A GAN whose drawings are all the same has collapsed**, and its losses do not say so: they may look
+as those of one that learns. The diagnosis compares the images of each time, and says "The samples
+are all alike" when the same thing comes out whatever the noise, or whatever the prompt.
+
 ## The examples it gets wrong
 
 `Tycho.Kino.Examples` follows each example over the epochs, and sorts them as it does for Axon

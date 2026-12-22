@@ -258,4 +258,98 @@ defmodule Tycho.SamplesTest do
     assert_broadcast_event(widget, "entry", %{entry: %{epoch: 3}, skipped: 2}, 2000)
     assert %{skipped: 2, entries: [%{epoch: 0}, %{epoch: 3}]} = connect(widget)
   end
+
+  # 8 pictures of 6 by 6: the first `n` of them different, and the others as the first.
+  defp pictures(n) do
+    {x, _} = Nx.Random.uniform(Nx.Random.key(1), shape: {8, 6, 6}, type: :f32)
+    Nx.take(x, Nx.tensor(for i <- 0..7, do: if(i < n, do: i, else: 0)))
+  end
+
+  describe "sent by the training" do
+    test "a widget without a function shows them, and says when there are none" do
+      widget = Samples.new(id: :samples_sent, run: "sent")
+      connect(widget)
+      Tycho.emit(%{}, %{type: :start, run: "sent", epoch: 0})
+      Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: "sent", epoch: 0, language: "python"})
+      assert_broadcast_event(widget, "notes", %{nothing: nothing}, 2000)
+      assert nothing == "This training has sent no samples yet: run.samples(...) sends them."
+
+      Tycho.Samples.emit([{"2+2", "4", "4"}, {"3+3", "7", "6"}], run: "sent", epoch: 1)
+      Tycho.Samples.emit("another", run: "other", epoch: 1)
+      Tycho.Samples.emit(pictures(8), run: "sent", epoch: 1, step: 30)
+      assert_broadcast_event(widget, "entry", %{entry: %{kind: "images"}}, 2000)
+
+      assert %{nothing: nil, entries: [rows, images]} = connect(widget)
+      assert %{epoch: 1, step: nil, kind: "rows", right: 1, scored: 2} = rows
+      assert %{step: 30, fixed: [0, 1], images: %{w: 6, h: 6, c: 1, data: data}} = images
+      assert length(data) == 8
+      Tycho.stop(:samples_sent)
+    end
+
+    test "options are checked" do
+      assert_raise ArgumentError, ~r/unknown option/, fn -> Samples.new(every: 2) end
+      assert_raise ArgumentError, ~r/unknown option/, fn -> Tycho.Samples.emit("a", at: 2) end
+    end
+
+    @tag :tmp_dir
+    test "a recording and its report keep them, and the training made again replaces them",
+         %{tmp_dir: dir} do
+      path = Path.join(dir, "gan.tycho")
+      recorder = Tycho.record(path)
+
+      for from <- [0, 1] do
+        Tycho.emit(%{}, %{type: :start, run: "gan", epoch: from, epochs: 2})
+        if from == 0, do: Tycho.Samples.emit(pictures(1), run: "gan")
+
+        for e <- from..1 do
+          Tycho.Samples.emit(pictures(8 - from), run: "gan", epoch: e)
+          Tycho.emit(%{"d_loss" => 1.0}, %{type: :epoch, run: "gan", epoch: e})
+        end
+      end
+
+      Tycho.emit(%{}, %{type: :done, run: "gan", status: :completed})
+      Tycho.Recorder.stop(recorder)
+
+      assert [%{epoch: nil}, %{epoch: 0}, %{epoch: 1, outputs: last, range: {lo, hi}}] =
+               Tycho.Samples.read(path, run: "gan")
+
+      assert Nx.shape(last) == {8, 6, 6, 1} and lo >= 0 and hi <= 1
+      assert Nx.to_binary(last[0]) == Nx.to_binary(last[7])
+
+      [run | _] = Tycho.Runs.list(path)
+      assert :samples in Tycho.Run.analyses(run)
+      assert length(Tycho.Samples.read(run)) == 3
+      assert Tycho.Report.html(run, analyses: [:samples]) =~ "What it produces"
+    end
+
+    test "all alike is an alert, once it lasts, and goes when they are not" do
+      :telemetry_test.attach_event_handlers(self(), [[:tycho, :event]])
+
+      alerts = fn kinds ->
+        kinds
+        |> Enum.with_index()
+        |> Enum.reduce(Tycho.Health.new(), fn {samples, e}, state ->
+          Tycho.Samples.emit(samples, run: "g", epoch: e)
+          assert_receive {[:tycho, :event], _, m, %{type: :samples} = meta}, 1000
+          Tycho.Health.observe(state, m, meta)
+        end)
+        |> Tycho.Health.alerts()
+        |> Enum.filter(&(&1.id == "alike"))
+      end
+
+      one = pictures(1)
+      assert [%{active: true, level: "warning", detail: detail}] = alerts.([one, one, one])
+      assert detail =~ "all are nearly the same" and detail =~ "3 times in a row"
+      assert alerts.([one, one]) == []
+      assert [%{active: true}] = alerts.([pictures(8), pictures(2), pictures(2)])
+      assert [%{active: false}] = alerts.([one, one, one, pictures(8)])
+      assert alerts.(List.duplicate(pictures(4), 5)) == []
+
+      # Texts, and too few of them to say anything.
+      assert [%{hint: hint}] = alerts.(List.duplicate(["the", "the ", "the", "the"], 3))
+      assert hint =~ "prompt"
+      assert alerts.(List.duplicate(["the", "the", "the"], 5)) == []
+      assert alerts.(List.duplicate(["a", "b", "a", "a"], 5)) == []
+    end
+  end
 end

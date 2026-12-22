@@ -77,6 +77,16 @@
   and Compare, the smoothing is of the logarithms.
 * The report left out what its panels find in the predictions when anything else (a loss spike)
   had been found during the training.
+* **What a model generates, from the training itself**: `run.samples(images_or_texts)` in Python and
+  `Tycho.Samples.emit/2` in Elixir send the drawings of a GAN or of a diffusion model, or the texts
+  of a language model. `Tycho.Kino.Samples.new/1` shows them without a function, the recording and
+  its report keep them, and `Tycho.Samples.read/2` gives them back.
+* **"The samples are all alike"**, an alert of `Tycho.Health` for a GAN that collapsed to one drawing or a
+  model that answers the same to every prompt: the losses of the first look as those of one that learns.
+* Python: a training that reports several losses and no `loss`, on a GPU, was told that 73% of its time
+  went to Tycho. It was the wait for the GPU, which is of the steps: Tycho took 0.2%.
+* Python: `run.epoch()` has the mean of every metric given to `run.step`, where it had that of the
+  loss alone (an epoch of a GAN had no metrics).
 * **Images whose channels were read in the wrong order are told**: a reshape where it takes a
   transpose scrambles every picture, and nothing fails (a small ResNet still got 58% of CIFAR-10
   right, and 80% once they were read as they are). `Tycho.Data.check/3` and `Tycho.Kino.Data` say it, and so does the diagnosis of a
