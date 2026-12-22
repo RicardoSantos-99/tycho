@@ -75,6 +75,13 @@ defmodule Tycho.PerformanceTest do
 
     assert detail =~ "In all, 10 s so far."
 
+    # The widgets that run the model on the training's device: not its data, nor its limit.
+    held = epoch(4, %{compute: 1.0, data: 0.05, overhead: 0.0, widgets: 1.0, seconds: 2.05})
+    p = Performance.observe(p, held)
+    assert [%{id: "widgets", level: "info", detail: detail} | _] = Performance.summary(p).findings
+    assert detail =~ "about 10.5 ms, and 20.5 ms with them"
+    refute "data" in ids(p) or "compute" in ids(p)
+
     # A new run starts over, keeping the batch size.
     p = Performance.observe(p, %{type: :start, compiler: "EXLA"})
     assert p.epochs == [] and p.batch_size == 32
@@ -256,6 +263,56 @@ defmodule Tycho.PerformanceTest do
       )
 
       refute Enum.any?(collect([]), &Map.has_key?(&1, :timing))
+    end
+
+    # A widget that runs the model holds the device, and the training waits for it: here, a
+    # process that says it does, while the batch or the step waits for its end.
+    test "waiting for a widget that runs the model is neither data nor compute" do
+      x = Nx.iota({200, 4}, type: :f32) |> Nx.divide(800)
+      batches = Enum.zip(Nx.to_batched(x, 10), Nx.to_batched(Nx.broadcast(0.5, {200, 1}), 10))
+
+      busy = fn ->
+        Task.await(Task.async(fn -> Tycho.Busy.run(fn -> Process.sleep(15) end) end))
+      end
+
+      train = fn data, options ->
+        Axon.input("x", shape: {nil, 4})
+        |> Axon.dense(1)
+        |> Axon.Loop.trainer(:mean_squared_error, :sgd, log: 0, seed: 0)
+        |> Tycho.Axon.attach([every: 1000] ++ options)
+        |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 2)
+
+        assert [_, %{timing: t}] = Enum.filter(collect([]), &(&1.type == :epoch))
+        t
+      end
+
+      # In the coming of the last eight batches of twenty; a wait of 3 ms is of the data.
+      held =
+        batches
+        |> Enum.with_index()
+        |> Stream.map(fn {batch, i} ->
+          Process.sleep(3)
+          if i >= 12, do: busy.()
+          batch
+        end)
+
+      t = train.(held, [])
+      assert t.steps == 20
+      assert_in_delta t.widgets, 8 * 0.0155, 0.03
+      assert t.data >= 19 * 0.003 and t.data < 0.12
+      assert_in_delta t.seconds, t.compute + t.data + t.widgets + t.overhead, 0.01
+
+      # The same wait for something else is of the data.
+      slow =
+        batches
+        |> Enum.with_index()
+        |> Stream.map(fn {batch, i} ->
+          if i >= 12, do: Process.sleep(15)
+          batch
+        end)
+
+      t = train.(slow, [])
+      assert t.widgets == 0 and t.data >= 8 * 0.015
     end
 
     test "a handler of the loop is between steps, wherever it was added; the flight recorder is Tycho's" do

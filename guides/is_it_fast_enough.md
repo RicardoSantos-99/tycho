@@ -19,7 +19,7 @@ it off); the widget shows:
   model) and the memory of the BEAM;
 * where the time goes, as one bar: the steps themselves (**compute**), the gaps between
   them (**data**: getting the next batch, and any other handler), Tycho's own events,
-  and the work after each epoch: **validation**, **gradients**, **copying the weights**;
+  the wait for [the widgets that run the model](#the-widgets-run-the-model-too), and the work after each epoch: **validation**, **gradients**, **copying the weights**;
 * what is slowing the training down, and what to try;
 * the time per step through the run (spikes, a pipeline slowing down), and a table per
   epoch.
@@ -30,10 +30,27 @@ it off); the widget shows:
 | data (above 30%) | the next batch is slow to arrive | build batches before training; decode and augment in a compiled `defn` |
 | after each epoch (above 25%) | validation, gradients or weight copies | a smaller validation set or `gradients:` sample, `params: false` |
 | Tycho (above 10%) | step events too frequent | a larger `every:` |
+| the widgets (above 15%) | several of them run the model on the training's device | keep the ones you look at, or give them fewer rows |
 
 The steps of a small network take a tenth of a millisecond, and most of the time is then
 around them. That is worth a note, not a warning: each finding says how much time it took in
 all, and it is a warning from 5 seconds on.
+
+## The widgets run the model too
+
+The confusion matrix, the slices, the calibration, the threshold, the examples and the
+embeddings run the model on their rows after each epoch. EXLA does one computation at a time
+on a device, and the next steps wait for theirs. In a small convolutional network over sounds
+(920 validation rows, on a CPU), a step of 10.4 ms took 17.4 ms with six of them open. The wait
+shows in the step, or, when the batches are cut from a tensor as they are asked for, between
+steps, as if the data were slow. The widget tells it apart: it compares the steps taken while a
+widget was running the model with the others.
+
+They cost the same whatever the size of the training set: with few rows in it, epochs are short
+and the share is large. In a long training, record it and
+[open them on the recording](record_and_replay.md) afterwards.
+
+## Loops of your own, and how it is measured
 
 A loop of your own is timed too, if it is a `Tycho.Loop` that calls `Tycho.Loop.step/2` after
 each step. The time of a step then has in it the getting of its batch, and the widget says so;

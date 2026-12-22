@@ -1,0 +1,57 @@
+defmodule Tycho.BusyTest do
+  use ExUnit.Case, async: false
+
+  alias Tycho.Busy
+
+  # Times of their own, far from what other tests take note of.
+  defp at,
+    do:
+      System.monotonic_time() + 1_000_000_000_000 + System.unique_integer([:positive]) * 1_000_000
+
+  test "the time others were at it, counted once, and not one's own" do
+    t = at()
+    other = spawn(fn -> :ok end)
+    assert Busy.overlap(t, t + 100) == 0
+
+    Busy.note(t + 10, t + 30, other)
+    Busy.note(t + 20, t + 40, spawn(fn -> :ok end))
+    Busy.note(t + 90, t + 200, other)
+    Busy.note(t, t + 100)
+    assert Busy.overlap(t, t + 100) == 30 + 10
+    assert Busy.overlap(t + 25, t + 35) == 10
+    assert Busy.overlap(t + 40, t + 90) == 0
+  end
+
+  test "the last ones stay, however many" do
+    t = at()
+    other = spawn(fn -> :ok end)
+    for i <- 1..10_000, do: Busy.note(t + 10 * i, t + 10 * i + 5, other)
+    assert Busy.overlap(t + 99_000, t + 100_000) == 100 * 5
+    # Older ones are forgotten, and nothing breaks.
+    assert Busy.overlap(t, t + 1000) == 0
+  end
+
+  test "what the training lost: above the steps that were free, up to the time they were at it" do
+    # 10 free steps of 1 + 10; 4 held ones of 3 + 20.
+    assert Busy.lost({10, 10, 100}, {4, 12, 80}, 1000) == {8, 40}
+    assert Busy.lost({10, 10, 100}, {4, 12, 80}, 24) == {4, 20}
+    # Held and no slower; nothing to compare with; none held.
+    assert Busy.lost({10, 10, 100}, {4, 4, 40}, 1000) == {0, 0}
+    assert Busy.lost({4, 4, 40}, {4, 12, 80}, 1000) == {0, 0}
+    assert Busy.lost({10, 10, 100}, {0, 0, 0}, 0) == {0, 0}
+  end
+
+  test "the predictions of the widgets are taken note of" do
+    t = System.monotonic_time()
+
+    Task.await(
+      Task.async(fn ->
+        run = Tycho.Predict.run(fn _params, x -> Process.sleep(5) && x end)
+        run.(%{}, Nx.iota({4, 2}, type: :f32))
+      end)
+    )
+
+    assert Busy.overlap(t, System.monotonic_time()) >=
+             System.convert_time_unit(5, :millisecond, :native)
+  end
+end

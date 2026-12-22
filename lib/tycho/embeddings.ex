@@ -127,7 +127,7 @@ defmodule Tycho.Embeddings do
       if nodes != [] do
         {gathered, collect} = gather(model, nodes)
         {_init, predict} = Axon.build(gathered, mode: :inference)
-        fn params, x -> params |> predict.(x) |> collect.() end
+        fn params, x -> Tycho.Busy.run(fn -> predict.(params, x) end) |> collect.() end
       end
 
     input? = "input" in names

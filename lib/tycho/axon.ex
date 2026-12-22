@@ -124,7 +124,9 @@ if Code.ensure_loaded?(Axon) do
       * `steps`, `compute` (the training steps themselves, from `:iteration_started` to
         `:iteration_completed`, before any other handler of it), `data` (between one step
         and the next: getting the next batch, and the other handlers of the loop, yours
-        and Axon's), `overhead` (this adapter's step events and its flight recorder), and
+        and Axon's), `overhead` (this adapter's step events and its flight recorder),
+        `widgets` (what the steps taken while a widget was running the model took above the
+        others: with EXLA the device does one computation at a time), and
         `first_step` (the very first step, which compiles the model; left out of the
         others). In step events, for the interval since the previous one; in epoch events,
         for the epoch;
@@ -893,6 +895,8 @@ if Code.ensure_loaded?(Axon) do
           first: nil,
           started: nil,
           last_end: nil,
+          gap: 0,
+          free: {0, 0, 0},
           interval: zero(),
           epoch: zero(),
           epoch_start: now()
@@ -910,7 +914,14 @@ if Code.ensure_loaded?(Axon) do
 
         update_timing(counter, fn m ->
           gap = if m.last_end, do: t - m.last_end, else: 0
-          %{m | started: t, interval: add(m.interval, :gap, gap), epoch: add(m.epoch, :gap, gap)}
+
+          %{
+            m
+            | started: t,
+              gap: gap,
+              interval: add(m.interval, :gap, gap),
+              epoch: add(m.epoch, :gap, gap)
+          }
         end)
 
         {:continue, state}
@@ -928,12 +939,16 @@ if Code.ensure_loaded?(Axon) do
 
           m ->
             d = t - m.started
+            # The time of this step in which widgets were running a model (Tycho.Busy).
+            over = Tycho.Busy.overlap(m.started - m.gap, t)
+            took = &(&1 |> add(:compute, d) |> add(:steps, 1) |> held(over, m.gap, d))
 
             %{
               m
               | last_end: t,
-                interval: m.interval |> add(:compute, d) |> add(:steps, 1),
-                epoch: m.epoch |> add(:compute, d) |> add(:steps, 1)
+                interval: took.(m.interval),
+                epoch: took.(m.epoch),
+                free: if(over == 0, do: one_more(m.free, m.gap, d), else: m.free)
             }
         end)
 
@@ -956,7 +971,15 @@ if Code.ensure_loaded?(Axon) do
       end
     end
 
-    defp zero, do: %{compute: 0, gap: 0, overhead: 0, steps: 0}
+    defp zero, do: %{compute: 0, gap: 0, overhead: 0, steps: 0, held: {0, 0, 0}, over: 0}
+
+    defp held(acc, 0, _gap, _compute), do: acc
+
+    defp held(acc, over, gap, compute),
+      do: %{acc | held: one_more(acc.held, gap, compute), over: acc.over + over}
+
+    defp one_more({n, gaps, computes}, gap, compute), do: {n + 1, gaps + gap, computes + compute}
+
     defp add(acc, key, v), do: Map.update!(acc, key, &(&1 + v))
     defp now, do: System.monotonic_time()
     defp seconds(native), do: System.convert_time_unit(native, :native, :nanosecond) / 1.0e9
@@ -983,14 +1006,18 @@ if Code.ensure_loaded?(Axon) do
 
         m ->
           acc = Map.fetch!(m, which)
+          {waited, slowed} = Tycho.Busy.lost(m.free, acc.held, acc.over)
           overhead = min(acc.overhead, acc.gap)
+          waited = min(waited, acc.gap - overhead)
 
           report = %{
             steps: acc.steps,
-            compute: seconds(acc.compute),
+            compute: seconds(acc.compute - slowed),
             # What this adapter did between steps is not waiting for data.
-            data: seconds(acc.gap - overhead),
+            data: seconds(acc.gap - overhead - waited),
             overhead: seconds(overhead),
+            # Nor is waiting for the widgets, which run the model too.
+            widgets: seconds(waited + slowed),
             first_step: m.first && seconds(m.first)
           }
 

@@ -139,10 +139,10 @@ defmodule Tycho.Predict do
       fn params, x ->
         n = Nx.axis_size(x, 0)
         rows = if rows, do: Nx.tensor(rows, type: :s64), else: Nx.iota({n}, type: :s64)
-        batched({x, rows}, fn {x, rows} -> raw.(params, x, rows) end)
+        batched({x, rows}, fn {x, rows} -> Tycho.Busy.run(fn -> raw.(params, x, rows) end) end)
       end
     else
-      fn params, x -> batched(x, &raw.(params, &1)) end
+      fn params, x -> batched(x, fn x -> Tycho.Busy.run(fn -> raw.(params, x) end) end) end
     end
   end
 

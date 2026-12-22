@@ -419,6 +419,30 @@ defmodule Tycho.LoopTest do
       assert for({:step, _, %{timing: t}} <- all, do: t) |> Enum.all?(&(&1.data > 0.005))
     end
 
+    test "the wait for a widget that runs the model, apart from both" do
+      listen(run: "widgets")
+
+      train = fn state, run ->
+        for i <- 1..12 do
+          Loop.data(run, fn -> Process.sleep(2) end)
+          Process.sleep(4)
+          # Of the last four steps, 20 ms each are of a widget.
+          if i > 8,
+            do: Task.await(Task.async(fn -> Tycho.Busy.run(fn -> Process.sleep(20) end) end))
+
+          Loop.step(run, %{"loss" => 1.0})
+        end
+
+        {state, %{"loss" => 1.0}}
+      end
+
+      Loop.run(loop("widgets", train: train, every: 4, epochs: 2))
+      b = for({:epoch, _, %{timing: t}} <- events("widgets"), do: t) |> List.last()
+      assert_in_delta b.widgets, 0.08, 0.02
+      assert_in_delta b.compute, 12 * 0.005, 0.025
+      assert_in_delta b.seconds, b.compute + b.data + b.overhead + b.widgets, 0.005
+    end
+
     test "without step/2, whole epochs" do
       listen(run: "whole")
       timed("whole", steps: false)

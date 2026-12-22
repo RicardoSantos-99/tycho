@@ -408,7 +408,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       acts = Map.take(work.acts, [name])
 
       if measured?(acts[name]) do
-        frame = Embeddings.frame(acts, ctx.assigns.labels, ctx.assigns.previous)
+        frame =
+          Tycho.Busy.run(fn ->
+            Embeddings.frame(acts, ctx.assigns.labels, ctx.assigns.previous)
+          end)
+
         shown = %{name => client_frame(work.epoch, frame[name])}
         broadcast_event(ctx, "frame", %{method: "pca", layers: shown})
         linear = Map.put(work.linear, name, frame[name].linear)

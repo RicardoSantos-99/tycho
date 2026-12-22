@@ -184,7 +184,10 @@ defmodule Tycho.Landscape do
         {[x, y], rows} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, @samples))
         {model, loss} = loss_function(model, name)
         predict = Tycho.Predict.run(model, rows)
-        fn params -> loss.(y, scores(predict, params, x)) |> number() end
+
+        fn params ->
+          Tycho.Busy.run(fn -> loss.(y, scores(predict, params, x)) |> number() end)
+        end
     end
   end
 

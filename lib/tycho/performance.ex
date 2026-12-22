@@ -17,6 +17,10 @@ defmodule Tycho.Performance do
     * **data**: between one step and the next, getting the next batch from the data
       stream, and any other handler of the loop;
     * **Tycho**: this library's own step events;
+    * **wait for the widgets**: those that run the model themselves (the confusion matrix,
+      the slices, the embeddings...) share the device with the training, and with a compiler
+      such as EXLA it does one computation at a time. It is what the steps taken meanwhile took
+      above the others;
     * **after each epoch**: copying the weights for the epoch event, the gradients and
       the validation, when they are asked for; in a `Tycho.Loop`, also what its function does
       after its last step.
@@ -31,6 +35,7 @@ defmodule Tycho.Performance do
     * data above 30% of each step: the input pipeline is the bottleneck;
     * work after each epoch above 25% of the epoch: validation, gradients or the weights;
     * Tycho above 10%: its events are too frequent (`every:`);
+    * the widgets above 15%: too many of them run the model, or on too many rows;
     * otherwise the computation itself, which only a faster compiler or device, larger
       batches or a smaller model change.
 
@@ -88,6 +93,7 @@ defmodule Tycho.Performance do
       compute: t.compute,
       data: t.data || 0,
       overhead: t.overhead,
+      widgets: t[:widgets] || 0,
       split: t.data != nil
     }
 
@@ -109,6 +115,7 @@ defmodule Tycho.Performance do
       compute: t.compute,
       data: t.data || 0,
       overhead: t.overhead,
+      widgets: t[:widgets] || 0,
       split: t.data != nil,
       seconds: t[:seconds],
       rest: t[:rest],
@@ -116,7 +123,8 @@ defmodule Tycho.Performance do
       gradients: t[:gradients],
       validation: t[:validation],
       after: after_epoch,
-      total: (t[:seconds] || t.compute + (t.data || 0) + t.overhead) + after_epoch,
+      total:
+        (t[:seconds] || t.compute + (t.data || 0) + t.overhead + (t[:widgets] || 0)) + after_epoch,
       memory: t[:memory],
       memory_of: t[:memory_of]
     }
@@ -158,6 +166,7 @@ defmodule Tycho.Performance do
           compute: a.compute + b.compute,
           data: a.data + b.data,
           overhead: a.overhead + b.overhead,
+          widgets: a.widgets + b.widgets,
           split: a.split and b.split
         }
     end)
@@ -179,7 +188,7 @@ defmodule Tycho.Performance do
         %{rate: nil, findings: [], first_step: perf.first_step, run: nil, runs: perf.runs}
 
       {label, w} ->
-        steps_time = w.compute + w.data + w.overhead
+        steps_time = w.compute + w.data + w.overhead + w.widgets
         total = steps_time + after_steps(w)
         rate = if steps_time > 0 and w.steps > 0, do: w.steps / steps_time
 
@@ -187,6 +196,7 @@ defmodule Tycho.Performance do
           compute: w.compute,
           data: w.data,
           overhead: w.overhead,
+          widgets: w.widgets,
           rest: w[:rest] || 0,
           params: w[:params] || 0,
           gradients: w[:gradients] || 0,
@@ -231,14 +241,9 @@ defmodule Tycho.Performance do
       end
 
     sum =
-      Enum.reduce(last, %{steps: 0, compute: 0.0, data: 0.0, overhead: 0.0}, fn i, acc ->
-        %{
-          steps: acc.steps + i.steps,
-          compute: acc.compute + i.compute,
-          data: acc.data + i.data,
-          overhead: acc.overhead + i.overhead
-        }
-      end)
+      for key <- [:steps, :compute, :data, :overhead, :widgets], into: %{} do
+        {key, last |> Enum.map(& &1[key]) |> Enum.sum()}
+      end
       |> Map.merge(%{run: run, split: Enum.all?(last, & &1.split)})
 
     {"the last #{sum.steps} steps", sum}
@@ -247,6 +252,7 @@ defmodule Tycho.Performance do
   defp findings(w, s, steps_time, total, perf) do
     data = share(s.data, steps_time)
     overhead = share(s.overhead, steps_time)
+    widgets = share(s.widgets, steps_time)
     after_epoch = share(after_steps(s), total)
     spent = spent(perf)
     python? = perf.language == "python"
@@ -269,6 +275,15 @@ defmodule Tycho.Performance do
            )},
         after_epoch > 0.25 &&
           {after_epoch, after_epoch_finding(s, after_epoch, spent.after, python?)},
+        widgets > 0.15 &&
+          {widgets,
+           finding(
+             "widgets",
+             level(spent.widgets),
+             "The training waits for the widgets",
+             "#{pct(widgets)} of each step goes to it: some widgets run the model too, and the device does one computation at a time. Without them a step takes about #{ms((steps_time - s.widgets) / w.steps)}, and #{ms(steps_time / w.steps)} with them. #{in_all(spent.widgets)}",
+             "Keep the ones you look at, or give them fewer rows: Confusion, Slices, Calibration, Threshold, Examples, Regression and Embeddings run the model after each epoch. In a long training, record it (record:) and open them on the recording afterwards."
+           )},
         overhead > 0.1 &&
           {overhead,
            finding(
@@ -347,12 +362,18 @@ defmodule Tycho.Performance do
   # What went to each of them since the start.
   defp spent(%{epochs: [_ | _] = epochs}) do
     sum = fn key -> epochs |> Enum.map(&(&1[key] || 0)) |> Enum.sum() end
-    %{data: sum.(:data), overhead: sum.(:overhead), after: sum.(:after)}
+
+    %{
+      data: sum.(:data),
+      overhead: sum.(:overhead),
+      widgets: sum.(:widgets),
+      after: sum.(:after)
+    }
   end
 
   defp spent(%{intervals: intervals}) do
     sum = fn key -> intervals |> Enum.map(& &1[key]) |> Enum.sum() end
-    %{data: sum.(:data), overhead: sum.(:overhead), after: 0}
+    %{data: sum.(:data), overhead: sum.(:overhead), widgets: sum.(:widgets), after: 0}
   end
 
   defp level(seconds), do: if(seconds < @little, do: "info", else: "warning")
@@ -395,7 +416,7 @@ defmodule Tycho.Performance do
   end
 
   defp compile_finding(%{first_step: first} = perf, w) when is_number(first) and w.steps > 0 do
-    step = (w.compute + w.data + w.overhead) / w.steps
+    step = (w.compute + w.data + w.overhead + w.widgets) / w.steps
 
     if first > 1.0 and first > 20 * step do
       python? = perf.language == "python"

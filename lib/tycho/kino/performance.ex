@@ -143,7 +143,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         intervals:
           Enum.map(
             perf.intervals,
-            &Map.take(&1, [:step, :epoch, :steps, :compute, :data, :overhead])
+            &Map.take(&1, [:step, :epoch, :steps, :compute, :data, :overhead, :widgets])
           ),
         epochs: perf.epochs
       }

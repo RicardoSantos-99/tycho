@@ -519,11 +519,16 @@ defmodule Tycho.Attribution do
     scores = scores(model, output)
 
     parts =
-      {Nx.Defn.jit(fn params, x -> scores.(params, x) end),
-       Nx.Defn.jit(&gradient(scores, &1, &2, &3)), Predict.build(model)}
+      {timed(Nx.Defn.jit(fn params, x -> scores.(params, x) end)),
+       timed(Nx.Defn.jit(&gradient(scores, &1, &2, &3))), Predict.build(model)}
 
     fn _row -> parts end
   end
+
+  defp timed(fun) when is_function(fun, 2),
+    do: fn a, b -> Tycho.Busy.run(fn -> fun.(a, b) end) end
+
+  defp timed(fun), do: fn a, b, c -> Tycho.Busy.run(fn -> fun.(a, b, c) end) end
 
   defp baseline(x, :zeros), do: Nx.broadcast(0.0, Nx.shape(x))
   defp baseline(x, n) when is_number(n), do: Nx.broadcast(n * 1.0, Nx.shape(x))

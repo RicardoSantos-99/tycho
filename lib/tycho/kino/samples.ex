@@ -327,7 +327,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           shown =
             try do
               state = Predict.model_state(params)
-              out = if is_function(fun, 2), do: fun.(state, epoch), else: fun.(state)
+
+              out =
+                Tycho.Busy.run(fn ->
+                  if is_function(fun, 2), do: fun.(state, epoch), else: fun.(state)
+                end)
+
               show(out, image)
             rescue
               e -> %{kind: "error", message: Exception.message(e)}

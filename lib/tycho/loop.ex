@@ -103,6 +103,7 @@ defmodule Tycho.Loop do
   What the function does after its last step (a validation, a mean) is a part of its own, and
   so are the `:params` and `:gradients` of the event. The first step, which compiles, is left
   out of the others, with what comes before it. Without `step/2`, only whole epochs are timed.
+  The time the training waited for the widgets, which run the model too, is told apart as well.
 
   ## The validation loss, row by row
 
@@ -144,9 +145,10 @@ defmodule Tycho.Loop do
   @first 6
   @split 7
   @interval 8
-  @whole 12
-  @waited 16
-  @counters 16
+  @whole 16
+  @free 24
+  @waited 27
+  @counters 27
 
   @enforce_keys [:train, :state, :run, :epochs]
   defstruct [
@@ -412,7 +414,7 @@ defmodule Tycho.Loop do
       ended = step_ended(c)
       meta = %{type: :step, epoch: run.epoch, step: step, run: run.name}
       meta = Map.put(meta, :timing, timing(c, @interval))
-      for i <- 0..3, do: :counters.put(c, @interval + i, 0)
+      for i <- 0..7, do: :counters.put(c, @interval + i, 0)
       Tycho.emit(numbers, Map.merge(run.about, meta))
       add(c, 2, now() - ended)
     else
@@ -494,7 +496,10 @@ defmodule Tycho.Loop do
   ## Timing
 
   # In the counters, in native units. For the steps since the last step event, and for those
-  # of the epoch: how many, the time between them, Tycho's own part, and the wait for data.
+  # of the epoch: how many, the time between them, Tycho's own part, and the wait for data;
+  # then, of the steps taken while a widget ran a model (Tycho.Busy), how many, their wait,
+  # their computation, and the time the widgets were at it. In @free, the first three of the
+  # steps that no widget held.
   defp add(c, what, n) do
     :counters.add(c, @interval + what, n)
     :counters.add(c, @whole + what, n)
@@ -509,32 +514,47 @@ defmodule Tycho.Loop do
       # At least 1: 0 is none yet.
       :counters.put(c, @first, max(took, 1))
     else
+      waited = min(:counters.get(c, @waited), took)
       add(c, 0, 1)
       add(c, 1, took)
-      add(c, 3, min(:counters.get(c, @waited), took))
+      add(c, 3, waited)
+      held(c, Tycho.Busy.overlap(t - took, t), [1, waited, took - waited])
     end
 
     :counters.put(c, @waited, 0)
     t
   end
 
+  defp held(c, 0, step),
+    do: for({n, i} <- Enum.with_index(step), do: :counters.add(c, @free + i, n))
+
+  defp held(c, over, step),
+    do: for({n, i} <- Enum.with_index(step ++ [over]), do: add(c, 4 + i, n))
+
   defp timing(c, from) do
-    [steps, took, overhead, data] = for i <- 0..3, do: :counters.get(c, from + i)
+    [steps, took, overhead, data, held, held_data, held_compute, over] =
+      for i <- 0..7, do: :counters.get(c, from + i)
+
+    free = for i <- 0..2, do: :counters.get(c, @free + i)
     first = :counters.get(c, @first)
+
+    {waited, slowed} =
+      Tycho.Busy.lost(List.to_tuple(free), {held, held_data, held_compute}, over)
 
     %{
       steps: steps,
-      compute: seconds(took - data),
+      compute: seconds(took - data - slowed),
       # Not told apart, it is in the time of the steps.
-      data: if(:counters.get(c, @split) == 1, do: seconds(data)),
+      data: if(:counters.get(c, @split) == 1, do: seconds(data - waited)),
       overhead: seconds(overhead),
+      widgets: seconds(waited + slowed),
       first_step: if(first > 0, do: seconds(first))
     }
   end
 
   defp epoch_began(c) do
     t = now()
-    for i <- 0..3, do: :counters.put(c, @whole + i, 0)
+    for i <- 0..7, do: :counters.put(c, @whole + i, 0)
     # What was waited for after the last step, as the rows of a validation, is of no step.
     :counters.put(c, @waited, 0)
     :counters.put(c, @epoch_start, t)
@@ -549,7 +569,14 @@ defmodule Tycho.Loop do
     if :counters.get(c, 1) == steps do
       # Nothing is known but the whole of it.
       whole = seconds(ended - from)
-      Map.merge(timing(c, @whole), %{compute: whole, data: nil, seconds: whole, rest: nil})
+
+      Map.merge(timing(c, @whole), %{
+        compute: whole,
+        data: nil,
+        widgets: 0.0,
+        seconds: whole,
+        rest: nil
+      })
     else
       Map.merge(timing(c, @whole), %{seconds: seconds(last - from), rest: seconds(ended - last)})
     end
