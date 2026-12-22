@@ -15,6 +15,7 @@ defmodule Tycho.Health do
   | `spikes`      | warning  | the loss jumps far above its recent values, again and again (3 times in 500 readings) |
   | `noisy`       | warning  | the loss bounces a lot over 60 readings and is not going down, in them or since the last epoch (and is not yet near 0); `info` once less than half of it is left |
   | `overfitting` | warning  | 3+ epochs after its best, the validation loss is over 2% worse while that of training improved, and by more than the choice of the rows explains |
+  | `apart`       | warning  | the validation loss is over 1.5 times that of training in each of the first three epochs: other data, or a model that answers otherwise in evaluation |
   | `validation_up` | info   | the same, but with so few validation rows that their choice may explain it |
   | `dead`        | warning  | half or more of a ReLU layer outputs zero for every input (20 rows of them at least) |
   | `big_updates` | warning  | an epoch changed a layer's weights by more than 50%, and the loss did not fall |
@@ -64,7 +65,7 @@ defmodule Tycho.Health do
   @levels %{"critical" => 0, "warning" => 1, "info" => 2}
   @ids ~w(nan nan_weights diverging exploding last_step_only stuck_averages spikes noisy
           overfitting validation_up dead big_updates one_class vanishing nan_metric no_loss plateau frozen
-          some_dead alike)
+          some_dead alike apart)
   # Fewer rows than this say little of a neuron that fires now and then.
   @few 20
 
@@ -765,6 +766,7 @@ defmodule Tycho.Health do
     |> stuck_averages(meta[:params], where)
     |> plateau(where)
     |> overfitting(where)
+    |> apart(where)
     |> gradients(gradient_norms(meta), train, on_purpose(meta), where)
     |> weights(meta, on_purpose(meta), where)
     |> survived(meta, where)
@@ -1093,6 +1095,79 @@ defmodule Tycho.Health do
       true ->
         stop
     end
+  end
+
+  # Overfitting takes time: at first the loss of the validation is below the mean of a training
+  # epoch, which has the steps before it learned. (Of 1200 ordinary trainings from epoch 1, 8
+  # had it 1.5 times above in the first three epochs: bikes of another season, X-rays of another
+  # source, and an LSTM that did not answer in evaluation as it did in training.)
+  @apart 1.5
+  defp apart(%{alerts: %{"stuck_averages" => %{active: true}}} = state, _),
+    do: resolve(state, "apart")
+
+  defp apart(state, where) do
+    {e, t, v} = List.last(state.epochs, {nil, nil, nil})
+
+    case state.epochs do
+      _ when not is_number(t) or not is_number(v) ->
+        state
+
+      [{0, _, _}, {1, _, _}, {2, _, _} | _] = epochs ->
+        first = Enum.take(epochs, 3)
+        above? = fn {_, t, v} -> is_number(t) and is_number(v) and t > 0 and v > @apart * t end
+
+        cond do
+          signed?(state) or not Enum.all?(first, above?) or few_rows?(state.parts[2], first) ->
+            state
+
+          above?.({e, t, v}) ->
+            [{_, t0, v0} | _] = first
+
+            raise_alert(
+              state,
+              "apart",
+              "warning",
+              where,
+              "The validation is far worse from the first epoch",
+              "Its loss was #{fmt(v0)} at epoch 1, #{Float.round(v0 / t0, 1)} times that of training (#{fmt(t0)}), and is #{fmt(v)} now, against #{fmt(t)}. Overfitting takes some epochs to show: this is something else.",
+              apart_hint(state.language)
+            )
+
+          true ->
+            resolve(state, "apart")
+        end
+
+      _ ->
+        state
+    end
+  end
+
+  # So few rows that which ones they are may explain it: the same are measured at every epoch.
+  defp few_rows?([_, _ | _] = parts, epochs) do
+    {_, t, _} = List.last(epochs)
+
+    if Enum.all?(parts, &is_number/1) do
+      n = length(parts)
+      mean = mean(parts)
+      sum = parts |> Enum.map(&((&1 - mean) ** 2)) |> Enum.sum()
+      mean - 2 * :math.sqrt(sum / (n - 1) / n) <= t
+    else
+      false
+    end
+  end
+
+  defp few_rows?(_, _), do: false
+
+  defp apart_hint(language) do
+    "Measure the loss of some training rows as the validation's is. If it is as high, the difference is in how it is measured: " <>
+      if(language == "python",
+        do:
+          "model.eval() changes the batch norms and the dropout (a layer may have a fault there on one device: try the CPU), or the loss is another one (class weights, label smoothing, a sum in place of a mean).",
+        else:
+          "the batch norms and the dropout of the :inference mode, or another loss (class weights, label smoothing, a sum in place of a mean)."
+      ) <>
+      " If it is low, the validation rows are of another kind: another time or place, or prepared in another way" <>
+      if(language == "python", do: ".", else: " (Tycho.Data.check/3 compares them).")
   end
 
   defp accuracy_text(before, now, epoch) when is_number(before) and is_number(now),

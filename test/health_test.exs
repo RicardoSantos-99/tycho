@@ -290,6 +290,38 @@ defmodule Tycho.HealthTest do
     assert with_accuracy.([0.6, 0.7, 0.7, 0.69, 0.68]).hint =~ "Stop earlier"
   end
 
+  test "a validation far worse from the first epoch is something else than overfitting" do
+    run = fn rows, meta ->
+      rows
+      |> Enum.with_index(meta[:from] || 0)
+      |> Enum.reduce(Health.new(), fn {{t, v}, e}, s ->
+        meta = Map.merge(%{type: :epoch, epoch: e}, Map.drop(meta, [:from]))
+        Health.observe(s, %{"loss" => t, "validation_loss" => v}, meta)
+      end)
+    end
+
+    lstm = [{0.23, 1.22}, {0.08, 1.11}, {0.062, 0.98}, {0.056, 0.96}]
+    s = run.(lstm, %{language: "python"})
+    assert [%{id: "apart", level: "warning", active: true} = a] = Health.alerts(s)
+    assert a.since == "epoch 3" and a.detail =~ "5.3 times that of training"
+    assert a.hint =~ "model.eval()"
+    assert [%{hint: hint}] = Health.alerts(run.(lstm, %{}))
+    assert hint =~ ":inference mode"
+
+    # It takes three epochs, the first of them included.
+    assert ids(run.(Enum.take(lstm, 2), %{})) == []
+    assert ids(run.(lstm, %{from: 4})) == []
+    assert ids(run.([{0.9, 1.0}, {0.4, 0.7}, {0.2, 0.6}, {0.1, 0.55}], %{})) == []
+
+    # A few rows, of losses that go from one end to the other, may be hard ones by chance.
+    parts = [0.0, 0.0, 0.0, 9.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert ids(run.(lstm, %{validation_parts: parts})) == []
+    assert ids(run.(lstm, %{validation_parts: List.duplicate(0.98, 10)})) == ["apart"]
+
+    # And it goes when the validation comes down to it.
+    assert ids(run.(lstm ++ [{0.05, 0.06}], %{})) == []
+  end
+
   test "a validation loss that rises no more than its rows explain is not overfitting" do
     # Ten parts of the validation rows, at the best epoch and now.
     run = fn now ->

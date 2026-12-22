@@ -83,6 +83,10 @@
   its report keep them, and `Tycho.Samples.read/2` gives them back.
 * **"The samples are all alike"**, an alert of `Tycho.Health` for a GAN that collapsed to one drawing or a
   model that answers the same to every prompt: the losses of the first look as those of one that learns.
+* **"The validation is far worse from the first epoch"**, an alert of `Tycho.Health` for what overfitting
+  does not explain: a validation of another time or place, or a model that answers otherwise in evaluation
+  than in training. Of 1200 trainings recorded from their first epoch, 8 have it, all with a reason. It came from an
+  LSTM with dropout on a Mac's GPU, which PyTorch 2.5.1 trains as another network than the one it evaluates.
 * Python: a training that reports several losses and no `loss`, on a GPU, was told that 73% of its time
   went to Tycho. It was the wait for the GPU, which is of the steps: Tycho took 0.2%.
 * Python: `run.epoch()` has the mean of every metric given to `run.step`, where it had that of the
