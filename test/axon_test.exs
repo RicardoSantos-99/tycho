@@ -362,7 +362,7 @@ defmodule Tycho.AxonTest do
   defp freeze(model), do: apply(Axon, :freeze, [model])
 
   test "how often always saying the most common class is right goes with the epochs" do
-    b = &Tycho.Axon.baseline/1
+    b = &Tycho.Baseline.of/1
     assert b.(Nx.tensor([[0], [0], [0], [1]])) == %{rows: 4, accuracy: 0.75}
     assert b.(Nx.tensor([2, 0, 2, 1, 2])) == %{rows: 5, accuracy: 0.6}
     assert b.(Nx.tensor([[0, 1], [0, 1], [1, 0], [0, 1]])) == %{rows: 4, accuracy: 0.75}

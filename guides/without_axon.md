@@ -104,7 +104,7 @@ See [What if I had changed it at epoch 30?](what_if.md) for what the answer says
 
 ### Its time, its gradients and its validation
 
-Three things more, each optional, give the widgets what they have of a training of Axon:
+Four things more, each optional, give the widgets what they have of a training of Axon:
 
 ```elixir
 defmodule Measure do
@@ -157,6 +157,9 @@ loop =
     the same, are enough.
   * **The validation loss of each row**, in place of its mean (which is what is drawn): with 50
     rows or more, `Tycho.Health` tells overfitting from a rise that a few rows explain.
+  * **The right classes**, for a classifier whose function returns a `"validation_accuracy"`:
+    with `validation_labels: y_val` in `Tycho.Loop.new/3`, `Tycho.Health` says when it is hardly
+    better than always giving the most common class.
 
 ## Two networks, as in a GAN
 

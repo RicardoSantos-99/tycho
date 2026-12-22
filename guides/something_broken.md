@@ -70,8 +70,8 @@ gives the validation loss of each row, and any other loop can (`validation_parts
 
 In a set of card payments where 1 in 600 is a fraud, a network with a validation accuracy of
 99.88% had found 7 of the 57 frauds. Always answering "not a fraud" gets 99.87%. With
-`validation:` and an accuracy among the metrics, the panel compares the two from the third
-epoch on:
+`validation:` (`validation_labels:` in `Tycho.Loop.new/3`) and an accuracy among the metrics,
+the panel compares the two from the third epoch on:
 
 > **The answers are hardly better than always saying the most common class.** On validation it
 > is wrong 50 times in 42721 (accuracy 99.88%), and always saying the most common class would

@@ -126,9 +126,8 @@ defmodule Tycho.Loop do
 
   ## What it does not send
 
-  Next to `Tycho.Axon.attach/2`, its events lack how often the most common class is right on
-  the validation rows (`Tycho.Health` does not say that a classifier is no better than that),
-  and the batches of a loss spike (`Tycho.Flight`).
+  Next to `Tycho.Axon.attach/2`, its events lack the batches of a loss spike
+  (`Tycho.Flight`).
 
   ## Branches
 
@@ -158,6 +157,7 @@ defmodule Tycho.Loop do
     :params,
     :gradients,
     :on_change,
+    :baseline,
     :seed,
     :record,
     hyperparams: %{},
@@ -192,6 +192,10 @@ defmodule Tycho.Loop do
       the loss on a fixed sample, a few hundred rows, or return those of the last step if the
       state keeps them (`nil` when it has none yet). Leave out the layers you do not train:
       theirs would look vanished. The guide [Without Axon](without_axon.md) has one;
+    * `:validation_labels`: the right classes of the validation rows (an index or a one-hot
+      row for each, or for each pixel or token), for a classifier whose function returns a
+      `"validation_accuracy"`: `Tycho.Health` says when it is hardly better than always
+      giving the most common class;
     * `:on_change`: `fn state, change -> state end`, see "What lives in the state";
     * `:modes`: which way a metric is better, when its name does not say (`[regret: :min]`);
     * `:every`: `step/2` emits one of every so many (default 10);
@@ -202,7 +206,7 @@ defmodule Tycho.Loop do
   def new(train, state, opts) do
     Tycho.Args.options!(
       opts,
-      ~w(run epochs hyperparams params gradients on_change modes every seed record)a,
+      ~w(run epochs hyperparams params gradients validation_labels on_change modes every seed record)a,
       "Tycho.Loop.new/3"
     )
 
@@ -242,6 +246,7 @@ defmodule Tycho.Loop do
       params: opts[:params],
       gradients: opts[:gradients],
       on_change: opts[:on_change],
+      baseline: baseline!(opts[:validation_labels]),
       modes: Tycho.Metric.modes!(opts[:modes], "Tycho.Loop.new/3"),
       every: every,
       seed: opts[:seed],
@@ -265,6 +270,17 @@ defmodule Tycho.Loop do
           "Tycho.Loop.new/3: hyperparams: must be a map or keyword list of settings named " <>
             "with atoms (learning_rate: 1.0e-2), got: #{inspect(hyper, limit: 5)}"
         )
+  end
+
+  defp baseline!(nil), do: nil
+
+  defp baseline!(labels) do
+    labels = if is_list(labels) and labels != [], do: Nx.tensor(labels), else: labels
+
+    Tycho.Baseline.of(labels) ||
+      raise ArgumentError,
+            "Tycho.Loop.new/3: validation_labels: must be classes, an index (0, 1, 2...) or a " <>
+              "one-hot row for each validation row, got: #{inspect(labels, limit: 5)}"
   end
 
   defp function!(nil, _arity, _what, _shape), do: :ok
@@ -632,6 +648,9 @@ defmodule Tycho.Loop do
       {t_params, meta} = timed(fn -> with_params(%{}, c, state) end)
       {t_gradients, meta} = timed(fn -> with_gradients(meta, c, state) end)
       meta = if parts, do: Map.put(meta, :validation_parts, parts), else: meta
+
+      meta =
+        if c.loop.baseline, do: Map.put(meta, :baseline, c.loop.baseline), else: meta
 
       after_steps = %{
         params: c.loop.params && t_params,

@@ -233,6 +233,35 @@ defmodule Tycho.LoopTest do
       end
     end
 
+    test "Health says when a classifier always gives the most common class" do
+      # 90 of 100 rows are of class 0.
+      labels = for i <- 0..99, do: if(rem(i, 10) == 0, do: 1, else: 0)
+      train = &fn s, _ -> {s, %{"loss" => 0.3, "validation_accuracy" => &1}} end
+      test = self()
+
+      alerts = fn labels, accuracy ->
+        Tycho.listen(:loop_health, fn m, meta -> send(test, {:seen, m, meta}) end, run: "k")
+        Loop.run(loop("k", train: train.(accuracy), epochs: 4, validation_labels: labels))
+        Tycho.stop(:loop_health)
+        Tycho.Health.new() |> observed() |> Tycho.Health.alerts() |> Enum.map(& &1.id)
+      end
+
+      column = Nx.tensor(labels) |> Nx.new_axis(1)
+
+      for given <- [labels, Nx.tensor(labels), column, Nx.equal(column, Nx.tensor([[0, 1]]))] do
+        assert "one_class" in alerts.(given, 0.9)
+        refute "one_class" in alerts.(given, 0.99)
+      end
+
+      refute "one_class" in alerts.(nil, 0.9)
+
+      for bad <- [Nx.tensor([0.5, 1.2]), [], :labels, Nx.tensor([-1, 2])] do
+        assert_raise ArgumentError, ~r/validation_labels: must be classes/, fn ->
+          loop("k", validation_labels: bad)
+        end
+      end
+    end
+
     test "a rise by chance is told from overfitting, with the rows" do
       # Better on average at epoch 2 than at 6, but in no more parts than chance gives.
       health = fn rows ->

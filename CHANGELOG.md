@@ -174,7 +174,9 @@
     `:shares` and `:seconds`, `:rest` (what the function does after its last step);
   * `gradients:` in `Tycho.Loop.new/3`, a function of the state;
   * a `"validation_loss"` that is the loss of each row goes out as their mean, and tells
-    overfitting from a rise that a few rows explain.
+    overfitting from a rise that a few rows explain;
+  * `validation_labels:` in `Tycho.Loop.new/3`, for Health to say when a classifier is hardly
+    better than always giving the most common class.
 * A training with several losses and none called "loss", as a GAN, was told by Health to name
   one of them, which has a healthy GAN reported as stuck. It says now that they are checked for
   NaN only, and why to leave it so. The guide on training without Axon has a GAN.

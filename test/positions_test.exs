@@ -103,7 +103,7 @@ defmodule Tycho.PositionsTest do
   end
 
   test "how often always saying the most common class is right, of the positions", c do
-    b = &Tycho.Axon.baseline/1
+    b = &Tycho.Baseline.of/1
     share = 1 - Nx.to_number(Nx.mean(c.mask))
     total = @n * 64
 
