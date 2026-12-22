@@ -154,7 +154,7 @@ defmodule Tycho.Slices do
     defstruct [:agent, :id, :setup]
   end
 
-  alias Tycho.{Permutation, Text}
+  alias Tycho.{Args, Permutation, Text}
 
   @setup_options ~w(by features categories text classes task discover group confirm error metric min_size top output
                     inverse)a
@@ -1522,14 +1522,14 @@ defmodule Tycho.Slices do
       gained =
         changes |> Enum.filter(&(-&1.rise > 2 * &1.se)) |> Enum.min_by(& &1.rise, fn -> nil end)
 
-      from_to = &"#{&1.label} (#{value(setup, &1.before)} → #{value(setup, &1.now)})"
+      from_to = &"#{Args.shown(&1.label)} (#{value(setup, &1.before)} → #{value(setup, &1.now)})"
       # Counted from 1, as everywhere they are read.
       epochs = Enum.map(observations, &(&1.epoch + 1))
 
       %{
         id: "got_worse",
         level: "warning",
-        title: "#{top.label} got worse#{while_the_average(top, setup, last)}",
+        title: "#{Args.shown(top.label)} got worse#{while_the_average(top, setup, last)}",
         detail:
           "Its #{setup.metric} went from #{value(setup, top.before)} (epochs " <>
             "#{Enum.at(epochs, top.at - window + 1)} to #{Enum.at(epochs, top.at)}) to " <>
@@ -1666,10 +1666,10 @@ defmodule Tycho.Slices do
         level: if(h.error - overall >= typical, do: "warning", else: "info"),
         title:
           "Served worst by #{g.name}: " <>
-            (top |> Enum.take(3) |> Enum.map_join(", ", & &1.label)),
+            (top |> Enum.take(3) |> Enum.map_join(", ", &Args.shown(&1.label))),
         detail:
           Enum.map_join(Enum.take(top, 3), "; ", fn h ->
-            "#{h.label}: #{value(setup, h.error)} (#{h.count} examples#{units_text(h, setup, setup.units)})"
+            "#{Args.shown(h.label)}: #{value(setup, h.error)} (#{h.count} examples#{units_text(h, setup, setup.units)})"
           end) <>
             " against #{value(setup, overall)} overall#{setup[:output]}" <>
             if(length(top) > 3, do: ", and #{length(top) - 3} more.", else: ".")
@@ -1819,7 +1819,7 @@ defmodule Tycho.Slices do
         {label, j} <- Enum.with_index(g.labels),
         [count, e, _] <- [stat(last, gi, j)],
         count >= 10 and far_worse?(e, last, setup) do
-      %{label: "#{g.name} #{label}", count: count, error: e}
+      %{label: "#{g.name} #{Args.shown(label)}", count: count, error: e}
     end
     |> Enum.max_by(& &1.error, fn -> nil end)
   end

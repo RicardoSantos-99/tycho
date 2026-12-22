@@ -4,12 +4,28 @@ defmodule Tycho.Baseline do
   # How often always saying the most common class is right, for labels that are classes:
   # 0 and 1 in one column, an index per row, or one-hot rows. Nil for any other. Of an
   # answer for each position (the pixels of a mask), how often it is right on the positions,
-  # `rows` being how many there are.
-  def of(%Nx.Tensor{shape: shape} = y) do
-    if Tycho.Args.positions?(shape), do: position_baseline(y), else: row_baseline(y)
+  # `rows` being how many there are. The words of a text, each by its index, have the shape
+  # of a row of labels: `answers`, the shape of what the model gives, tells them.
+  def of(y, answers \\ nil)
+
+  def of(%Nx.Tensor{shape: shape} = y, answers) do
+    cond do
+      Tycho.Args.positions?(shape) -> position_baseline(y)
+      each_position?(shape, answers) -> index_baseline(y)
+      true -> row_baseline(y)
+    end
   end
 
-  def of(_), do: nil
+  def of(_, _), do: nil
+
+  defp each_position?({_, n}, {_, n, k}), do: n > 1 and k > 1
+  defp each_position?({_, n, 1}, {_, n, k}), do: n > 1 and k > 1
+  defp each_position?(_, _), do: false
+
+  defp index_baseline(y) do
+    counts = shares(y)
+    if counts, do: %{rows: Nx.size(y), accuracy: Enum.max(counts), positions: true}
+  end
 
   defp position_baseline(y) do
     k = Nx.axis_size(y, -1)

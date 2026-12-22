@@ -933,6 +933,14 @@ defmodule Tycho.HealthTest do
     assert a.title == "lstm_0, lstm_1 learn from the last step alone"
     assert a.detail =~ "Nx 0.13.1" and a.hint =~ "unroll: :static"
   end
+
+  test "a training that lowers another loss than the one it was given" do
+    meta = %{type: :epoch, epoch: 0, other_loss: %{inside: 24443.9, outside: 4.5645}}
+    assert [a] = Health.new() |> Health.observe(%{"loss" => 24443.9}, meta) |> Health.alerts()
+    assert a.id == "other_loss" and a.level == "critical"
+    assert a.detail =~ "2.44e+04 in the step of the training and 4.5645 outside it"
+    assert a.hint =~ "from_logits: true"
+  end
 end
 
 defmodule Tycho.Kino.HealthTest do

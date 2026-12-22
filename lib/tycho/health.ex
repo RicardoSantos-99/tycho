@@ -11,6 +11,7 @@ defmodule Tycho.Health do
   | `diverging`   | critical | the last losses are more than 5× its starting value, or one is 100× that of the first batch and the next is still above it (in a training that sends only epochs, those of the last two, or one, against the first) |
   | `exploding`   | critical | a layer's gradient norm is huge for this loss, or 100× the largest it had at first |
   | `last_step_only` | critical | a recurrent layer learns from the last step of the sequence alone: Nx before 1.0 gets its gradient wrong, unless it has `unroll: :static` (with the `:model` of `Tycho.Axon.attach/2`) |
+  | `other_loss` | critical | the step of the training computes another loss than the one it was given: Axon (up to 0.9) forgets the `sparse: true` of `categorical_cross_entropy` when the model ends in a softmax (with the `:model`, the `:loss` and rows to try them on) |
   | `stuck_averages` | critical | a batch norm learns and its averages (`"mean"`, `"var"`) are still those it started with: Axon loses them in a model with a connection that skips layers, and the model answers wrong outside training |
   | `spikes`      | warning  | the loss jumps far above its recent values, again and again (3 times in 500 readings) |
   | `noisy`       | warning  | the loss bounces a lot over 60 readings and is not going down, in them or since the last epoch (and is not yet near 0); `info` once less than half of it is left |
@@ -63,7 +64,7 @@ defmodule Tycho.Health do
   # batches of 4, some always jump.
   @span 500
   @levels %{"critical" => 0, "warning" => 1, "info" => 2}
-  @ids ~w(nan nan_weights diverging exploding last_step_only stuck_averages spikes noisy
+  @ids ~w(nan nan_weights diverging exploding last_step_only other_loss stuck_averages spikes noisy
           overfitting validation_up dead big_updates one_class vanishing nan_metric no_loss plateau frozen
           some_dead alike apart)
   # Fewer rows than this say little of a neuron that fires now and then.
@@ -763,6 +764,7 @@ defmodule Tycho.Health do
     state
     |> diverging_by_epoch(where)
     |> last_step_only(meta[:last_step_only], where)
+    |> other_loss(meta[:other_loss], where)
     |> stuck_averages(meta[:params], where)
     |> plateau(where)
     |> overfitting(where)
@@ -816,6 +818,24 @@ defmodule Tycho.Health do
   end
 
   defp last_step_only(state, _, _), do: state
+
+  defp other_loss(state, %{inside: inside, outside: outside}, where)
+       when is_number(inside) and is_number(outside) do
+    raise_alert(
+      state,
+      "other_loss",
+      "critical",
+      where,
+      "The training lowers another loss than the one it was given",
+      "Of the same answers, it is #{fmt(inside)} in the step of the training and " <>
+        "#{fmt(outside)} outside it. Axon's categorical_cross_entropy forgets sparse: true " <>
+        "when the model ends in a softmax: the index of the class counts as a weight on all " <>
+        "the classes, and what is taught is to answer them all alike.",
+      "Take the softmax out of the model and give the loss from_logits: true, or keep it and give one-hot targets. Then train again: nothing was learned from the targets."
+    )
+  end
+
+  defp other_loss(state, _, _), do: state
 
   # In training a batch norm uses the numbers of the batch, and outside it the averages it
   # kept. Never written (0 and 1), the validation loss is that of another function: it goes up

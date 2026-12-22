@@ -1717,6 +1717,66 @@ defmodule Tycho.BrowserTest do
     end
   end
 
+  test "of many classes: the groups a finding names come first, and the likeliest of an answer",
+       %{tmp_dir: dir} do
+    # Class 0 is wrong in 45 of 60, the first 40 classes in their only row, the others never.
+    names = for i <- 0..79, do: if(i == 0, do: ",", else: "k#{i}")
+    y = List.duplicate(0, 60) ++ Enum.to_list(1..40) ++ for(i <- 0..599, do: 41 + rem(i, 39))
+
+    said =
+      for {c, i} <- Enum.with_index(y),
+          do: if((c == 0 and i < 45) or c in 1..40, do: 41, else: c)
+
+    sure = Nx.equal(Nx.new_axis(Nx.tensor(said), 1), Nx.iota({1, 80}))
+    probs = Nx.divide(Nx.add(sure, 0.001), 1.08)
+
+    # It answers the softmax of its input.
+    same = %{"same" => %{"kernel" => Nx.eye(80, type: :f32)}}
+    input = Axon.input("x", shape: {nil, 80})
+    model = Axon.dense(input, 80, name: "same", use_bias: false, activation: :softmax)
+    x = Nx.tensor([for(i <- 0..79, do: if(i == 70, do: 3.0, else: i / 100))])
+
+    widgets = [
+      slices: K.Slices.new(id: :many, run: "many", discover: false, classes: names),
+      why:
+        K.Attribution.new(model, x,
+          id: :many_why,
+          run: "many",
+          y: Nx.tensor([5]),
+          classes: names
+        )
+    ]
+
+    first = Map.new(widgets, fn {k, w} -> {k, connect(w, nil, 30_000)} end)
+
+    for e <- 0..1 do
+      Tycho.Predictions.emit(probs, y, run: "many", epoch: e)
+      meta = %{type: :epoch, run: "many", epoch: e, params: same}
+      Tycho.emit(%{"loss" => 1.0}, meta)
+    end
+
+    events = collect(Map.new(widgets, fn {k, w} -> {w.ref, k} end))
+    last = Map.new(widgets, fn {k, w} -> {k, connect(w, nil, 30_000)} end)
+    result = browse(dir, widgets, first, last, events)
+    Tycho.stop(:many)
+    Tycho.stop(:many_why)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      slices = result["widgets"]["slices-#{variant}"]["content"]
+      assert slices =~ "Served worst by class: “,”"
+      assert slices =~ "the worst are told by what is sure: 1 wrong of 1 says less than 60 of 80"
+      # In the chart by epoch, the first of the worst.
+      assert slices =~ ~r/by epoch \(the 8 worst\).*?■ ,\s+■ k1\s/s
+
+      why = result["widgets"]["why-#{variant}"]["content"]
+      assert why =~ "the likeliest; the other 67 classes have"
+      # The true class is there, though not among the likeliest.
+      assert why =~ ~r/true class: k5.*k70\s+\d+%\s+k79\s+2%.*k5\s+1%/s
+      refute why =~ ~r/k6\s+1%/
+    end
+  end
+
   test "the predictions a training sends: open pages wait for them, and start again with others",
        %{tmp_dir: dir} do
     data = fn n, classes ->

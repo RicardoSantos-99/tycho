@@ -2940,8 +2940,10 @@ defmodule Tycho.Data do
       if(length(names) > 5, do: " and #{length(names) - 5} more", else: "")
   end
 
-  defp class_names([one]), do: "Class #{one.name}"
-  defp class_names(classes), do: "Classes " <> Enum.map_join(classes, ", ", & &1.name)
+  defp class_names([one]), do: "Class #{Tycho.Args.shown(one.name)}"
+
+  defp class_names(classes),
+    do: "Classes " <> Enum.map_join(classes, ", ", &Tycho.Args.shown(&1.name))
 
   defp verb([_], one, _many), do: one
   defp verb(_, _one, many), do: many

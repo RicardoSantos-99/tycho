@@ -117,6 +117,27 @@ compile the longer it is:
 {sequence, _state} = Axon.lstm(input, 64, unroll: :static)
 ```
 
+### A loss that is another one inside the training
+
+With Axon up to 0.9, `categorical_cross_entropy` forgets `sparse: true` when the model ends in a
+softmax, and only in the compiled step of the training: the index of the class counts as a weight
+on all the classes, and the model learns to answer them all alike. Nothing raises, and the
+validation loss, computed outside, is right. A model of the next character of a text stood at a
+validation loss of 4.56, that of a guess among its 96 characters, for all its epochs; without
+the softmax it got to 1.8.
+
+With `model:`, `loss:` and `validation:` in the adapter, Tycho compares the two losses as the
+training starts, and the log and the panel say when they differ. Leave the softmax out:
+
+```elixir
+loss =
+  &Axon.Losses.categorical_cross_entropy(&1, &2,
+    sparse: true,
+    from_logits: true,
+    reduction: :mean
+  )
+```
+
 ## Gradient flow
 
 ```elixir

@@ -653,7 +653,10 @@ defmodule Tycho.Calibration do
 
   defp few_names(list) do
     names =
-      list |> Enum.sort_by(&(-&1.examples)) |> Enum.take(3) |> Enum.map_join(", ", & &1.class)
+      list
+      |> Enum.sort_by(&(-&1.examples))
+      |> Enum.take(3)
+      |> Enum.map_join(", ", &Tycho.Args.shown(&1.class))
 
     if length(list) > 3, do: "#{names} and #{length(list) - 3} more", else: names
   end
@@ -814,7 +817,10 @@ defmodule Tycho.Calibration do
             "as often as it says shows an ECE of about #{num(chance.ece)}: nothing here is " <>
             "beyond chance."
         )
-        |> Map.put(:hint, "Measure it on more examples: on four times as many, chance does half.")
+        |> Map.put(
+          :hint,
+          "Measure it on more examples (samples: says how many): on four times as many, chance does half."
+        )
 
       over? ->
         finding(

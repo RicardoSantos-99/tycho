@@ -28,6 +28,12 @@ The metric is a function because `Axon.Loop.metric(:accuracy)` takes a class per
 with one per pixel. Call it `"accuracy"`: the adapter then measures the validation accuracy over
 the positions, and `Tycho.Health` can compare it with always giving the most common class.
 
+A model of text that gives the next word at each place is trained the same way. With the targets
+as indices, [leave the softmax out of the model](something_broken.md#a-loss-that-is-another-one-inside-the-training).
+And `Axon.gru` and `Axon.lstm` start from random numbers that differ from row to row of a batch,
+in the predictions too: the first answers of a sequence change with its place in the batch.
+`recurrent_initializer: :zeros` makes them start alike.
+
 That comparison matters here more than elsewhere. Where 9 pixels in 10 are background, a network
 that answers background everywhere is right 90% of the time. The panel says so from the third
 epoch on.

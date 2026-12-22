@@ -55,6 +55,18 @@
     model: `Tycho.Kino.Anomaly.new(run: "payments")`, and in the report of a recording. The errors
     are sent, not the rows nor their copies. Each epoch gets the `validation_auc` and the
     `validation_average_precision`.
+* **"The training lowers another loss than the one it was given"**, a critical alert of
+  `Tycho.Health`, and a warning in the log as the training starts: Axon up to 0.9 forgets the
+  `sparse: true` of `categorical_cross_entropy` when the model ends in a softmax, and the model
+  learns to answer all the classes alike, with no error raised.
+* **Models of text that answer at each place**, with the targets as indices (`{n, length}`): Health
+  compares their accuracy with always giving the most common word. It said nothing of one that
+  learned nothing.
+* Many classes (the characters of a text, say): `Tycho.Kino.Slices` draws the groups that are surely
+  the worst, those its findings name, where classes of one or two rows, all wrong, took all the
+  places. `Tycho.Kino.Attribution` lists the 12 likeliest classes, the true one and the one
+  explained, not all of them. And a name that is only punctuation is quoted in what the
+  panels say.
 * **Several labels a row** (columns of 0 and 1, more than one of them 1):
   * `Tycho.Data` looks at them: labels that no training row has, that all have, that are always in
     the same rows, too rare, or missing from the test set; shares that differ between train and

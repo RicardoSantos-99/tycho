@@ -23,6 +23,11 @@ defmodule Tycho.ArgsTest do
     assert_raise ArgumentError, ~r/must be a keyword list/, fn -> Args.options!(5, [], "f/1") end
   end
 
+  test "a name in the middle of a sentence is quoted when it is only punctuation" do
+    assert Enum.map(["dog", "é", 3, :cat], &Args.shown/1) == ["dog", "é", "3", "cat"]
+    assert Enum.map([",", ". .", "'", ""], &Args.shown/1) == ["“,”", "“. .”", "“'”", "“”"]
+  end
+
   test "an option renamed before 0.1 says its new name" do
     model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1, activation: :sigmoid)
     x = Nx.iota({4, 2}, type: :f32)

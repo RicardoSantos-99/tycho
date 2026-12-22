@@ -527,6 +527,70 @@ defmodule Tycho.AxonTest do
     # A number to predict, or several.
     assert b.(Nx.tensor([[0.5], [1.5]])) == nil
     assert b.(Nx.tensor([[1, 1], [0, 1]])) == nil
+
+    # The next word at each place of a text, by its index: only the shape of the answers tells.
+    words = Nx.tensor([[3, 1, 3], [0, 3, 2]])
+    each = %{rows: 6, accuracy: 0.5, positions: true}
+    assert Tycho.Baseline.of(words, {2, 3, 4}) == each
+    assert Tycho.Baseline.of(Nx.new_axis(words, -1), {2, 3, 4}) == each
+    assert Tycho.Baseline.of(words, {2, 3}) == b.(words)
+    # A row of numbers for each position is no index.
+    assert Tycho.Baseline.of(Nx.tensor([[0.5, 1.5]]), {1, 2, 4}) == nil
+  end
+
+  # Axon up to 0.9 forgets sparse: true when the model ends in a softmax: the loss it lowers is
+  # not the one it was given.
+  test "a loss that is another one in the step of the training" do
+    {x, _} = Nx.Random.normal(Nx.Random.key(0), shape: {40, 5, 3})
+    index = Nx.argmax(x, axis: -1)
+    hot = Nx.equal(Nx.new_axis(index, -1), Nx.iota({1, 1, 3})) |> Nx.as_type(:f32)
+    logits = Axon.input("x", shape: {nil, 5, 3}) |> Axon.dense(3)
+    softmax = Axon.softmax(logits)
+    cross = &Axon.Losses.categorical_cross_entropy/3
+    sparse = &cross.(Nx.new_axis(&1, -1), &2, [reduction: :mean] ++ &3)
+
+    run = fn model, loss, y ->
+      batches = [{x[0..19], y[0..19]}, {x[20..39], y[20..39]}]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          model
+          |> Axon.Loop.trainer(loss, :sgd, log: 0, seed: 0)
+          |> Tycho.Axon.attach(model: model, loss: loss, validation: {x, y}, metrics: [])
+          |> Axon.Loop.run(batches, Axon.ModelState.empty(), epochs: 1)
+        end)
+
+      {log, List.last(for {:event, _, %{type: :epoch} = meta} <- flush(), do: meta)}
+    end
+
+    # What this Axon does, asked of it.
+    z = Nx.tensor([[1.0, 2.0, 0.5]])
+    ask = &cross.(Nx.tensor([[2]]), Axon.Activations.softmax(&1), sparse: true)
+    wrong? = Nx.to_number(Nx.subtract(Nx.Defn.jit(ask).(z), ask.(z))[0]) |> abs() > 0.01
+
+    {log, meta} = run.(softmax, &sparse.(&1, &2, sparse: true), index)
+
+    if wrong? do
+      assert %{inside: inside, outside: outside} = meta.other_loss
+      assert inside > outside + 0.5
+      assert log =~ "The training lowers another loss than the one it was given"
+    else
+      refute Map.has_key?(meta, :other_loss)
+    end
+
+    # Each index with the baseline of its place, and nothing to say of what is right.
+    assert %{positions: true, rows: 200} = meta.baseline
+
+    for {model, loss, y} <- [
+          {logits, &sparse.(&1, &2, sparse: true, from_logits: true), index},
+          {softmax, &cross.(&1, &2, reduction: :mean), hot},
+          # Axon warns of this one, and the training is right: it uses the logits.
+          {softmax, &sparse.(&1, &2, sparse: true, from_logits: true), index}
+        ] do
+      {log, meta} = run.(model, loss, y)
+      refute Map.has_key?(meta, :other_loss)
+      refute log =~ "another loss"
+    end
   end
 
   test "a model with several inputs: validation and gradients" do

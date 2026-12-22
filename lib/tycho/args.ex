@@ -12,6 +12,14 @@ defmodule Tycho.Args do
     do: raise(ArgumentError, "#{what}: must be the list of their names, got: #{inspect(names)}")
 
   @doc false
+  # A name in the middle of a sentence: one without letters or numbers, such as a comma, is
+  # taken for part of it.
+  def shown(name) do
+    name = to_string(name)
+    if name =~ ~r/[\p{L}\p{N}]/u, do: name, else: "“#{name}”"
+  end
+
+  @doc false
   # Those of the classes, as text, of a model of `k` outputs (`nil` when not known yet): one
   # for each, or, without one per class, a name would be read as that of another.
   def class_names!(names, k) do

@@ -148,7 +148,9 @@ if Code.ensure_loaded?(Axon) do
     and epoch events `meta.frozen`, the layers that are frozen, when there are any. `Tycho.Health` uses both.
 
     With `:model`, they carry `meta.last_step_only`, `%{layers, nx}`, when the model has
-    recurrent layers whose gradient this version of Nx gets wrong (see `Tycho.Health`).
+    recurrent layers whose gradient this version of Nx gets wrong, and `meta.other_loss`,
+    `%{inside, outside}`, when the step of the training computes another loss than `:loss`
+    does outside it (see `Tycho.Health`).
 
     Measurements of epoch events are the epoch's training metrics plus the validation
     ones. If you use `Axon.Loop.validate/4` instead, its
@@ -309,6 +311,7 @@ if Code.ensure_loaded?(Axon) do
       }
 
       loop
+      |> compare_losses(opts[:model], opts[:loss], opts[:validation] || opts[:gradients], counter)
       |> probe(validation, gradients)
       |> Axon.Loop.handle_event(:epoch_completed, &epoch(&1, extras, run))
       |> Axon.Loop.handle_event(:epoch_completed, &after_epoch(&1, checkpoint, counter, run))
@@ -408,6 +411,86 @@ if Code.ensure_loaded?(Axon) do
     end
 
     defp loss?(_), do: false
+
+    # Axon's softmax and sigmoid keep the numbers they were given, and its cross-entropies use
+    # those when the model is compiled with them, as in the step of a training. Up to 0.9 the
+    # one of classes then forgets that sparse: true was asked: the index of the class counts as
+    # a weight on all of them, and the training teaches to answer them all alike. Outside, in
+    # the validation, the loss is right. So both are asked of a few rows, and compared. (With
+    # from_logits: true after a softmax they differ too, but there the training is right, and
+    # Axon says so itself.)
+    @other_loss "The training lowers another loss than the one it was given: Axon's " <>
+                  "categorical_cross_entropy forgets sparse: true when the model ends in a " <>
+                  "softmax. Take the softmax out of the model and give the loss from_logits: " <>
+                  "true, or give one-hot targets"
+
+    defp compare_losses(loop, %Axon{} = model, loss, data, counter)
+         when is_function(loss, 2) and data != nil do
+      if softmax?(model) do
+        {_init, predict} = Axon.build(model)
+
+        Axon.Loop.handle_event(loop, :started, fn state ->
+          case two_losses(predict, loss, data, step_weights(state.step_state)) do
+            {inside, outside} = both ->
+              require Logger
+
+              Logger.warning(
+                "Tycho.Axon.attach/2: #{@other_loss}. Of the same answers, it is " <>
+                  "#{Float.round(inside, 3)} in the training and #{Float.round(outside, 3)} outside."
+              )
+
+              Process.put({__MODULE__, counter, :losses}, both)
+
+            _ ->
+              :ok
+          end
+
+          {:continue, state}
+        end)
+      else
+        loop
+      end
+    end
+
+    defp compare_losses(loop, _model, _loss, _data, _counter), do: loop
+
+    defp softmax?(%Axon{output: id, nodes: nodes}),
+      do: match?(%{op_name: :softmax}, nodes[id])
+
+    # Of the same answers: those of the model for a few rows, none of them so sure that the
+    # logarithm of a 0 is what makes the difference. Nil when the index is no weight: as one,
+    # the loss of the class 2 is twice that of the class 1. (Nil too for a loss that cannot be
+    # asked so.)
+    defp two_losses(predict, loss, data, weights) do
+      {x, y} = if is_list(data), do: hd(data), else: data
+      p = predict.(weights, first_rows(x))
+      logits = p |> Nx.add(1.0e-3) |> Nx.log()
+      y = first_rows(y)
+      number = &(&1 |> Nx.mean() |> Nx.to_number())
+
+      outside =
+        loss.(y, Nx.divide(Nx.exp(logits), Nx.sum(Nx.exp(logits), axes: [-1], keep_axes: true)))
+
+      step = Nx.Defn.jit(fn y, z -> loss.(y, Axon.Activations.softmax(z, axis: -1)) end)
+
+      all = fn class ->
+        number.(step.(Nx.broadcast(Nx.tensor(class, type: y.type), y), logits))
+      end
+
+      with true <- Nx.shape(y) != Nx.shape(p),
+           a when is_float(a) <- number.(step.(y, logits)),
+           b when is_float(b) <- number.(outside),
+           true <- abs(a - b) > 0.01 * abs(b),
+           one when is_float(one) <- all.(1),
+           two when is_float(two) <- all.(2),
+           true <- abs(two - 2 * one) <= 1.0e-3 * abs(one) do
+        {a, b}
+      else
+        _ -> nil
+      end
+    rescue
+      _ -> nil
+    end
 
     # The validation rows and the gradient sample go through the model as the training
     # starts, a few rows of each: a wrong shape shows now, not after the first epoch.
@@ -1077,6 +1160,12 @@ if Code.ensure_loaded?(Axon) do
           else: meta
 
       meta =
+        case Process.get({__MODULE__, extras.counter, :losses}) do
+          nil -> meta
+          {inside, outside} -> Map.put(meta, :other_loss, %{inside: inside, outside: outside})
+        end
+
+      meta =
         case frozen(state.step_state) do
           [] -> meta
           layers -> Map.put(meta, :frozen, layers)
@@ -1254,6 +1343,8 @@ if Code.ensure_loaded?(Axon) do
             if opts[:predictions] not in [nil, false],
               do: Tycho.Validation.sender!(model, x, y, opts[:predictions])
 
+          answers = if is_struct(x, Nx.Tensor), do: Tycho.Predict.output_shape(model, x)
+
           measure = fn %{step_state: step_state, metrics: train_metrics}, send ->
             weights = step_weights(step_state)
             pred = predict_batched(predict, weights, x)
@@ -1281,7 +1372,7 @@ if Code.ensure_loaded?(Axon) do
             end)
           end
 
-          %{measure: measure, probe: probe, baseline: Tycho.Baseline.of(y)}
+          %{measure: measure, probe: probe, baseline: Tycho.Baseline.of(y, answers)}
       end
     end
 
