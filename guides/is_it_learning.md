@@ -8,13 +8,18 @@ The first question of every training. Four widgets answer it from different dist
 Tycho.Kino.Curves.new()
 ```
 
-![Accuracy and loss by step](images/curves.png)
+![Loss and accuracy of a network on digits, training and validation, by step](images/curves.png)
 
-Every metric of the step events, by step, each on its own row and scale: the loss and
-the training metrics. The loss is the mean of the last `every:` steps, not Axon's running
-average since the start of training, which lags far behind late in a run. With
-`validation:` in `Tycho.Axon.attach/2`, a second chart per metric draws train against
-validation by epoch (see [Is it generalizing?](generalizing.md)). Epochs count from 1.
+A chart per metric, training and validation together (`validation:` in
+`Tycho.Axon.attach/2`, see [Is it generalizing?](generalizing.md)). The training curve has a
+point per step event: the loss is the mean of the last `every:` steps, not Axon's running
+average since the start of training, which lags far behind late in a run. The dashed rule is
+on the epoch of the best validation value. Epochs count from 1.
+
+Over the charts: the axis (by step, by epoch, or by the time since the start), the
+smoothing, and a log scale. Drag over a chart to zoom, a double click to go back. A
+learning rate changed on the way, a fork, and the alerts of
+[Health](something_broken.md) that the metrics alone tell are marked where they came.
 
 It follows one training at a time: one that starts while another trains is left out,
 and a line under the charts says so (`run:` picks which; Compare shows several).
@@ -57,15 +62,18 @@ for lr <- [0.001, 0.01, 0.1] do
 end
 ```
 
-![The loss of five runs, one color each, smoothed over the raw curve](images/compare.png)
+![The loss and the accuracy of five runs, one color each, over the table of them](images/compare.png)
 
-One color per run, smoothed like TensorBoard (`smoothing:`, raw curve faint behind),
-validation dashed when there is one, and a table with each run's last and best values,
-in the order the runs came. A run keeps its color in every chart. A click on a run in
-the legend picks it out of the others; another click gives them back. Each chart keeps
-up to `window:` points (5000): past it, the long runs keep every other point, their start
-included, and the short ones all of theirs. For runs already recorded, `Tycho.Kino.Runs`
-lists them to pick and compare.
+One color per run, smoothed like TensorBoard (the raw curve faint behind), validation
+dashed when there is one, with a ring on its best epoch. The controls are those of Curves:
+by epoch is the fair axis between runs with batches of different sizes, and by time between
+models that differ in cost.
+
+The table has the hyperparameters that differ, and each run's last and best values: a
+click on a column sorts by it, one on a run picks it out of the others in the charts, and
+its box hides it. Each chart keeps up to `window:` points (5000): past it, the long runs keep
+every other point, their start included, and the short ones all of theirs. For runs already
+recorded, `Tycho.Kino.Runs` lists them to pick and compare.
 
 ## The network as a graph
 

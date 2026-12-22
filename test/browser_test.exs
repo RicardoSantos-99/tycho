@@ -67,6 +67,8 @@ defmodule Tycho.BrowserTest do
       histograms: K.Histograms.new(model, id: id.(:histograms), run: "w"),
       gradient_flow: K.GradientFlow.new(model, id: id.(:gradient_flow), run: "w"),
       performance: K.Performance.new(id: id.(:performance), run: "w"),
+      curves: K.Curves.new(id: id.(:curves), run: "w"),
+      compare: K.Compare.new(id: id.(:compare)),
       graph: K.Graph.new(model, id: id.(:graph), run: "w"),
       progress: K.Progress.new(id: id.(:progress), run: "w"),
       confusion: K.Confusion.new(model, x, y, classes: classes, id: id.(:confusion), run: "w"),
@@ -1500,6 +1502,80 @@ defmodule Tycho.BrowserTest do
       assert said =~ "gives NaN everywhere at this epoch"
       refute said =~ "accuracy on samples"
     end
+  end
+
+  test "the curves of a page opened during the training, and of one opened after it",
+       %{tmp_dir: dir} do
+    id = &{:browser_lines, &1}
+
+    widgets = [
+      curves: K.Curves.new(id: id.(:curves), run: "a <b>", smoothing: 0.5),
+      by_epoch: K.Curves.new(id: id.(:by_epoch), run: "loop"),
+      compare: K.Compare.new(id: id.(:compare)),
+      thinned: K.Compare.new(id: id.(:thinned), metrics: ["loss"], window: 30, by: :epoch),
+      other: K.Compare.new(id: id.(:other), metrics: ["bleu"], by: :time),
+      waiting: K.Curves.new(id: id.(:waiting), run: "never")
+    ]
+
+    epoch = fn run, e, more ->
+      meta = %{run: run, epoch: e, hyperparams: %{lr: 0.01, seed: 1, name: run}}
+
+      for s <- 1..10 do
+        meta = Map.merge(meta, %{type: :step, step: 10 * e + s})
+        Tycho.emit(%{"loss" => 1 / (10 * e + s), "accuracy" => 0.5}, meta)
+      end
+
+      numbers = Map.merge(%{"validation_loss" => 1 + abs(e - 1) / 10}, more)
+      Tycho.emit(numbers, Map.merge(meta, %{type: :epoch, step: 10 * e + 10}))
+    end
+
+    Tycho.emit(%{}, %{type: :start, run: "a <b>", epochs: 4})
+    epoch.("a <b>", 0, %{})
+    # In the middle of it, with some of it not told yet to the pages already open.
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+    epoch.("a <b>", 1, %{})
+    change = %{type: :change, change: :learning_rate, value: 0.001, previous: 0.01}
+    Tycho.emit(%{}, Map.merge(change, %{run: "a <b>", epoch: 2, step: 21}))
+    epoch.("a <b>", 2, %{})
+    Process.sleep(150)
+    epoch.("a <b>", 3, %{"validation_accuracy" => :nan})
+    Tycho.emit(%{}, %{type: :done, run: "a <b>", status: :halted})
+
+    train = fn s, _ -> {s, %{"loss" => 0.25, "validation_loss" => 0.5}} end
+    Tycho.Loop.run(Tycho.Loop.new(train, 0, run: "loop", epochs: 2))
+
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+    for {kind, _} <- widgets, do: Tycho.stop(id.(kind))
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    said = fn kind, variant -> result["widgets"]["#{kind}-#{variant}"]["content"] end
+    drawn = fn kind, variant -> result["widgets"]["#{kind}-#{variant}"]["drawn"] end
+
+    for {kind, _} <- widgets do
+      assert said.(kind, "live") == said.(kind, "last")
+      # The points too, those that came while the page was opening included.
+      assert {kind, drawn.(kind, "live")} == {kind, drawn.(kind, "last")}
+    end
+
+    assert [_, _ | _] = drawn.(:curves, "last")
+
+    curves = said.(:curves, "last")
+    assert curves =~ "a <b> · epoch 4 · stopped"
+    assert curves =~ "best: epoch 2 (1.0) · 2 epochs without improving"
+    assert curves =~ "step 21: learning rate 0.01 → 0.001"
+    assert curves =~ "validation NaN"
+    assert said.(:by_epoch, "last") =~ ~r/loop · epoch 2 · done.*validation 0.5/s
+
+    compare = said.(:compare, "last")
+    assert compare =~ ~r/run\s*lr\s*name\s*seed\s*epochs\s*loss \(last\)\s*loss \(best\)/
+    assert compare =~ ~r/a <b> stopped\s*0.01\s*a <b>\s*1\s*4\s*0.025\s*0.025\s*1.2\s*1/
+    assert compare =~ ~r/loop\s*-\s*-\s*-\s*2\s*0.25\s*0.25\s*0.5\s*0.5/
+    assert compare =~ "a <b>, step 21: learning rate 0.01 → 0.001"
+    assert said.(:thinned, "last") =~ "a <b>, epoch 3: learning rate 0.01 → 0.001"
+    assert said.(:other, "last") =~ ~s|metrics: ["accuracy", "loss"]|
+    assert said.(:waiting, "last") =~ "Waiting for a training to start"
   end
 
   # The page, in Chrome, as many times as needed: the widgets that ask their server for

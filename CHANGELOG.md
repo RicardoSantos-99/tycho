@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+* **Curves and Compare are redone**, as panels of their own instead of Vega-Lite charts:
+  * controls on the panel: by step, by epoch or by time, the smoothing (Curves had none),
+    a log scale, and a zoom by dragging over a chart. The new `by:` picks the axis they open
+    with, and `smoothing:` is an option of Curves too;
+  * the validation is a curve with its epochs, over that of training in the same chart, and
+    its best epoch has a ring. In Compare it was loose points;
+  * a learning rate changed while it trained, a breakpoint, a fork, and the alerts of
+    `Tycho.Health` that the metrics alone tell are marked where they came;
+  * the table of Compare has a column per hyperparameter that differs, sorts by any
+    column, has the best values in bold, and picks out or hides a run;
+  * a training that goes on from an epoch (resumed from a checkpoint) keeps what came before
+    it, and the epochs that come again take the place of those there were;
+  * a page opened during the training gets every point.
+
+  The options they had are the same. `new/1` returns the widget, where it returned a layout of
+  charts, and neither needs `kino_vega_lite` any more (LRFinder and Boundary still do).
 * Epochs are counted from 1 in everything a person reads: the panels and their charts
   (Runs, Report, Flight, Health, Calibration, Slices, Regression, Threshold, Examples,
   Performance, Progress, Diagnosis, Fork, What if), the alerts, the findings and the log.

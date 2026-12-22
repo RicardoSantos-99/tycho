@@ -14,7 +14,7 @@ Which learning rate trains this network best? Instead of looking at one curve at
 we train several times and overlay everything on a single chart, one color per run.
 
 Each training gets a name (`run:`) and whatever hyperparameters we want to record
-(`hyperparams:`). They show up in the table and in the tooltip when hovering over the curves.
+(`hyperparams:`). They show up in the table.
 
 ```elixir
 {x, _key} = Nx.Random.uniform(Nx.Random.key(7), -1.0, 1.0, shape: {512, 2})
@@ -62,7 +62,7 @@ end
 
 One chart per metric. The bold line is the moving average (`smoothing:`, as in
 TensorBoard); the faint one behind it is the raw value of each step. The table below keeps
-the last and the best value of each metric per run, updated at the end of every epoch.
+the hyperparameters that differ, and the last and the best value of each metric per run.
 
 ```elixir
 Tycho.Kino.Compare.new(metrics: ["loss", "accuracy"], smoothing: 0.6)
@@ -90,7 +90,7 @@ is usually this:
   first, but oscillates more and ends with a loss near 0.3, three times that of adam 0.1;
 * **sgd 0.1**: with the same learning rate as Adam, it is still far from converging at the end.
 
-Hover over the curves to see each run's value and its hyperparameters.
+Hover over the curves to see each run's value, and click on a run to pick it out.
 
 ## Saving and replaying runs
 

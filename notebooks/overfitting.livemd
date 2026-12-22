@@ -44,11 +44,11 @@ big =
   |> Axon.dense(1, activation: :sigmoid)
 ```
 
-The curves now come in two parts:
+Each chart now has two curves:
 
-* **metrics by step**: the training loss and accuracy, as before;
-* **train vs validation**: one chart per metric, by epoch. The dashed rule marks the epoch
-  with the best validation value, and the label counts how many epochs it has not improved.
+* **training**, a point per step, as before;
+* **validation**, a point per epoch. The dashed rule marks the epoch with the best
+  validation value, and the label counts how many epochs it has not improved.
 
 ```elixir
 Tycho.Kino.Curves.new(run: "big")

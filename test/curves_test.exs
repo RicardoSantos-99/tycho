@@ -8,11 +8,18 @@ defmodule Tycho.Kino.CurvesTest do
 
   setup :configure_livebook_bridge
 
-  defp points(chart, dataset \\ nil) do
-    data = connect(chart)
-    datasets = for d <- data.datasets, do: if(is_tuple(d), do: Tuple.to_list(d), else: d)
-    Enum.find_value(datasets, [], fn [name, rows] -> name == dataset && rows end)
+  # The points a page that opens now has: of the run, by :step or :epoch, of the metric.
+  defp points(widget, run, kind, metric) do
+    page = connect(widget)
+    key = Enum.find_value(page.runs, &(&1.name == run && &1.key))
+
+    Enum.find_value(page.points, [], fn p ->
+      {p.run, p.kind, p.metric} == {key, kind, metric} && p.points
+    end)
   end
+
+  defp values(widget, run, kind, metric),
+    do: for(p <- points(widget, run, kind, metric), do: {hd(p), List.last(p)})
 
   # Each training in a process of its own, as two that run at once are.
   defp trainer(run) do
@@ -33,7 +40,7 @@ defmodule Tycho.Kino.CurvesTest do
   end
 
   test "two trainings at once: it follows the first, and says it left the other out" do
-    %Kino.Layout{items: [by_step, frame, notes]} = Curves.new(id: :curves_test)
+    widget = Curves.new(id: :curves_test)
     {first, second} = {trainer("first"), trainer("second")}
     by(first, fn -> Tycho.emit(%{}, %{type: :start, run: "first", epochs: 3}) end)
     by(first, fn -> epoch("first", 0, 1.0, 1.1) end)
@@ -49,16 +56,15 @@ defmodule Tycho.Kino.CurvesTest do
     by(second, fn -> epoch("second", 3, 9.0, 9.0) end)
     by(second, fn -> Tycho.emit(%{}, %{type: :done, run: "second"}) end)
 
-    # One chart per metric, with the first training's epochs only, counted from 1.
-    assert [chart] = Kino.Frame.get_items(frame)
+    page = connect(widget)
+    assert [%{name: "first", status: "done", labels: labels}] = page.runs
+    assert labels == %{"loss" => "best: epoch 3 (0.9)"}
 
-    assert for(p <- points(chart, "curves"), p.split == "validation", do: {p.epoch, p.value}) ==
+    # Its epochs only, counted from 1.
+    assert values(widget, "first", :epoch, "validation_loss") ==
              [{1, 1.1}, {2, 1.0}, {3, 0.9000000000000001}]
 
-    assert [%{epoch: 3, label: "best: epoch 3 (0.9)"}] = points(chart, "best")
-    assert Enum.all?(points(by_step), &(&1.value < 2))
-
-    assert [%Kino.Markdown{text: text}] = Kino.Frame.get_items(notes)
+    assert [text] = page.notes
     assert text =~ "second trains at the same time as first, and is not shown here"
     assert text =~ "Tycho.Kino.Compare"
 
@@ -66,14 +72,13 @@ defmodule Tycho.Kino.CurvesTest do
     Tycho.emit(%{}, %{type: :start, run: "third", epochs: 1})
     epoch("third", 0, 0.5, 0.6)
 
-    assert [%{epoch: 1, value: 0.6}] =
-             for(p <- points(chart, "curves"), p.split == "validation", do: p)
-
+    assert [%{name: "third", color: 0}] = connect(widget).runs
+    assert values(widget, "third", :epoch, "validation_loss") == [{1, 0.6}]
     Tycho.stop(:curves_test)
   end
 
-  test "a metric that comes only at the end of the epochs has a chart by epoch" do
-    %Kino.Layout{items: [by_step, frame, _]} = Curves.new(id: :curves_test)
+  test "a metric that comes only at the end of the epochs, and a loop without steps" do
+    widget = Curves.new(id: :curves_test)
 
     train = fn s, run ->
       Tycho.Loop.step(run, %{"g_loss" => 1.0})
@@ -81,27 +86,22 @@ defmodule Tycho.Kino.CurvesTest do
     end
 
     Tycho.Loop.run(Tycho.Loop.new(train, 0, run: "gan", epochs: 3, every: 1))
-    # The loss is in the chart by step already.
-    assert [chart] = Kino.Frame.get_items(frame)
-    assert connect(chart).spec["title"]["text"] == "score, by epoch"
+    assert values(widget, "gan", :epoch, "score") == [{1, 0.0}, {2, 0.1}, {3, 0.2}]
+    assert values(widget, "gan", :step, "g_loss") == [{1, 1.0}, {2, 1.0}, {3, 1.0}]
+    assert [%{step: 3, epoch: 3, labels: labels}] = connect(widget).runs
+    assert labels == %{}
 
-    assert for(p <- points(chart, "curves"), do: {p.epoch, p.value, p.split}) ==
-             [{1, 0.0, "train"}, {2, 0.1, "train"}, {3, 0.2, "train"}]
-
-    assert points(chart, "best") == []
-    assert length(points(by_step)) == 3
-
-    # Another training starts it over; without steps, its loss is by epoch too.
+    # Another training starts it over; without steps, its loss is by epoch.
     Tycho.Loop.run(Tycho.Loop.new(fn s, _ -> {s, %{"g_loss" => 2.0}} end, 0, run: "b", epochs: 1))
 
-    assert [loss] = Kino.Frame.get_items(frame) -- [chart]
-    assert points(chart, "curves") == []
-    assert [%{epoch: 1, value: 2.0}] = points(loss, "curves")
+    assert [%{name: "b", step: nil}] = connect(widget).runs
+    assert values(widget, "b", :epoch, "g_loss") == [{1, 2.0}]
+    assert values(widget, "b", :step, "g_loss") == []
     Tycho.stop(:curves_test)
   end
 
   test "a training cut short does not keep the next one out, nor does one without a name" do
-    %Kino.Layout{items: [by_step, _, notes]} = Curves.new(id: :curves_test)
+    widget = Curves.new(id: :curves_test)
     killed = trainer("killed")
     by(killed, fn -> Tycho.emit(%{}, %{type: :start, run: "killed", epochs: 3}) end)
     by(killed, fn -> epoch("killed", 0, 1.0, 1.1) end)
@@ -109,34 +109,100 @@ defmodule Tycho.Kino.CurvesTest do
 
     Tycho.emit(%{}, %{type: :start, run: "next", epochs: 3})
     epoch("next", 0, 2.0, 2.1)
-    assert [%{value: 2.0}] = points(by_step)
+    assert values(widget, "next", :step, "loss") == [{2, 2.0}]
 
     # Not left out, but said to have come before.
-    assert [%{text: "Shows next, the latest training: killed before it is not shown" <> _}] =
-             Kino.Frame.get_items(notes)
+    assert ["Shows next, the latest training: killed before it is not shown" <> _] =
+             connect(widget).notes
 
     Tycho.emit(%{}, %{type: :start, epochs: 3})
     Tycho.emit(%{"loss" => 3.0}, %{type: :step, epoch: 0, step: 1})
-    assert [%{value: 3.0}] = points(by_step)
+    assert values(widget, "unnamed", :step, "loss") == [{1, 3.0}]
 
-    assert [%{text: "Shows a run without a name, the latest training: killed and next" <> _}] =
-             Kino.Frame.get_items(notes)
+    assert ["Shows a run without a name, the latest training: killed and next" <> _] =
+             connect(widget).notes
 
     Tycho.stop(:curves_test)
   end
 
-  test "each metric of the steps on its own row and scale; NaN is no point" do
-    %Kino.Layout{items: [by_step, _, _]} = Curves.new(id: :curves_test)
+  test "NaN is no point of the curve, and is the last value" do
+    widget = Curves.new(id: :curves_test)
     Tycho.emit(%{}, %{type: :start, run: "r", epochs: 1})
 
-    for {s, loss} <- [{1, 2.0}, {2, :nan}, {3, 1.5}],
+    for {s, loss} <- [{1, 2.0}, {2, 1.5}, {3, :nan}],
         do: Tycho.emit(%{"loss" => loss, "lr" => 1.0e-3}, %{type: :step, run: "r", step: s})
 
-    Process.sleep(50)
-    assert length(points(by_step)) == 5
-    spec = connect(by_step).spec
-    assert spec["facet"]["row"]["field"] == "metric"
-    assert spec["resolve"]["scale"]["y"] == "independent"
+    assert values(widget, "r", :step, "loss") == [{1, 2.0}, {2, 1.5}]
+    assert length(points(widget, "r", :step, "lr")) == 3
+
+    assert [%{last: %{"loss" => :nan}, best: %{"loss" => %{value: 1.5}}} = run] =
+             connect(widget).runs
+
+    # And the alert, where it came.
+    assert [%{kind: "alert", level: "critical", step: 3, over: false}] = run.marks
+    Tycho.stop(:curves_test)
+  end
+
+  test "epochs of a validation at NaN are epochs without improving" do
+    widget = Curves.new(id: :curves_test)
+
+    for {v, e} <- Enum.with_index([1.0, 0.5, :nan, :nan]) do
+      Tycho.emit(%{"validation_loss" => v}, %{type: :epoch, run: "r", epoch: e, step: e + 1})
+    end
+
+    assert [%{labels: labels}] = connect(widget).runs
+    assert labels == %{"loss" => "best: epoch 2 (0.5) · 2 epochs without improving"}
+    Tycho.stop(:curves_test)
+  end
+
+  test "an alert that comes and goes has one mark, where it last came" do
+    widget = Curves.new(id: :curves_test)
+
+    for {v, s} <- Enum.with_index([1.0, :nan, 1.0, :nan, 1.0, :nan], 1) do
+      Tycho.emit(%{"loss" => 1.0, "f1" => 1.0, "validation_loss" => v}, %{
+        type: :epoch,
+        run: "r",
+        epoch: s - 1,
+        step: s
+      })
+    end
+
+    assert [%{marks: [mark]}] = connect(widget).runs
+    assert %{id: "nan_metric", times: 3, step: 6, first: %{epoch: 2}, over: false} = mark
+    Tycho.stop(:curves_test)
+  end
+
+  test "what changed while it trained is marked where it did" do
+    widget = Curves.new(id: :curves_test)
+    Tycho.emit(%{}, %{type: :start, run: "r", epochs: 3})
+    epoch("r", 0, 1.0, 1.1)
+    change = %{type: :change, run: "r", epoch: 1, step: 3}
+    Tycho.emit(%{}, Map.merge(change, %{change: :learning_rate, value: 0.005, previous: 0.01}))
+    # One that failed changed nothing, and a checkpoint changes nothing.
+    Tycho.emit(%{}, Map.merge(change, %{change: :learning_rate, value: 1.0, error: "no"}))
+    Tycho.emit(%{}, Map.merge(change, %{change: :checkpoint}))
+    epoch("r", 1, 0.9, 1.0)
+
+    assert [%{marks: [mark]}] = connect(widget).runs
+    assert %{kind: "change", step: 3, epoch: 2, text: "learning rate 0.01 → 0.005"} = mark
+    Tycho.stop(:curves_test)
+  end
+
+  test "the options are checked, and the page gets them" do
+    for {opts, message} <- [
+          {[by: "step"], ~r/Curves.new\/1: by: is :step, :epoch or :time, got: "step"/},
+          {[smoothing: 1], ~r/smoothing: is a number from 0 \(none\) to 0.99/},
+          {[window: 0], ~r/window: is a positive integer/},
+          {[metrics: ["loss"]], ~r/metrics/}
+        ] do
+      assert_raise ArgumentError, message, fn -> Curves.new([id: :curves_test] ++ opts) end
+    end
+
+    assert %{by: nil, smoothing: +0.0, runs: []} = connect(Curves.new(id: :curves_test))
+
+    assert %{by: "time", smoothing: 0.5} =
+             connect(Curves.new(id: :curves_test, by: :time, smoothing: 0.5))
+
     Tycho.stop(:curves_test)
   end
 end

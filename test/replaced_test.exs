@@ -71,11 +71,4 @@ defmodule Tycho.ReplacedTest do
     refute_receive {:event, "state", %{step: 3}, _}, 50
     Tycho.stop(:opening_widget)
   end
-
-  test "Curves, drawn by Kino.VegaLite, says it under its chart" do
-    frame = Kino.Frame.new(placeholder: false)
-    Tycho.Kino.Curves.replaced(frame)
-    assert [%Kino.Markdown{}] = Kino.Frame.get_items(frame)
-    Tycho.Kino.Curves.replaced(%{frame | pid: spawn(fn -> :ok end)})
-  end
 end

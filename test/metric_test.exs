@@ -5,7 +5,7 @@ defmodule Tycho.MetricTest do
   import ExUnit.CaptureLog
 
   alias Tycho.Metric
-  alias Tycho.Kino.{Compare, Curves}
+  alias Tycho.Kino.{Curves, Lines}
 
   @moduletag :tmp_dir
 
@@ -148,37 +148,35 @@ defmodule Tycho.MetricTest do
 
   test "the curves say highest until they know" do
     best = %{epoch: 2, value: 0.51}
-    assert Curves.best_label("loss", best, 2, %{}) == "best: epoch 2 (0.51)"
+    assert Lines.best_label("loss", best, 2, %{}) == "best: epoch 2 (0.51)"
 
-    assert Curves.best_label("loss", best, 3, %{}) ==
+    assert Lines.best_label("loss", best, 3, %{}) ==
              "best: epoch 2 (0.51) · 1 epoch without improving"
 
-    assert Curves.best_label("elo", best, 5, %{}) ==
+    assert Lines.best_label("elo", best, 5, %{}) ==
              "highest: epoch 2 (0.51) · lower is better? see modes:"
 
-    assert Curves.best_label("elo", best, 5, %{"elo" => :max}) ==
+    assert Lines.best_label("elo", best, 5, %{"elo" => :max}) ==
              "best: epoch 2 (0.51) · 3 epochs without improving"
   end
 
-  test "the comparison keeps the lowest and names its column" do
-    points = [3.0, 1.0, 2.0]
+  test "the comparison keeps the lowest, once it knows" do
+    compare = fn modes ->
+      new = Lines.new(100, %{}, ["moves"])
 
-    table = fn modes ->
-      state =
-        Enum.reduce(points, %{}, fn v, state ->
-          meta = %{step: 1, modes: modes}
+      lines =
+        for {v, e} <- Enum.with_index([3.0, 1.0, 2.0]), reduce: new do
+          lines ->
+            meta = %{type: :epoch, epoch: e, step: e + 1, modes: modes}
+            Lines.epoch(lines, "a", %{"validation_moves" => v}, meta, e)
+        end
 
-          {_, state} =
-            Compare.validation(state, "a", %{}, %{"validation_moves" => v}, meta, ["moves"])
-
-          state
-        end)
-
-      {state["a"].best["validation_moves"], List.last(Compare.columns(state, ["moves"]))}
+      [run] = Lines.all(lines).runs
+      {run.best["validation_moves"].value, run.directions["validation_moves"]}
     end
 
-    assert table.(%{"moves" => :min}) == {1.0, "val moves (best)"}
-    assert table.(%{}) == {3.0, "val moves (highest)"}
+    assert compare.(%{"moves" => :min}) == {1.0, "min"}
+    assert compare.(%{}) == {3.0, "assumed"}
   end
 
   describe "a search and a comparison of seeds" do

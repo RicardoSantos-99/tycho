@@ -37,8 +37,13 @@ defmodule Tycho.TrainedAgainTest do
   defp shown(%Nx.Tensor{} = t), do: Nx.to_flat_list(t)
   defp shown(%_{} = s), do: inspect(s)
 
+  # A point has its time next to its value.
+  defp shown(%{kind: kind, metric: metric, points: points}),
+    do: {kind, metric, for(p <- points, do: List.delete_at(p, if(kind == :step, do: 1, else: 2)))}
+
   defp shown(%{} = map),
-    do: for({k, v} <- map, k not in [:key, :started_at, :t, :at], into: %{}, do: {k, shown(v)})
+    do:
+      for({k, v} <- map, k not in [:key, :started_at, :t, :at, :n], into: %{}, do: {k, shown(v)})
 
   defp shown(list) when is_list(list), do: Enum.map(list, &shown/1)
   defp shown(tuple) when is_tuple(tuple), do: tuple |> Tuple.to_list() |> shown()
@@ -68,8 +73,8 @@ defmodule Tycho.TrainedAgainTest do
 
   test "every widget that follows a training starts over" do
     models = BrokenTraining.models()
-    # Progress and Performance have clocks (and tests of their own); the charts are below.
-    skip = [:curves, :compare, :progress, :performance]
+    # Progress and Performance have clocks (and tests of their own).
+    skip = [:progress, :performance]
 
     for {m, kinds} <- models |> BrokenTraining.widgets() |> Enum.group_by(&elem(&1, 1)) do
       kinds = for {kind, _, new} <- kinds, kind not in skip, do: {kind, new}
@@ -104,59 +109,71 @@ defmodule Tycho.TrainedAgainTest do
     end
   end
 
-  # A chart of Compare is drawn again in its frame when a run comes or goes.
-  defp points(chart, dataset \\ nil)
-
-  defp points(%Kino.Frame{} = frame, dataset),
-    do: frame |> Kino.Frame.get_items() |> hd() |> points(dataset)
-
-  defp points(chart, dataset) do
-    data = connect(chart)
-    datasets = for d <- data.datasets, do: if(is_tuple(d), do: Tuple.to_list(d), else: d)
-    Enum.find_value(datasets, [], fn [name, rows] -> name == dataset && rows end)
+  # {step or epoch, value} of a run in the page that opens now.
+  defp points(widget, run, kind, metric) do
+    page = connect(widget)
+    key = Enum.find_value(page.runs, &(&1.name == run && &1.key))
+    line = Enum.find(page.points, &({&1.run, &1.kind, &1.metric} == {key, kind, metric}))
+    for p <- (line && line.points) || [], do: {hd(p), List.last(p)}
   end
 
   test "Compare: the run that starts again, and not the others" do
-    %Kino.Layout{items: [loss, _table]} = Compare.new(id: :again, metrics: ["loss"], window: 50)
+    widget = Compare.new(id: :again, metrics: ["loss"], window: 50)
 
     for {run, lr, level} <- [{"a", 0.1, 1.0}, {"b", 0.2, 2.0}] do
       start(run, 1)
       steps(run, 0, level, %{hyperparams: %{lr: lr}})
-      meta = %{type: :epoch, run: run, epoch: 0, hyperparams: %{lr: lr}}
+      meta = %{type: :epoch, run: run, epoch: 0, step: 2, hyperparams: %{lr: lr}}
       Tycho.emit(%{"validation_loss" => level}, meta)
     end
 
+    [%{key: old}, _] = connect(widget).runs
     start("a", 1)
-    Process.sleep(50)
-    assert loss |> points() |> Enum.map(& &1.run) |> Enum.uniq() == ["b"]
+    assert points(widget, "a", :step, "loss") == []
     steps("a", 0, 5.0, %{hyperparams: %{lr: 0.3}})
-    Process.sleep(50)
-    raw = for p <- points(loss), do: {p.run, p.step, p.raw, p.hyper}
 
-    assert Enum.sort(raw) == [
-             {"a", 1, 5.0, "lr: 0.3"},
-             {"a", 2, 5.0, "lr: 0.3"},
-             {"b", 1, 2.0, "lr: 0.2"},
-             {"b", 2, 2.0, "lr: 0.2"},
-             {"b", 2, 2.0, "lr: 0.2"}
-           ]
-
-    # One that goes on from an epoch keeps its curve.
-    start("a", 3, %{epoch: 1})
-    steps("a", 1, 4.0)
-    Process.sleep(50)
-    assert for(%{run: "a"} = p <- points(loss), do: p.step) == [1, 2, 3, 4]
+    # The first color still, and none of what it had.
+    assert %{runs: [%{name: "b"}, a]} = connect(widget)
+    assert %{name: "a", color: 0, hyper: [["lr", "0.3"]], epochs: 0, best: best} = a
+    assert a.key != old
+    assert Map.keys(best) == ["loss"]
+    assert points(widget, "a", :step, "loss") == [{1, 5.0}, {2, 5.0}]
+    assert points(widget, "b", :step, "loss") == [{1, 2.0}, {2, 2.0}]
+    assert points(widget, "b", :epoch, "validation_loss") == [{1, 2.0}]
     Tycho.stop(:again)
   end
 
-  test "Curves" do
-    %Kino.Layout{items: [by_step, _frame, _notes]} = Curves.new(id: :again, run: "a")
+  for widget <- [Compare, Curves] do
+    test "#{inspect(widget)}: a run that goes on from an epoch keeps what came before it" do
+      widget = unquote(widget).new(id: :again)
+      start("a", 3)
+
+      for {loss, e} <- Enum.with_index([3.0, 2.0, 1.0]) do
+        steps("a", e, loss)
+        meta = %{type: :epoch, run: "a", epoch: e, step: 2 * e + 2}
+        Tycho.emit(%{"validation_loss" => loss}, meta)
+      end
+
+      # From the second epoch on, again.
+      start("a", 3, %{epoch: 1})
+      steps("a", 1, 2.5)
+      assert points(widget, "a", :step, "loss") == [{1, 3.0}, {2, 3.0}, {3, 2.5}, {4, 2.5}]
+      assert points(widget, "a", :epoch, "validation_loss") == [{1, 3.0}]
+      assert [%{best: best, epochs: 1, color: 0}] = connect(widget).runs
+      # The best of what is there: the lower ones were of the epochs that come again.
+      assert %{value: 3.0, epoch: 1, step: 2} = best["validation_loss"]
+      assert %{value: 2.5, step: 3} = best["loss"]
+      Tycho.stop(:again)
+    end
+  end
+
+  test "Curves: trained again under its name, or as another" do
+    widget = Curves.new(id: :again, run: "a")
     start("a", 3)
     for e <- 0..2, do: steps("a", e, 1.0)
     start("a", 1)
     steps("a", 0, 5.0)
-    Process.sleep(50)
-    assert for(p <- points(by_step), do: {p.step, p.value}) == [{1, 5.0}, {2, 5.0}]
+    assert points(widget, "a", :step, "loss") == [{1, 5.0}, {2, 5.0}]
     Tycho.stop(:again)
   end
 end

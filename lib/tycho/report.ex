@@ -546,6 +546,13 @@ defmodule Tycho.Report do
               return false;
             } catch (e) { return true; }
           }).length;
+          // What is drawn, in a number each, to compare two pages.
+          w.drawn = canvases.map(c => {
+            try {
+              const d = new Uint32Array(c.getContext("2d").getImageData(0, 0, c.width, c.height).data.buffer);
+              return d.reduce((h, v) => (Math.imul(h, 31) + v) | 0, 7);
+            } catch (e) { return null; }
+          });
           w.svgs = el.querySelectorAll("svg").length;
           // The colored marks beside names (legends, tables), as [name, color].
           w.marks = [...el.querySelectorAll('i[style*="background"]')].map(i => [i.parentElement.innerText.trim(), i.style.background]);
