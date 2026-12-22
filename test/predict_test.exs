@@ -15,6 +15,27 @@ defmodule Tycho.PredictTest do
     assert_in_delta c + d, 1.0, 1.0e-6
   end
 
+  test "a score is told from a logit only when nothing says what the model gives" do
+    score = Nx.tensor([[0.2], [3.0], [40.0]])
+    assert Predict.score?(score)
+    refute Predict.score?(score, :logits)
+    refute Predict.score?(Nx.tensor([[0.2], [0.9]]))
+    refute Predict.score?(Nx.tensor([[-0.1], [3.0]]))
+    refute Predict.score?(Nx.tensor([[0.2, 3.0]]))
+    assert Predict.score?(Nx.tensor([[0.2], [:nan], [3.0]]))
+
+    # A widget reads the model at each epoch, and it is said once.
+    predict = Predict.build(fn _params, x -> x end)
+    log = ExUnit.CaptureLog.capture_log(fn -> for _ <- 1..3, do: predict.(%{}, score) end)
+    assert [_, _] = String.split(log, "These look like scores")
+
+    # Nothing but the probabilities is needed when there are no logits.
+    assert Predict.order(Nx.tensor([[0.2], [0.9]])) == nil
+    assert Predict.order(Nx.tensor([[0.2, 0.8]])) == nil
+    assert Predict.order(Nx.tensor([[20.0, 60.0], [1.0, 0.0]])) == [40.0, -1.0]
+    assert Predict.order(Nx.tensor([[0.2], [0.9]]), :logits) |> length() == 2
+  end
+
   test "linear scores get a softmax, probabilities stay as they are" do
     scores = Nx.tensor([[1.0, 2.0, 3.0]])
 

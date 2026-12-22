@@ -51,7 +51,8 @@ def probabilities(out, kind):
                 return 1 / (1 + np.exp(-out))
         wrong = bool(((out < 0) | (out > 1)).any())
     if wrong:
-        raise ValueError("probs= are between 0 and 1: give scores that are not as logits=")
+        raise ValueError("probs= are between 0 and 1: give logits as logits=, and of another "
+                         "score, such as an error, score / (score + 1)")
     return out
 
 

@@ -1467,11 +1467,25 @@ defmodule Tycho.BrowserTest do
     y = Nx.tensor([0 | List.duplicate(0, 400)])
     with_nan = Nx.tensor([[:nan], [0.0], [1.0], [1.0]])
 
+    error = fn _params, x -> Nx.add(x, 0.5) end
+    many = Nx.iota({5000, 1}, type: :f32)
+    rare = Nx.tensor(for i <- 0..4999, do: if(i in 10..29, do: 1, else: 0))
+    names = ["paid", "<fraud>"]
+
     widgets = [
       one:
         K.Confusion.new(fun, x, y, classes: ~w(a b <i>), samples: 401, id: :one, run: "matrix"),
       nan: K.Confusion.new(fun, with_nan, [0, 0, 1, 0], id: :nan, run: "matrix"),
-      part: K.Confusion.new(fun, x, y, samples: 100, id: :part, run: "matrix")
+      part: K.Confusion.new(fun, x, y, samples: 100, id: :part, run: "matrix"),
+      # An error of each row, and 20 rows of a class that an even sample misses.
+      error:
+        K.Confusion.new(error, many, rare,
+          samples: 100,
+          classes: names,
+          id: :error,
+          run: "matrix"
+        ),
+      errors: K.Threshold.new(error, many, rare, classes: names, id: :errors, run: "matrix")
     ]
 
     first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
@@ -1494,6 +1508,12 @@ defmodule Tycho.BrowserTest do
       assert said.(:nan) =~ "1 of the 4 rows is left out: the model gives NaN for it"
       assert said.(:nan) =~ "accuracy 66.7% (2/3)"
       assert said.(:part) =~ "Over 100 of the 401 rows, evenly spaced"
+      refute said.(:part) =~ "scores"
+      assert said.(:error) =~ "Among them there are none of the 20 <fraud>. samples: 5000"
+
+      for kind <- [:error, :errors] do
+        assert said.(kind) =~ "These look like scores, not probabilities. One number a row"
+      end
     end
   end
 

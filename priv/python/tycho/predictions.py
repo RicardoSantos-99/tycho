@@ -269,7 +269,8 @@ def _probabilities(rows, kind):
             out.extend([_sigmoid(r[0])] if len(r) == 1 else _softmax(r))
         return out
     if any(not 0 <= v <= 1 for r in rows for v in r if v == v):
-        raise ValueError("probs= are between 0 and 1: give scores that are not as logits=")
+        raise ValueError("probs= are between 0 and 1: give logits as logits=, and of another "
+                         "score, such as an error, score / (score + 1)")
     for r in rows:
         total = sum(r)
         # Rounded, or of a sigmoid per class: as shares.

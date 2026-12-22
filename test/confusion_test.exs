@@ -133,6 +133,32 @@ defmodule Tycho.Kino.ConfusionTest do
     end
   end
 
+  test "a rare class that the sample misses is said, and an error read as a logit" do
+    x = Nx.iota({5000, 1}, type: :f32)
+    # 20 rows of the class, none of them among the 100 looked at.
+    y = Nx.tensor(for i <- 0..4999, do: if(i in 10..29, do: 1, else: 0))
+    fun = fn _params, x -> Nx.add(x, 0.5) end
+    names = ~w(paid fraud)
+
+    widget =
+      Tycho.Kino.Confusion.new(fun, x, y, classes: names, samples: 100, id: :rare, run: "rare")
+
+    assert payload(widget).opts.few ==
+             "Among them there are none of the 20 fraud. samples: 5000 takes enough to tell."
+
+    epoch("rare", 0, %{})
+    assert %{history: [%{scores: said}]} = payload(widget)
+    assert said =~ "One number a row, none below 0 and some above 1"
+    assert said =~ "score / (score + 1)"
+
+    # All of them, and logits: nothing to say.
+    fun = fn _params, x -> Nx.subtract(x, 2500) end
+    widget = Tycho.Kino.Confusion.new(fun, x, y, samples: 5000, id: :all, run: "all")
+    epoch("all", 0, %{})
+    assert %{opts: %{few: nil}, history: [%{scores: nil}]} = payload(widget)
+    for id <- [:rare, :all], do: Tycho.stop(id)
+  end
+
   test "a row the model gives NaN for is left out, and the others stay" do
     x = Nx.tensor([[-1.0, 0.0], [:nan, 0.0], [1.0, 0.0], [2.0, 0.0]])
     widget = Confusion.new(softmax(), x, @y, id: :confusion_nan, run: "confusion nan")

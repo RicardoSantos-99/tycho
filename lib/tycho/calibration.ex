@@ -267,7 +267,10 @@ defmodule Tycho.Calibration do
         else:
           labels |> Tycho.Args.tensor!("labels") |> Tycho.Examples.labels!("Tycho.Calibration")
 
-    {Tycho.Predict.probabilities(probs), labels}
+    probs =
+      probs |> Tycho.Predict.warn_score("Tycho.Calibration") |> Tycho.Predict.probabilities()
+
+    {probs, labels}
   end
 
   defp bins!(opts) do
@@ -526,6 +529,19 @@ defmodule Tycho.Calibration do
   @doc false
   def findings(_observations, nil), do: []
 
+  # Read as logits, whatever else would be said of them is of something they are not.
+  def findings(_observations, %{score?: true}) do
+    [
+      "scores"
+      |> finding("warning", Tycho.Predict.score_title(), Tycho.Predict.score_says())
+      |> Map.put(
+        :hint,
+        "An error or a distance has no calibration: Tycho.Threshold says from which one on to " <>
+          "answer yes."
+      )
+    ]
+  end
+
   def findings(observations, last) do
     case answer_finding(last) do
       # Of a model that says the same of everyone, how sure it says it tells nothing. That
@@ -686,8 +702,12 @@ defmodule Tycho.Calibration do
   end
 
   # A rare class is hardly in an even sample of the rows.
+  @doc false
+  # How many rows have some examples of a class of which there are `of` in all of them.
+  def enough(rows, of), do: min(rows, ceil(rows * 3 * @few / of / 100) * 100)
+
   defp few_finding(%{few: %{rows: rows, classes: [rarest | _] = classes}, n: n}) do
-    enough = min(rows, ceil(rows * 3 * @few / rarest.of / 100) * 100)
+    enough = enough(rows, rarest.of)
 
     "few_followed"
     |> finding(
@@ -1032,7 +1052,7 @@ defmodule Tycho.Calibration do
   def track(model, x, y, opts \\ []) do
     Tycho.Args.options!(opts, ~w(samples bins classes id run)a, "Tycho.Calibration.track/4")
     {x, labels, indices, few} = prepare!(model, x, y, opts, "Tycho.Calibration")
-    predict = Tycho.Predict.build(model, indices)
+    predict = Tycho.Predict.read(model, indices)
     measure_opts = Keyword.take(opts, [:bins, :classes])
     id = Keyword.get(opts, :id, {__MODULE__, make_ref()})
     {:ok, agent} = Agent.start(fn -> [] end)
@@ -1047,11 +1067,12 @@ defmodule Tycho.Calibration do
 
           %{type: :epoch, params: params} when params != nil ->
             Tycho.Follow.epoch(id, "Tycho.Calibration", meta, fn ->
+              {probs, _order, score?} = predict.(params, x)
+
               obs =
-                params
-                |> predict.(x)
+                probs
                 |> observe(labels, measure_opts)
-                |> Map.merge(%{epoch: meta[:epoch], few: few})
+                |> Map.merge(%{epoch: meta[:epoch], few: few, score?: score?})
 
               all = Agent.get_and_update(agent, &{Enum.reverse([obs | &1]), [obs | &1]})
 
@@ -1103,10 +1124,11 @@ defmodule Tycho.Calibration do
         )
   end
 
+  @doc false
   # The classes with enough examples to judge, of which too few are followed.
-  defp few(all, labels, _names) when length(all) == length(labels), do: nil
+  def few(all, labels, _names) when length(all) == length(labels), do: nil
 
-  defp few(all, labels, names) do
+  def few(all, labels, names) do
     followed = Enum.frequencies(labels)
 
     classes =

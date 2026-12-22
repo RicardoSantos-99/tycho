@@ -98,6 +98,10 @@ defmodule Tycho.Threshold do
   those of a linear model a little outside 0 and 1, are taken for logits too, and the
   thresholds are those of their sigmoid.
 
+  A score that only grows, such as the error of an autoencoder in each row or a distance, is no
+  logit: give `score / (score + 1)`, which is between 0 and 1 in the same order. A threshold `t`
+  is then a score of `t / (1 - t)`. Given as it is, a warning says so.
+
   Options: `:class` (default 1 for two classes), `:classes`, the names of the classes.
 
       iex> curve = Tycho.Threshold.curve(Nx.tensor([0.9, 0.7, 0.4, 0.2]), [1, 0, 1, 0])
@@ -241,6 +245,8 @@ defmodule Tycho.Threshold do
             inspect(Nx.shape(probs))
         )
 
+    Tycho.Predict.warn_score(probs, "Tycho.Threshold")
+    order = if opts[:order], do: opts[:order], else: Tycho.Predict.order(probs)
     probs = probs |> Tycho.Predict.probabilities() |> Nx.backend_copy(Nx.BinaryBackend)
     k = Nx.axis_size(probs, 1)
     Tycho.Predict.check_classes!(labels, k, "Tycho.Threshold")
@@ -261,6 +267,7 @@ defmodule Tycho.Threshold do
 
     sized(%{
       values: Nx.to_flat_list(probs[[.., c]]),
+      order: order && if(c == 1, do: order, else: Enum.map(order, &(-&1))),
       hits: hits,
       answers: answers,
       class: name(opts[:classes], c)
@@ -327,35 +334,23 @@ defmodule Tycho.Threshold do
   @doc false
   # Down the list of the examples by probability, those with the same one at once.
   def curve_of(rows) do
-    groups =
-      rows.values
-      |> Enum.zip(rows.hits)
-      |> Enum.sort_by(&elem(&1, 0), :desc)
-      |> Enum.chunk_by(&elem(&1, 0))
-      |> Enum.map(fn [{v, _} | _] = same ->
-        yes = same |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-        {v, yes, length(same) - yes}
-      end)
-
+    groups = groups(rows.values, rows.hits)
     {highest, _, _} = hd(groups)
     none = %{threshold: above(highest), found: 0, alarms: 0}
     lower = Enum.map(tl(groups), &elem(&1, 0)) ++ [nil]
 
-    {points, _, _, area, precision} =
+    {points, _, _} =
       groups
       |> Enum.zip(lower)
-      |> Enum.reduce({[none], 0, 0, 0.0, 0.0}, fn {{v, yes, no}, next}, {points, f, a, auc, ap} ->
+      |> Enum.reduce({[none], 0, 0}, fn {{v, yes, no}, next}, {points, f, a} ->
         {found, alarms} = {f + yes, a + no}
-        # Each that is not of the class against those above it, and half of the ties.
-        auc = auc + no * (f + yes / 2)
-
-        if yes > 0 do
-          point = %{threshold: between(next, v), found: found, alarms: alarms}
-          {[point | points], found, alarms, auc, ap + yes * found / (found + alarms)}
-        else
-          {points, found, alarms, auc, ap}
-        end
+        point = %{threshold: between(next, v), found: found, alarms: alarms}
+        {if(yes > 0, do: [point | points], else: points), found, alarms}
       end)
+
+    # (How well they are in order is told from the logits, when there are any.)
+    order = rows[:order]
+    {area, precision} = in_order(if(order, do: groups(order, rows.hits), else: groups))
 
     rows
     |> Map.take([:n, :class, :positives, :negatives])
@@ -365,6 +360,29 @@ defmodule Tycho.Threshold do
       current: current(rows),
       points: Enum.reverse(points)
     })
+  end
+
+  # `{value, how many of the class, how many others}` of each value, from the highest.
+  defp groups(values, hits) do
+    values
+    |> Enum.zip(hits)
+    |> Enum.sort_by(&elem(&1, 0), :desc)
+    |> Enum.chunk_by(&elem(&1, 0))
+    |> Enum.map(fn [{v, _} | _] = same ->
+      yes = same |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+      {v, yes, length(same) - yes}
+    end)
+  end
+
+  defp in_order(groups) do
+    {_, _, area, precision} =
+      Enum.reduce(groups, {0, 0, 0.0, 0.0}, fn {_, yes, no}, {f, a, auc, ap} ->
+        {found, alarms} = {f + yes, a + no}
+        # Each that is not of the class against those above it, and half of the ties.
+        {found, alarms, auc + no * (f + yes / 2), ap + yes * found / (found + alarms)}
+      end)
+
+    {area, precision}
   end
 
   @doc false
@@ -528,15 +546,7 @@ defmodule Tycho.Threshold do
   # standard error: the rows between the two each cost a false alarm or save a miss. From the
   # most flagged to the fewest, as a threshold; 0.0 or 1.0 when it may flag all or none.
   defp not_ruled_out(%{values: values, hits: hits, n: n, positives: positives}, {miss, alarm}) do
-    groups =
-      values
-      |> Enum.zip(hits)
-      |> Enum.sort_by(&elem(&1, 0), :desc)
-      |> Enum.chunk_by(&elem(&1, 0))
-      |> Enum.map(fn [{v, _} | _] = same ->
-        yes = same |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-        {v, yes, length(same) - yes}
-      end)
+    groups = groups(values, hits)
 
     # Each number of groups flagged, from none: {value of the last one, found, alarms}.
     flagged =

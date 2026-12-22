@@ -214,6 +214,26 @@ defmodule Tycho.CalibrationTest do
     end
   end
 
+  test "an error of each row has no calibration to speak of" do
+    # One output that nobody says is a logit, as that of `Axon.layer` with a function.
+    fun = fn _params, x -> x end
+    x = Nx.tensor(for i <- 1..60, do: [i / 10])
+    y = for i <- 1..60, do: if(i > 55, do: 1, else: 0)
+    tracker = Calibration.track(fun, x, Nx.tensor(y), id: :calibration_scores, run: "scores")
+    Tycho.emit(%{}, %{type: :epoch, run: "scores", epoch: 0, params: %{}})
+    assert [%{id: "scores", level: "warning"} = f] = Calibration.result(tracker).findings
+    assert f.title == "These look like scores, not probabilities"
+    assert f.detail =~ "every row is of class 1"
+    assert f.detail =~ "Give score / (score + 1)"
+
+    # Some below 0: logits.
+    x = Nx.subtract(x, 3)
+    tracker = Calibration.track(fun, x, Nx.tensor(y), id: :calibration_scores, run: "scores")
+    Tycho.emit(%{}, %{type: :epoch, run: "scores", epoch: 0, params: %{}})
+    refute Enum.any?(Calibration.result(tracker).findings, &(&1.id == "scores"))
+    Calibration.stop(tracker)
+  end
+
   # Probabilities that give `given` (a class per row) with a confidence of `p`.
   defp saying(given, k, p) do
     for(c <- given, do: for(j <- 0..(k - 1), do: if(j == c, do: p, else: (1 - p) / (k - 1))))

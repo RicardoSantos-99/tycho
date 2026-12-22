@@ -119,6 +119,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       link = Tycho.Selection.link(x, opts)
       samples = Keyword.get(opts, :samples, 2000)
       n = Tycho.Args.rows_of_data(x, samples)
+      all = Tycho.Examples.labels!(y, "Tycho.Kino.Confusion")
       {[x, y], indices} = Tycho.Args.sample([x, y], samples)
       text = Tycho.Text.rows!(opts[:text], x, indices, n, "Tycho.Kino.Confusion.new/4")
       count = length(indices)
@@ -142,6 +143,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           inputs: features(opts[:features], x, n_inputs),
           indices: indices,
           rows: n,
+          few: few(Tycho.Calibration.few(all, labels, classes)),
           samples: shown,
           n_inputs: n_inputs,
           images: Tycho.Image.option(x, opts[:image]),
@@ -149,10 +151,27 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           texts: Tycho.Text.for_client(text),
           linked: link != nil
         },
-        predict: Tycho.Predict.build(model, indices),
+        predict: Tycho.Predict.read(model, indices),
         x: x,
         link: link
       }
+    end
+
+    # A rare class is hardly in an even sample of the rows, and its part of the matrix is empty.
+    defp few(nil), do: nil
+
+    defp few(%{rows: rows, classes: [rarest | _] = classes}) do
+      each =
+        classes
+        |> Enum.take(3)
+        |> Enum.map_join(", ", fn c ->
+          "#{if c.examples == 0, do: "none", else: "only #{c.examples}"} of the #{c.of} #{c.class}"
+        end)
+
+      others = if length(classes) > 3, do: " (and #{length(classes) - 3} more classes)"
+
+      "Among them there #{if hd(classes).examples == 1, do: "is", else: "are"} #{each}#{others}. " <>
+        "samples: #{Tycho.Calibration.enough(rows, rarest.of)} takes enough to tell."
     end
 
     defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])
@@ -286,7 +305,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp show(ctx, meta, params) do
       %{labels: labels, classes: classes} = ctx.assigns.client
-      probs = ctx.assigns.predict.(params, ctx.assigns.x)
+      {probs, _order, score?} = ctx.assigns.predict.(params, ctx.assigns.x)
       k = Nx.axis_size(probs, 1)
       Tycho.Predict.check_classes!(labels, k, "Tycho.Kino.Confusion")
       Tycho.Args.class_names!(classes, k)
@@ -294,7 +313,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       # Of no row is there a prediction.
       if Enum.all?(snap.pred, &is_nil/1), do: Tycho.Args.finite!(probs, "the probabilities")
       max = length(labels) |> Kernel.*(numbers(k)) |> Tycho.History.budget(4_000_000, 3)
-      snap = Map.put(snap, :max, max)
+
+      snap = Map.merge(snap, %{max: max, scores: if(score?, do: Tycho.Predict.score_says())})
       broadcast_event(ctx, "snapshot", snap)
       ctx = update(ctx, :history, &Tycho.History.push(&1, snap, max))
       {:noreply, note(ctx, nothing: nil, error: nil)}

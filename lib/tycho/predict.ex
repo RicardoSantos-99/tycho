@@ -22,6 +22,8 @@ defmodule Tycho.Predict do
   # read as P(class 1) (sigmoid applied if it is not already in [0, 1]); several outputs
   # get a softmax unless they already are between 0 and 1, and then are divided by their sum.
 
+  require Logger
+
   @batch 1024
   @percent "the probabilities of each row add up to 100: they are percentages. Divide them by 100"
 
@@ -33,8 +35,94 @@ defmodule Tycho.Predict do
   def build(model, rows) do
     run = run(model, rows)
     kind = output_kind(model)
-    fn params, x -> params |> run.(x) |> probabilities(kind) end
+
+    fn params, x ->
+      out = run.(params, x)
+
+      # Once: a widget reads the same model at every epoch.
+      if score?(out, kind) and Process.put(:tycho_score_said, true) == nil,
+        do: warn_score(out, "Tycho")
+
+      probabilities(out, kind)
+    end
   end
+
+  @doc false
+  # As `build/2`, with what the probabilities no longer say: `{probabilities, order, score?}`.
+  # See `order/2` and `score?/2`.
+  def read(model, rows \\ nil)
+
+  def read(%Tycho.Predictions.Sent{}, _rows), do: fn outputs, _x -> {outputs, nil, false} end
+
+  def read(model, rows) do
+    run = run(model, rows)
+    kind = output_kind(model)
+
+    fn params, x ->
+      out = run.(params, x)
+      {probabilities(out, kind), order(out, kind), score?(out, kind)}
+    end
+  end
+
+  @doc false
+  # What puts the rows in the order of class 1, of two: the logits themselves, as from 17 on
+  # their probability is 1 in f32, and the rows the model is most sure of would all be alike.
+  # nil when the probabilities say all there is.
+  def order(out, kind \\ :auto) do
+    # (An infinite would come as an atom, and be sorted above every number.)
+    out =
+      out
+      |> Nx.as_type(:f32)
+      |> Nx.reshape({Nx.axis_size(out, 0), :auto})
+      |> Nx.clip(-1.0e38, 1.0e38)
+
+    case Nx.axis_size(out, 1) do
+      1 -> if not probs?(kind, finite(out), false), do: Nx.to_flat_list(out)
+      2 -> if logits?(out, kind), do: Nx.to_flat_list(Nx.subtract(out[[.., 1]], out[[.., 0]]))
+      _ -> nil
+    end
+  end
+
+  defp logits?(_out, :logits), do: true
+  defp logits?(_out, :probs), do: false
+
+  defp logits?(out, :auto) do
+    seen = finite(out)
+    not (probs?(:auto, seen, true) or shares?(seen) or percent?(seen))
+  end
+
+  @doc false
+  # One number a row, none below 0 and some above 1, of a model not known to give logits: more
+  # likely how large something is (an error, a distance) than a logit, whose yes starts at 0.
+  def score?(out, kind \\ :auto) do
+    out = Nx.reshape(out, {Nx.axis_size(out, 0), :auto})
+
+    if kind == :auto and Nx.axis_size(out, 1) == 1 do
+      seen = finite(out)
+      {low, high} = {Nx.to_number(Nx.reduce_min(seen)), Nx.to_number(Nx.reduce_max(seen))}
+      is_number(low) and low >= 0 and (not is_number(high) or high > 1)
+    else
+      false
+    end
+  end
+
+  @doc false
+  def score_title, do: "These look like scores, not probabilities"
+
+  @doc false
+  # For what gives numbers and has no place for words.
+  def warn_score(out, who) do
+    if score?(out), do: Logger.warning("#{who}: #{score_title()}. #{score_says()}")
+    out
+  end
+
+  @doc false
+  def score_says,
+    do:
+      "One number a row, none below 0 and some above 1: an error or a distance? They are read " <>
+        "as logits, which answer class 1 from 0 on, so every row is of class 1. Give " <>
+        "score / (score + 1), which is between 0 and 1 in the same order. A threshold t is " <>
+        "then a score of t / (1 - t)."
 
   @doc false
   # `fn params, x -> output end`, in batches, as the model gives it. `rows` are the indices

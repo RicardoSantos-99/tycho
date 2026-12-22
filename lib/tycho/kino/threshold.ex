@@ -151,7 +151,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           max_history: max_history
         },
         goal: goal,
-        predict: Tycho.Predict.build(model, indices),
+        predict: Tycho.Predict.read(model, indices),
         x: x,
         labels: labels,
         opts: [class: class, classes: opts[:classes]],
@@ -214,7 +214,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp epoch(ctx, %{type: :epoch, epoch: epoch}, params) when params != nil do
       a = ctx.assigns
-      rows = params |> a.predict.(a.x) |> Threshold.rows!(a.labels, a.opts)
+      {probs, order, score?} = a.predict.(params, a.x)
+      rows = Threshold.rows!(probs, a.labels, [order: order] ++ a.opts)
 
       if rows.positives in [0, rows.n],
         do:
@@ -229,6 +230,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       view = %{
         key: a.key,
         epoch: epoch,
+        scores: if(score?, do: Tycho.Predict.score_says()),
         auc: curve.auc,
         average_precision: curve.average_precision,
         current: point(curve.current),

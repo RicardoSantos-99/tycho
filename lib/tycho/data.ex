@@ -61,8 +61,8 @@ defmodule Tycho.Data do
       target), a long tail, and, from 15 rows on, each feature's correlation with it (Pearson
       and Spearman): one near ±1 gives the target away.
 
-  A `y` with several numbers a row (the input itself for an autoencoder, say) is not checked,
-  and the report says so: give one column at a time.
+  A `y` with several numbers a row is not checked, and the report says so: give one column at a
+  time. When it is `x` itself, as for an autoencoder, there is nothing more to check.
 
   Rows are compared byte for byte: a duplicate is an exact copy. Near copies are found by
   comparing each image with its own neighbors: it is one when its nearest is much closer than
@@ -421,7 +421,8 @@ defmodule Tycho.Data do
       classes: classes(labels, test_labels, opts[:classes]),
       labels: several,
       # Several numbers in each row: not checked.
-      outputs: if(y != nil and labels == nil and targets == nil and not several?, do: several(y)),
+      outputs:
+        if(y != nil and labels == nil and targets == nil and not several?, do: several(x, y)),
       # 0.0, 1.0, 2.0 rooms: read as classes, and perhaps they are amounts.
       amounts:
         labels != nil and not named? and opts[:task] != :classification and Nx.rank(y) == 1 and
@@ -654,10 +655,12 @@ defmodule Tycho.Data do
     end
   end
 
-  defp several(y) do
-    if Tycho.Args.positions?(Nx.shape(y)),
-      do: {:positions, y |> Nx.shape() |> Tuple.delete_at(0)},
-      else: div(Nx.size(y), Nx.axis_size(y, 0))
+  defp several(x, y) do
+    cond do
+      Nx.shape(x) == Nx.shape(y) and x |> Nx.equal(y) |> Nx.all() |> Nx.to_number() == 1 -> :input
+      Tycho.Args.positions?(Nx.shape(y)) -> {:positions, y |> Nx.shape() |> Tuple.delete_at(0)}
+      true -> div(Nx.size(y), Nx.axis_size(y, 0))
+    end
   end
 
   # The rows of several numbers of which some are none.
@@ -1899,6 +1902,9 @@ defmodule Tycho.Data do
     ]
   end
 
+  # An autoencoder's: there is nothing more to check.
+  defp outputs_findings(%{outputs: :input}), do: []
+
   defp outputs_findings(%{outputs: {:positions, shape}}) do
     [
       finding(
@@ -1919,7 +1925,7 @@ defmodule Tycho.Data do
         "several_outputs",
         "info",
         "The targets were not checked",
-        "y has #{k} columns of numbers that are neither one-hot nor labels, all 0 and 1. Only x " <>
+        "y has #{k} columns of numbers that are neither one-hot nor labels (only 0 and 1). Only x " <>
           "was looked at.",
         "To check them, give one at a time: y[[.., 0]]."
       )

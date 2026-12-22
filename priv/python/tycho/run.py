@@ -500,7 +500,8 @@ class Run:
             rows = [_softmax([-r[0] / 2, r[0] / 2] if len(r) == 1 else r) for r in rows]
         else:
             if any(not 0 <= v <= 1 for r in rows for v in r if v == v):
-                raise ValueError("probs= are between 0 and 1: give scores that are not as logits=")
+                raise ValueError("probs= are between 0 and 1: give logits as logits=, and of another "
+                                 "score, such as an error, score / (score + 1)")
             # The one column of a sigmoid; rows rounded, or of a sigmoid per class, as shares.
             rows = [[1.0 - r[0], r[0]] if len(r) == 1 else r for r in rows]
             rows = [[v / sum(r) for v in r] if sum(r) > 0 and abs(sum(r) - 1) > 1e-3 else r

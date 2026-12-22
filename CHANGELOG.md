@@ -51,6 +51,18 @@
     asks for one label at a time, as the confusion matrix does (with `output:` it still does);
   * `Tycho.Regression` and `Tycho.Forecast` say that targets of only 0 and 1 look like labels, and the
     first no longer advises the log of such a target.
+* **A score that is no probability** (the error of an autoencoder in each row, a distance):
+  * `Tycho.Threshold` put the rows in the order of their probability, and in f32 that of every
+    logit from 17 on is 1: the rows a model is most sure of were all alike, and the average
+    precision was wrong (0.131 for 0.154 in a detector of frauds). The order is now that of
+    the logits;
+  * a column of numbers none below 0 and some above 1 is still read as logits, and now that is
+    said (in the panels of the threshold, the confusion matrix and the calibration, and in a
+    warning elsewhere) with what to give instead: `score / (score + 1)`. So does the error of `probs=` in Python, which advised `logits=`.
+* The confusion matrix says when the rows it looks at have hardly any of a rare class, and how many
+  to ask for. Embeddings shows, next to the accuracy of a straight cut, what always saying the most
+  common class gets.
+* `Tycho.Data` no longer asks for one column of `y` at a time when `y` is `x` itself.
 * `Tycho.Data`: in a feature that is mostly one number (ratings of who saw few films, counts of a
   rare word), every other value was called extreme. Those far from its other values are.
 * **No widget needs `kino_vega_lite` any more**: `{:kino, "~> 0.19"}` is enough. `Tycho.Kino.LRFinder` and

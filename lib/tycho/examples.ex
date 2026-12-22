@@ -177,7 +177,12 @@ defmodule Tycho.Examples do
   model gives NaN).
   """
   def observe(probs, labels) do
-    probs = probs |> Tycho.Args.tensor!("probs") |> Tycho.Predict.probabilities()
+    probs =
+      probs
+      |> Tycho.Args.tensor!("probs")
+      |> Tycho.Predict.warn_score("Tycho.Examples")
+      |> Tycho.Predict.probabilities()
+
     labels = labels!(Tycho.Args.tensor!(labels, "labels"))
     {n, k} = Nx.shape(probs)
 
@@ -526,7 +531,13 @@ defmodule Tycho.Examples do
   """
   def emit(probs, labels, opts \\ []) do
     Tycho.Args.options!(opts, ~w(run epoch index)a, "Tycho.Examples.emit/3")
-    probs = probs |> Tycho.Args.tensor!("probs") |> Tycho.Predict.probabilities()
+
+    probs =
+      probs
+      |> Tycho.Args.tensor!("probs")
+      |> Tycho.Predict.warn_score("Tycho.Examples")
+      |> Tycho.Predict.probabilities()
+
     labels = labels!(Tycho.Args.tensor!(labels, "labels"), "Tycho.Examples.emit/3")
     n = length(labels)
 

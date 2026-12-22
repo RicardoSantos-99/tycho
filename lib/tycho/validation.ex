@@ -74,8 +74,8 @@ defmodule Tycho.Validation do
         raise(
           ArgumentError,
           "#{@who}: sends one answer for each row, and the targets have " <>
-            "#{div(Nx.size(y), Nx.axis_size(y, 0))} columns that are neither one-hot nor labels, " <>
-            "all 0 and 1: several numbers a row. Tycho.Kino.Regression.new(model, x, y, " <>
+            "#{div(Nx.size(y), Nx.axis_size(y, 0))} columns that are neither one-hot nor labels " <>
+            "(only 0 and 1): several numbers a row. Tycho.Kino.Regression.new(model, x, y, " <>
             "output: 2) takes the model and the data, and reads one of them"
         )
   end

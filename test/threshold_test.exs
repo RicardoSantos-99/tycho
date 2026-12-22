@@ -1,6 +1,7 @@
 defmodule Tycho.ThresholdTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
   alias Tycho.Threshold
 
   defp f32(list), do: Nx.tensor(list, type: :f32)
@@ -232,6 +233,44 @@ defmodule Tycho.ThresholdTest do
 
     logits = Threshold.curve(Nx.log(Nx.divide(p, Nx.subtract(1, p))), y)
     assert Enum.map(logits.points, & &1.alarms) == Enum.map(curve.points, & &1.alarms)
+  end
+
+  test "logits that are all 1 as probabilities are still in order" do
+    # In f32 the sigmoid of 17 and more is 1: the class was at the top, and tied with others.
+    logits = f32([40.0, 30.0, 25.0, 20.0, -1.0, -2.0])
+    y = [1, 1, 0, 0, 1, 0]
+    assert %{auc: auc, average_precision: ap} = Threshold.curve(logits, y)
+    assert_in_delta auc, 7 / 9, 1.0e-9
+    assert_in_delta ap, (1 + 1 + 3 / 5) / 3, 1.0e-9
+
+    # As two columns, for the other class, and with an infinite one.
+    two = Nx.stack([Nx.negate(logits), logits], axis: 1)
+    assert %{auc: ^auc, average_precision: ^ap} = Threshold.curve(two, y)
+    assert_in_delta Threshold.curve(logits, y, class: 0).auc, auc, 1.0e-9
+    ends = Nx.tensor([:infinity, 30.0, 25.0, 20.0, -1.0, :neg_infinity], type: :f32)
+    assert %{auc: ^auc, average_precision: ^ap} = Threshold.curve(ends, y)
+  end
+
+  test "an error of each row is said to be no logit, and its share of itself plus 1 is in order" do
+    score = f32([0.1, 0.4, 0.9, 1.5, 30.0, 50.0, 80.0])
+    y = [0, 0, 0, 1, 0, 1, 1]
+    {raw, log} = with_log(fn -> Threshold.curve(score, y) end)
+    assert log =~ "These look like scores, not probabilities"
+    assert log =~ "Give score / (score + 1)"
+
+    {curve, log} = with_log(fn -> Threshold.curve(Nx.divide(score, Nx.add(score, 1)), y) end)
+    refute log =~ "scores"
+    assert {curve.auc, curve.average_precision} == {raw.auc, raw.average_precision}
+
+    # The threshold as a score, as the message says.
+    best = Threshold.choose(Nx.divide(score, Nx.add(score, 1)), y, recall: 0.6)
+    t = best.threshold / (1 - best.threshold)
+    assert {best.found, best.alarms} == {2, 0} and t > 30 and t < 50
+
+    # Logits, some below 0, and probabilities are what they were.
+    for given <- [f32([-0.1, 3, 4, 2, 1, 5, 6]), Nx.divide(score, 100)] do
+      refute capture_log(fn -> Threshold.curve(given, y) end) =~ "scores"
+    end
   end
 
   test "one class of many, by index or name, against what the model answers" do

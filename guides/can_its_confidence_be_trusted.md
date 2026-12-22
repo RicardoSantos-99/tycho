@@ -230,6 +230,31 @@ finds 48 to 52 of them, with 156 to 179 false alarms among the other 442 photos.
 [`threshold.livemd`](https://github.com/RicardoSantos-99/tycho/blob/main/notebooks/threshold.livemd) does this on made-up payments, with and without a weight in the
 loss.
 
+### Of a score that is no probability
+
+A network trained to copy its input, on nothing but normal payments (an autoencoder), copies the
+odd ones badly: the error of each row is a detector of frauds that never saw one. That error is
+no probability, and a number above 1 is read as a logit, which it is not either: every payment
+would be a fraud. `error / (error + 1)` is between 0 and 1, in the same order:
+
+```elixir
+error = fn x ->
+  Axon.predict(model, state, x) |> Nx.subtract(x) |> Nx.pow(2) |> Nx.mean(axes: [1])
+end
+
+suspicion = fn x -> e = error.(x); Nx.divide(e, Nx.add(e, 1)) end
+
+best = Tycho.Threshold.choose(suspicion.(x_val), y_val, recall: 0.8)
+Tycho.Threshold.at(suspicion.(x_test), y_test, best.threshold)
+best.threshold / (1 - best.threshold)   # the same threshold, as an error
+```
+
+Trained for 6 epochs on 199,000 of the normal payments, it finds 46 of the 57 frauds of the
+validation set with 527 false alarms, from an error of 3.7 on, and 62 of the 70 of the test set
+with 570. Its average precision there is 0.20, against 0.88 for the network above that was shown
+the frauds: this is for when there are no examples of them. For the widget, give a function in
+place of the model: `fn params, x -> ... end` with the same arithmetic.
+
 ## A model with one answer
 
 Of 1003 photos of skin in a public dataset, 67% are moles. A network that calls every one of

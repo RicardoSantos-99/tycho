@@ -113,7 +113,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           class: class,
           classes: if(names, do: Enum.map(names, &to_string/1))
         },
-        predict: Tycho.Predict.build(model, indices),
+        predict: Tycho.Predict.read(model, indices),
         id: id,
         x: xs,
         labels: labels,
@@ -205,10 +205,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp epoch(ctx, %{type: :epoch} = meta, params) when params != nil do
       {epoch, run} = {meta[:epoch], meta[:run]}
       a = ctx.assigns
-      probs = params |> a.predict.(a.x) |> Nx.backend_copy(Nx.BinaryBackend)
+      {probs, _order, score?} = a.predict.(params, a.x)
+      probs = Nx.backend_copy(probs, Nx.BinaryBackend)
 
       obs =
-        probs |> Calibration.observe(a.labels, a.opts) |> Map.merge(%{epoch: epoch, few: a.few})
+        probs
+        |> Calibration.observe(a.labels, a.opts)
+        |> Map.merge(%{epoch: epoch, few: a.few, score?: score?})
 
       view = view(obs, probs, a)
 

@@ -42,10 +42,15 @@ defmodule Tycho.TargetsTest do
   test "the data check looks at x, and says that y was not checked" do
     {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {60, 3})
 
-    r = Data.check(x[0..39], x[0..39], test: {x[40..59], x[40..59]})
+    y = Nx.add(x, 1)
+    r = Data.check(x[0..39], y[0..39], test: {x[40..59], y[40..59]})
     assert r.outputs == 3 and r.classes == nil and r.labels == nil
     assert [%{id: "several_outputs", level: "info", detail: detail}] = r.findings
     assert detail =~ "y has 3 columns of numbers that are neither one-hot nor labels"
+
+    # An autoencoder's targets are its input: nothing is left unchecked, and no column to give.
+    r = Data.check(x[0..39], x[0..39], test: {x[40..59], x[40..59]})
+    assert r.outputs == :input and r.classes == nil and r.labels == nil and r.findings == []
 
     # Rows without a number are told all the same.
     y = Nx.indexed_put(x, Nx.tensor([[4, 1], [4, 2], [9, 0]]), Nx.tensor([:nan, :nan, :infinity]))
