@@ -31,6 +31,14 @@ for epoch in range(5):
 run.done()
 ```
 
+Which learning rate to start with, before any of it (the model and the optimizer are put back as
+they were):
+
+```python
+print(tycho.find_lr(model, optimizer, lambda b: loss_fn(model(b[0]), b[1]), loader))
+# Suggested learning rate: 8.9e-03, a tenth of the rate of the lowest loss. ...
+```
+
 Then, with [Elixir](https://elixir-lang.org/install.html) installed, from a shell:
 
 ```bash

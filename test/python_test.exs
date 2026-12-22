@@ -646,4 +646,74 @@ defmodule Tycho.PythonTest do
     # Stopped twice: the second finds it gone.
     assert Python.stop(pid) == :ok
   end
+
+  # `pythonx` is only there inside Livebook: this one prints what it is asked to send.
+  @finder """
+  import sys, types
+  sys.path.insert(0, sys.argv[1])
+  sent = types.ModuleType("pythonx")
+  sent.send_tagged_object = lambda pid, tag, data: print(tag, data.hex())
+  sys.modules["pythonx"] = sent
+  import tycho
+
+  class Loss:
+      def __init__(self, value): self.value = value
+      def detach(self): return self
+      def __float__(self): return self.value
+      def backward(self): pass
+
+  class Model:
+      training = True
+      def state_dict(self): return {}
+      def load_state_dict(self, given): pass
+      def modules(self): return [self]
+
+  class Optimizer(Model):
+      param_groups = [{"lr": 0.01}]
+      def zero_grad(self): pass
+      def step(self): pass
+
+  losses = [float(v) for v in sys.argv[2].split(",")]
+  tycho.find_lr(Model(), Optimizer(), Loss, losses, steps=len(losses), pid=object(), name="rates")
+  """
+
+  test "a learning-rate test in Python says what one here would, and is drawn as it runs",
+       %{tmp_dir: dir} do
+    script = Path.join(dir, "finder.py")
+    File.write!(script, @finder)
+    :rand.seed(:exsss, {1, 2, 3})
+
+    losses =
+      for i <- 0..99 do
+        at = -6 + 7 * i / 99
+
+        1 - 0.8 / (1 + :math.exp(-3 * (at + 2))) + 5 * max(0, at) ** 2 +
+          0.02 * :rand.normal()
+      end
+
+    {out, 0} = python([script, Python.path(), Enum.join(losses, ",")])
+
+    widget = Tycho.Kino.LRFinder.new()
+    page = connect(widget)
+    assert page.points == []
+    pid = Python.listen(id: :python_finder, path: false)
+
+    for line <- String.split(out, "\n", trim: true) do
+      ["tycho", data] = String.split(line, " ")
+      send(pid, {:tycho, Base.decode16!(data, case: :lower)})
+    end
+
+    assert_receive {:event, _, %{type: :lr_range_done, run: "rates", result: result}}, 1000
+    here = Tycho.LRFinder.suggest(result.points)
+    assert_in_delta result.suggestion / here.suggestion, 1, 1.0e-9
+    assert_in_delta result.steepest / here.steepest, 1, 1.0e-9
+    assert {result.clear, result.lowest_at_end} == {here.clear, here.lowest_at_end}
+    assert result.clear
+
+    eventually(fn -> connect(widget)[:mark] end)
+    page = connect(widget)
+    assert page.mark.kind == "suggestion"
+    assert length(page.points) == length(result.points)
+    Python.stop(:python_finder)
+  end
 end

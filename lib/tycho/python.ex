@@ -34,7 +34,8 @@ defmodule Tycho.Python do
               ...
               if not run.step(loss=loss):
                   break
-          run.epoch(validation_loss=val_loss)
+          if not run.epoch(validation_loss=val_loss):
+              break
       run.done()
 
   `listen/1` adds `priv/python` to Python's `sys.path`, so `import tycho` needs no
@@ -78,7 +79,8 @@ defmodule Tycho.Python do
             params validation memory memory_of first_loss validation_parts baseline rows
             accuracy positions gradient weight update frozen predictions task shape outputs y
             inputs texts data classes features weights gradients mean sd low high percentiles
-            first_nan samples images range fixed distinct)a
+            first_nan samples images range fixed distinct lr_range_start lr_range
+            lr_range_done result points lr loss suggestion clear lowest_at_end steepest)a
 
   @advice [
     {"clip the gradients (Polaris.Updates.clip_by_global_norm)",
@@ -98,7 +100,7 @@ defmodule Tycho.Python do
     {"says more (Tycho.Kino.Samples)", "says more"},
     {"(Tycho.Data.check/3 with test: counts them)", "(torch.isfinite(x).all())"},
     {"a wrong number in them (Tycho.Data.check/3)", "a wrong number in them"},
-    {"Tycho.LRFinder shows which", "try a few, 10 times apart"}
+    {"Tycho.LRFinder shows which", "tycho.find_lr shows which"}
   ]
 
   @doc false

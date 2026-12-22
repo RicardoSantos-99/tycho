@@ -89,6 +89,10 @@
 * **A training followed in the browser, with no notebook**: `Tycho.Report.serve/2` gives a page
   with the report of a training that goes on with it, with Pause and Stop. The reader stays where
   they were, and once they press something in it, it waits until asked for what is new.
+* **`tycho.find_lr`**: the learning-rate range test for PyTorch, with the rule of `Tycho.LRFinder` and
+  its warnings. The model, the optimizer and the random generators are put back as they were, so
+  the training after it is the one there would have been. It draws its chart in Jupyter, in an HTML
+  or SVG file, or, as it runs, in `Tycho.Kino.LRFinder`.
 * **From a shell**: `mix tycho watch`, `report`, `diagnose` and `runs` (`Tycho.CLI`). The Python
   package has the same as the command `tycho`, which needs Elixir installed and no project.
 * **Python: a Stop ended only the epoch** in a loop written as the guide had it: the loop of the

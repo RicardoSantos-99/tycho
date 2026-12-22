@@ -106,6 +106,25 @@ from the model, the loader and the validation they are given. Lightning's reads 
 validation batches that are `(inputs, labels)` or a dict with `labels`; the Trainer's, those
 that `compute_metrics` gets.
 
+## Which learning rate?
+
+```python
+result = tycho.find_lr(model, optimizer, lambda batch: loss_fn(model(batch[0]), batch[1]), loader)
+print(result)            # Suggested learning rate: 8.9e-03, a tenth of the rate of the lowest loss. ...
+result.save("lr.html")   # the chart; Jupyter and Colab show it by themselves
+```
+
+The [range test](learning_rate_and_optimizers.md): a hundred steps with the learning rate
+growing from `low=1e-6` to `high=10`. The function takes a batch and returns its loss, moving it
+to the GPU included. `result.suggestion` is the rate; when `result.clear` is false it is chance
+(more `steps=` tell more), and when `result.lowest_at_end` is true it may diverge.
+
+The model, the optimizer and the random generators are put back as they were: the training after
+it is the one there would have been. It starts from the weights the model has, so it also
+answers for a fine-tuning. Groups of parameters keep the proportion between their rates, and with
+several processes (DDP) all of them call it. In Livebook, `pid=` draws it as it runs in
+`Tycho.Kino.LRFinder`.
+
 ## Pause, Stop, the learning rate
 
 The buttons of `Tycho.Kino.Progress`, or `Tycho.Control` from code, reach the

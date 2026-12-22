@@ -43,6 +43,9 @@ try. The test starts from random weights, and runs on the same batches suggested
 apart by a third of a decade in the median, by up to a decade and a half (more, when the
 loss did not clearly fall).
 
+A PyTorch training has the same test, `tycho.find_lr`, in the
+[Python package](from_python.md#which-learning-rate).
+
 ## The optimizer race
 
 ```elixir
