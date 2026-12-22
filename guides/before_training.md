@@ -60,7 +60,7 @@ do about it. The tabs below hold the details:
 | Constant features | no information; if the test set has other values there, they move the prediction at random | drop them |
 | Features that stop changing in f32 | a time in seconds since 1970 has more digits than f32 keeps | subtract the first before converting |
 | More columns than rows | a network can tell the training rows apart by chance alone | fewer columns, a strong weight decay, and a test set that is not touched |
-| Pixels not scaled | networks train better on inputs around 0 to 1 | divide by 255, in the test set as well |
+| Pixels not scaled | networks train better on inputs around 0 to 1 | divide by 255, or for values below 0 (decibels) take away the mean and divide by the standard deviation, in the test set as well |
 
 `Tycho.Data.check/3` returns the same report as a map, without Kino: useful in a
 script, or in a test that should fail when the data goes bad.

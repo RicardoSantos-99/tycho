@@ -2650,11 +2650,11 @@ defmodule Tycho.Data do
 
   defp pixel_findings(%{pixels: %{} = p}) do
     # From 0 to 1, from -1 to 1, or with a mean of 0 and a standard deviation of 1 (which
-    # reaches 3 or more): all of them scaled.
+    # reaches 3 or more): all of them scaled. So is the logarithm of a spectrogram, a few units
+    # wide: what slows a network down is a mean many deviations away from 0, or a wide range.
     scaled? =
-      max(abs(p.max), abs(p.min)) <= 1.5 or p.std == nil or (p.std <= 2 and abs(p.mean) <= 2)
-
-    top = if p.max > 128 and p.max <= 255, do: 255, else: p.max
+      max(abs(p.max), abs(p.min)) <= 1.5 or p.std == nil or
+        (p.std <= 4 and abs(p.mean) <= max(2, 2 * p.std))
 
     if(scaled?,
       do: [],
@@ -2664,14 +2664,28 @@ defmodule Tycho.Data do
           "info",
           "Pixels not scaled",
           "Pixel values go from #{fmt(p.min)} to #{fmt(p.max)}.",
-          "Networks usually train better on inputs around 0 to 1: divide by #{fmt(top)}, " <>
-            "in the test set as well."
+          scale_hint(p)
         )
       ]
     ) ++ pixel_drift(p)
   end
 
   defp pixel_findings(_), do: []
+
+  # Dividing by the largest does not bring to 0 to 1 what goes below 0 (decibels, from -80 to 0),
+  # or starts far above it.
+  defp scale_hint(%{min: low, max: high}) when low >= 0 and low * 10 <= high do
+    top = if high > 128 and high <= 255, do: 255, else: high
+
+    "Networks usually train better on inputs around 0 to 1: divide by #{fmt(top)}, " <>
+      "in the test set as well."
+  end
+
+  defp scale_hint(p) do
+    "Networks usually train better on inputs around 0: take away the mean " <>
+      "(#{fmt(p.mean)}) and divide by the standard deviation (#{fmt(p.std)}), with these " <>
+      "same two numbers in the test set."
+  end
 
   # One side divided by 255, or standardized, and the other not. And images that are lighter or
   # darker, by more than half a standard deviation of the pixels.

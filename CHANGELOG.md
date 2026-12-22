@@ -80,6 +80,16 @@
 * `Tycho.Data` no longer asks for one column of `y` at a time when `y` is `x` itself.
 * `Tycho.Data`: in a feature that is mostly one number (ratings of who saw few films, counts of a
   rare word), every other value was called extreme. Those far from its other values are.
+* **Performance tells the wait for the widgets apart.** Several run the model after each epoch,
+  and the device does one computation at a time: on a small network a step took twice as long with
+  them open, and Performance and Diagnosis called it a wait for data, or a slow computation. It is
+  now a part of its own, with what to do about it, and `timing` has it in `widgets` (seconds).
+* `Tycho.Data` advised to divide by the largest value also inputs that go below 0: of a spectrogram in
+  decibels, by 0. It now says to take away the mean and divide by the standard deviation, and
+  leaves alone inputs a few units wide, such as the logarithm of a spectrogram.
+* `Tycho.Slices`: the epochs of "got worse while the average improved" were counted from 0, one less
+  than those on the chart. The group it names has its line even when it is not among the 8
+  worst, and the uncertainty of a rate stops at 100%.
 * **No widget needs `kino_vega_lite` any more**: `{:kino, "~> 0.19"}` is enough. `Tycho.Kino.LRFinder` and
   `Tycho.Kino.Boundary`, the last two that did, are panels of their own. The finder draws, once
   the test is over, the curve its suggestion was read from, and shows the test to a page opened midway.

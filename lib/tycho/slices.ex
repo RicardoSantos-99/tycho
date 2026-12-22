@@ -1523,7 +1523,8 @@ defmodule Tycho.Slices do
         changes |> Enum.filter(&(-&1.rise > 2 * &1.se)) |> Enum.min_by(& &1.rise, fn -> nil end)
 
       from_to = &"#{&1.label} (#{value(setup, &1.before)} → #{value(setup, &1.now)})"
-      epochs = Enum.map(observations, & &1.epoch)
+      # Counted from 1, as everywhere they are read.
+      epochs = Enum.map(observations, &(&1.epoch + 1))
 
       %{
         id: "got_worse",

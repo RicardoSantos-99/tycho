@@ -1676,6 +1676,47 @@ defmodule Tycho.BrowserTest do
     assert said.(:waiting, "last") =~ "Waiting for a training to start"
   end
 
+  test "the group a finding says got worse has its line, not being among the worst",
+       %{tmp_dir: dir} do
+    w = K.Slices.new(id: :told, run: "told", discover: false)
+    first = %{slices: connect(w, nil, 30_000)}
+    y = for i <- 0..999, do: rem(i, 10)
+    # Class 9 goes from 20% wrong to 48%; the others from 90% to 50%, or 5% for class 8.
+    now =
+      &case &1 do
+        9 -> 48
+        8 -> 5
+        _ -> 50
+      end
+
+    for e <- 0..9 do
+      wrong = &if(e < 5, do: if(&1 == 9, do: 20, else: 90), else: now.(&1))
+
+      said =
+        for {c, i} <- Enum.with_index(y),
+            do: if(div(i, 10) < wrong.(c), do: rem(c + 1, 10), else: c)
+
+      sure = Nx.equal(Nx.new_axis(Nx.tensor(said), 1), Nx.iota({1, 10}))
+      probs = Nx.add(Nx.multiply(sure, 0.9), 0.01)
+      Tycho.Predictions.emit(probs, y, run: "told", epoch: e)
+      Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: "told", epoch: e})
+    end
+
+    events = collect(%{w.ref => :slices})
+    last = %{slices: connect(w, nil, 30_000)}
+    Tycho.stop(:told)
+    result = browse(dir, [slices: w], first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = result["widgets"]["slices-#{variant}"]["content"]
+      assert said =~ "class 9 got worse while the average improved"
+      assert said =~ "went from 20.0% (epochs 1 to 3) to 48.0% (the last 3)"
+      assert said =~ "by epoch (the 7 worst, and class 9)"
+      assert said =~ ~r/class 6\s+■ class 9\s+┅ average/
+    end
+  end
+
   test "the predictions a training sends: open pages wait for them, and start again with others",
        %{tmp_dir: dir} do
     data = fn n, classes ->

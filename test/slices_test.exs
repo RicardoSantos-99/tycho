@@ -348,7 +348,7 @@ defmodule Tycho.SlicesTest do
              result.findings
 
     assert title == "rare got worse, more than the average"
-    assert detail =~ "went from 5.0% (epochs 2 to 4) to 45.0% (the last 3)"
+    assert detail =~ "went from 5.0% (epochs 3 to 5) to 45.0% (the last 3)"
     assert detail =~ "Meanwhile common (8.1% → 2.3%) improved."
     assert Enum.any?(rest, &(&1.id == "served_worst"))
   end
@@ -960,7 +960,7 @@ defmodule Tycho.Kino.SlicesTest do
         id: :slices_signed
       )
 
-    data = connect(widget)
+    data = connect(widget, nil, 5_000)
     assert data.group == %{name: "pair", count: 150} and data.rate and data.confirm == nil
     assert [%{units: [_, _]}, %{units: [_, _, _, _]}] = data.groupings
     assert data.n == 300 and data.metric == "error rate" and data.searched
@@ -985,13 +985,13 @@ defmodule Tycho.Kino.SlicesTest do
     assert_broadcast_event(widget, "update", %{epochs: [_ | _], findings: [_ | _]}, 3000)
     Process.sleep(500)
 
-    data = connect(widget)
+    data = connect(widget, nil, 5_000)
     assert [%{epoch: 0, error: e, groups: [class, v]} | _] = data.epochs
     assert length(data.epochs) == 3 and is_float(e)
     assert [[_, _], [_, _]] = class
     assert length(v) == 4
 
-    data = connect(signed)
+    data = connect(signed, nil, 5_000)
     assert data.metric == "mean error" and data.confirm == 150 and not data.rate
     assert [%{signed: true, groups: [[[left, _], [right, _]]]} | _] = data.epochs
     assert left > 0 and right < 0

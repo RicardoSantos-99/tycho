@@ -214,7 +214,7 @@ defmodule Tycho.LabelsTest do
           [id: :lb_same, run: "lb", text: &"#{hd(&1)}"] ++ opts
         )
 
-      first = connect(widget)
+      first = connect(widget, nil, 5_000)
       assert %{n: 200, rows: 200, names: ~w(a b c), epochs: [], last: nil, text: true} = first
       assert first.there == y |> Nx.sum(axes: [0]) |> Nx.to_list()
       assert first.thresholds == [0.5, 0.4, 0.3]
@@ -270,13 +270,13 @@ defmodule Tycho.LabelsTest do
       end
 
       assert_receive %{type: :findings, epoch: 2, run: "lb", findings: [_ | _]}, 1000
-      assert [%{epoch: 0}, %{epoch: 1}, %{epoch: 2}] = connect(widget).epochs
+      assert [%{epoch: 0}, %{epoch: 1}, %{epoch: 2}] = connect(widget, nil, 5_000).epochs
 
       # Another training of the same name starts over (the first epoch did too).
       assert_broadcast_event(widget, "reset", %{}, 2000)
       Tycho.emit(%{}, %{type: :start, run: "lb", epoch: 0})
       assert_broadcast_event(widget, "reset", %{}, 2000)
-      assert %{epochs: [], last: nil} = connect(widget)
+      assert %{epochs: [], last: nil} = connect(widget, nil, 5_000)
       for id <- [:lb_same, :lb_findings], do: Tycho.stop(id)
     end
 
@@ -284,7 +284,7 @@ defmodule Tycho.LabelsTest do
       {x, y} = rows(200)
       model = model()
       widget = Tycho.Kino.Labels.new(model, x, y, id: :lb_pick, run: "lp", samples: 50)
-      assert %{n: 50, rows: 200, linked: true} = connect(widget)
+      assert %{n: 50, rows: 200, linked: true} = connect(widget, nil, 5_000)
       Tycho.emit(%{}, %{type: :epoch, run: "lp", epoch: 0, params: params(model)})
       assert_broadcast_event(widget, "update", %{last: %{wrong: wrong}}, 2000)
       %{row: row, p: p} = wrong |> Enum.flat_map(& &1.missed) |> hd()

@@ -265,7 +265,7 @@ defmodule Tycho.ForecastTest do
       widget =
         Tycho.Kino.Forecast.new(model, x, y, [id: :fc_same, run: "fc", target: "load"] ++ opts)
 
-      first = connect(widget)
+      first = connect(widget, nil, 5_000)
       n = Nx.axis_size(y, 0)
       assert %{n: 200, drawn: 200, steps: 6, target: "load", season: 24, epochs: []} = first
       assert first.first == n - 200
@@ -294,7 +294,7 @@ defmodule Tycho.ForecastTest do
       end
 
       assert_receive %{type: :findings, epoch: 2, run: "fc", findings: [_ | _]}, 1000
-      assert [%{epoch: 0}, %{epoch: 1}, %{epoch: 2}] = connect(widget).curve
+      assert [%{epoch: 0}, %{epoch: 1}, %{epoch: 2}] = connect(widget, nil, 5_000).curve
       for id <- [:fc_same, :fc_findings], do: Tycho.stop(id)
     end
 

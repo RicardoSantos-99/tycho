@@ -455,6 +455,15 @@ defmodule Tycho.DataTest do
     f = find(Data.check(bytes.(x), test: bytes.(xt)), "pixel_range")
     assert f.detail == "Pixel values go from 0 to 254." and f.hint =~ "divide by 255, in the test"
 
+    # The logarithm of a spectrogram is fine as it is; in decibels, the largest is 0.
+    log = &Nx.subtract(Nx.multiply(standard.(&1), 2.8), 2.9)
+    assert ids(Data.check(log.(x), test: log.(xt))) == []
+    decibels = &Nx.multiply(Nx.subtract(&1, 1), 80)
+    f = find(Data.check(decibels.(x), test: decibels.(xt)), "pixel_range")
+    assert f.hint =~ ~r/take away the mean \(-(39|40|41)\.\d+\) and divide by .* \(2\d\.\d+\)/
+    f = find(Data.check(Nx.add(x, 1000), test: Nx.add(xt, 1000)), "pixel_range")
+    assert f.hint =~ "take away the mean (1000"
+
     for {a, b} <- [{bytes, & &1}, {& &1, bytes}, {bytes, standard}, {standard, & &1}] do
       assert %{level: "critical", title: "The test images are on another scale"} =
                find(Data.check(a.(x), test: b.(xt)), "drift")

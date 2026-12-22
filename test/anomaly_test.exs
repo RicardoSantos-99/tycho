@@ -390,7 +390,7 @@ defmodule Tycho.AnomalyTest do
         do: Tycho.emit(%{}, %{type: :epoch, run: run, epoch: epoch, params: weights(values)})
 
     Tycho.emit(%{}, %{type: :done, run: run})
-    connect(widget)
+    connect(widget, nil, 5_000)
   end
 
   defp panel(x, name, opts, epochs) do
