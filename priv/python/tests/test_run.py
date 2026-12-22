@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 import unittest.mock
 
 from tycho import Atom, Run, State, metric_name
@@ -947,6 +948,23 @@ class RunTest(unittest.TestCase):
         # Times go up from the start.
         ts = [t for (t, _, _) in evs[1:]]
         self.assertEqual(ts, sorted(ts))
+
+    def test_a_loop_that_goes_on_after_a_stop_is_told(self):
+        run = Run("on", path=self.path, git=False)
+        run.start(epochs=5)
+        run.step(loss=1.0)
+        control(self.path, "on", A("stop"))
+        run._poll(force=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.assertFalse(run.step(loss=1.0))
+            self.assertFalse(run.epoch())  # the end of the epoch it was stopped in
+        with self.assertWarnsRegex(RuntimeWarning, "both loops have to end"):
+            self.assertFalse(run.epoch())
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # once
+            self.assertFalse(run.epoch())
+        run.done()
 
     def test_requests_from_the_control_file(self):
         opt, sched = Optimizer(0.1), Scheduler()

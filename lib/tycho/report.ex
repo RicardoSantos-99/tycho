@@ -102,6 +102,38 @@ defmodule Tycho.Report do
     path
   end
 
+  @doc """
+  The report of a training as a page that follows it while it trains, for a script or a
+  training in Python with no notebook open:
+
+      Tycho.Report.serve("runs")
+      #=> %{url: "http://localhost:4040", pid: #PID<0.312.0>}
+
+  `path` is a recording, there already or yet to be written, or a folder: then the newest one,
+  and each new training takes the place of the one before. The report is written again as the
+  recording grows, every two seconds at most (less often when it takes long to write), and the page
+  shows it with the reader where they were. Once they press something in it (a tab, an epoch), it
+  waits for them to ask for what is new.
+
+  Only this machine reaches it. For a training on another, open a tunnel
+  (`ssh -L 4040:localhost:4040 gpu-box`) and the same address here.
+
+  Options: `:port` (default: the first free one from 4040) and those of `write/3`. It goes on until
+  `GenServer.stop(pid)`, or the end of the script. From a shell: `mix tycho watch runs`
+  (see `Tycho.CLI`).
+  """
+  def serve(path, opts \\ []), do: Tycho.Report.Server.start(path, opts)
+
+  @doc false
+  # What is wrong in the options, before there is a run.
+  def check!(opts) do
+    title!(opts[:title])
+    positive!(opts[:max_points], :max_points)
+    smoothing!(opts[:smoothing])
+    if opts[:analyses], do: Enum.each(List.wrap(opts[:analyses]), &kind!/1)
+    :ok
+  end
+
   @doc "The report of `run` as an HTML string. See `write/3`."
   def html(run, opts \\ []) do
     Tycho.Args.options!(opts, @options, "Tycho.Report")

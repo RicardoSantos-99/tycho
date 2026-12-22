@@ -656,9 +656,11 @@ defmodule Tycho.Terminal do
   defp short("validation_" <> k), do: "val_" <> k
   defp short(k), do: k
 
-  defp num(v) when is_integer(v), do: Integer.to_string(v)
+  @doc false
+  def num(v)
+  def num(v) when is_integer(v), do: Integer.to_string(v)
 
-  defp num(v) when is_float(v) do
+  def num(v) when is_float(v) do
     a = abs(v)
 
     cond do
@@ -668,19 +670,21 @@ defmodule Tycho.Terminal do
     end
   end
 
-  defp num(:nan), do: "NaN"
-  defp num(:infinity), do: "∞"
-  defp num(:neg_infinity), do: "-∞"
-  defp num(v), do: to_string(v)
+  def num(:nan), do: "NaN"
+  def num(:infinity), do: "∞"
+  def num(:neg_infinity), do: "-∞"
+  def num(v), do: to_string(v)
 
   defp count(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 1)} M"
   defp count(n) when n >= 1_000, do: "#{Float.round(n / 1_000, 1)} k"
   defp count(n), do: to_string(n)
 
-  defp duration(ms) when ms < 1_000, do: "#{ms} ms"
-  defp duration(ms) when ms < 60_000, do: "#{Float.round(ms / 1000, 1)} s"
+  @doc false
+  def duration(ms)
+  def duration(ms) when ms < 1_000, do: "#{ms} ms"
+  def duration(ms) when ms < 60_000, do: "#{Float.round(ms / 1000, 1)} s"
 
-  defp duration(ms) do
+  def duration(ms) do
     s = div(ms, 1000)
     m = div(s, 60)
     if m < 60, do: "#{m}m #{rem(s, 60)}s", else: "#{div(m, 60)}h #{rem(m, 60)}m"

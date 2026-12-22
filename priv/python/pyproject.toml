@@ -18,6 +18,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.scripts]
+tycho = "tycho.__main__:main"
+
 [project.urls]
 Homepage = "https://github.com/RicardoSantos-99/tycho"
 Documentation = "https://hexdocs.pm/tycho/from_python.html"

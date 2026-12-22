@@ -84,6 +84,34 @@ report of 7 MB, written in 18 seconds. The widgets need Kino in the project, eve
 Options: `run:` (which run of a file), `title:`, `analyses:` (a subset), `smoothing:` and
 `max_points:` for the curves by step.
 
+## Following it in a browser
+
+`Tycho.Report.serve/2` gives the report of a training while it trains, in a page that follows it:
+
+```elixir
+Tycho.Report.serve("runs")
+#=> %{url: "http://localhost:4040", pid: #PID<0.312.0>}
+```
+
+From a shell, in a project that has Tycho:
+
+```bash
+mix tycho watch runs                # the same page
+mix tycho report runs/mnist.tycho   # the report, in a file
+mix tycho diagnose runs/mnist.tycho # what was found, as text
+mix tycho runs runs                 # the runs of a folder
+```
+
+Of a folder it shows the newest training, and the next one when it starts. The report is written
+again as the recording grows, while a page is open to show it: every two seconds, or less often
+when it takes long to write, so as not to slow a training on the same machine down. The new one takes the place of the old one without
+moving the reader; once they press something in it (a tab, an epoch), it waits, and a button says
+what is new. Pause and Stop reach the training through the recording's `.control` file, as from
+`Tycho.Remote.tail/2`.
+
+The page is served to this machine only. For a training on another, run it there and open a tunnel
+(`ssh -L 4040:localhost:4040 gpu-box`), or here, on a recording in a shared folder.
+
 ## Tested in a browser
 
 Every widget's JavaScript is checked in a headless Chrome (`test/browser_test.exs`, run

@@ -13,7 +13,8 @@ that Tycho's widgets draw: to a recording that a notebook follows
         for x, y in run.data(loader):
             ...
             run.step(loss=loss)
-        run.epoch(validation_loss=val_loss)
+        if not run.epoch(validation_loss=val_loss):   # False once Stop is pressed
+            break
     run.done()
 
 `model=` has every epoch say what each layer got (the norm of its gradient, how much its

@@ -132,7 +132,8 @@ defmodule Tycho.MixProject do
           Tycho.Runs,
           Tycho.Recorder,
           Tycho.Report,
-          Tycho.Terminal
+          Tycho.Terminal,
+          Tycho.CLI
         ],
         "Building blocks": [
           Tycho.Architecture,

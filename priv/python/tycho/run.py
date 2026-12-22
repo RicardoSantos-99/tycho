@@ -48,7 +48,8 @@ class Run:
                 ...
                 if not run.step(loss=loss):   # False once Stop is pressed
                     break
-            run.epoch(validation_loss=val_loss, validation_accuracy=val_acc)
+            if not run.epoch(validation_loss=val_loss, validation_accuracy=val_acc):
+                break                         # and so is this
         run.done()
 
     `path` writes Tycho's recording format: a notebook follows it with
@@ -102,6 +103,7 @@ class Run:
         self.on_checkpoint = on_checkpoint
         self.status = "run"
         self.stopped = False
+        self._refused = 0  # the epochs that ended after a Stop
         # In a branch of what_if: its change ({} in a placebo), its role and its seed.
         self.change, self.role, self.seed = {}, None, None
         self.steps = 0
@@ -409,6 +411,11 @@ class Run:
         tells with them a loss that goes up from a few rows that do."""
         if self._started is None:
             self.start()
+        if self._refused == 1:
+            warnings.warn("Tycho: run %r was asked to stop, and trains another epoch. run.step() "
+                          "and run.epoch() return False then, and both loops have to end: "
+                          "`if not run.epoch(...): break`." % self.name,
+                          RuntimeWarning, stacklevel=2)
         self._clock.to("rest")
         parts = None
         for k, v in metrics.items():
@@ -453,6 +460,8 @@ class Run:
         self._await_decision(meta[_A("decide")])
         go = self.check()
         self._clock.to("held")
+        if not go:
+            self._refused += 1
         return go
 
     def examples(self, labels, probs=None, logits=None, index=None):

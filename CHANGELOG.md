@@ -83,6 +83,16 @@
   its report keep them, and `Tycho.Samples.read/2` gives them back.
 * **"The samples are all alike"**, an alert of `Tycho.Health` for a GAN that collapsed to one drawing or a
   model that answers the same to every prompt: the losses of the first look as those of one that learns.
+* **A training followed in the browser, with no notebook**: `Tycho.Report.serve/2` gives a page
+  with the report of a training that goes on with it, with Pause and Stop. The reader stays where
+  they were, and once they press something in it, it waits until asked for what is new.
+* **From a shell**: `mix tycho watch`, `report`, `diagnose` and `runs` (`Tycho.CLI`). The Python
+  package has the same as the command `tycho`, which needs Elixir installed and no project.
+* **Python: a Stop ended only the epoch** in a loop written as the guide had it: the loop of the
+  batches ended, that of the epochs did not, and each of the epochs left trained one step more. The guide
+  and the package's page now end both, and a training that goes on after a Stop is told so.
+* `Tycho.Calibration` finds the temperature in about 6 passes over the examples instead of 42. Where
+  every class is as likely as the others in every example, it is 1 (it was arbitrary).
 * **"The validation is far worse from the first epoch"**, an alert of `Tycho.Health` for what overfitting
   does not explain: a validation of another time or place, or a model that answers otherwise in evaluation
   than in training. Of 1200 trainings recorded from their first epoch, 8 have it, all with a reason. It came from an

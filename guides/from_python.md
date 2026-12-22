@@ -35,7 +35,8 @@ for epoch in range(30):
         optimizer.zero_grad(); loss.backward(); optimizer.step()
         if not run.step(loss=loss):      # False once Stop is pressed
             break
-    run.epoch(validation_loss=evaluate(model))
+    if not run.epoch(validation_loss=evaluate(model)):   # and so is this
+        break
 run.done()
 ```
 
@@ -111,8 +112,8 @@ The buttons of `Tycho.Kino.Progress`, or `Tycho.Control` from code, reach the
 Python run:
 
 * **Pause**: `run.step` waits until Resume.
-* **Stop**: `run.step` and `run.epoch` return `False`; the loop breaks, `run.done()`
-  ends the run as `halted`.
+* **Stop**: `run.step` and `run.epoch` return `False`; both loops break, that of the batches and
+  that of the epochs, and `run.done()` ends the run as `halted`.
 * **The learning rate** (the slider, ÷2 and ×2, `Tycho.Control.change/2`): the
   optimizer given to `start` (anything with `param_groups`, as every `torch.optim`
   optimizer) takes the new rate in its first group; the other groups keep their
@@ -184,6 +185,29 @@ training's last epoch: then as if the training had been planned to the branch's 
 The cost: the checkpoint on disk, a copy of the model, and a trainer started for each
 branch. One device only; a Hugging Face Trainer given an optimizer of its own
 (`optimizers=`) cannot branch.
+
+## With no notebook
+
+The package brings a command, `tycho`, that reads the recordings a training writes (`path=`,
+next section):
+
+```bash
+tycho watch runs                 # follow the training in the browser, as it trains
+tycho report runs/big.tycho      # its report, in one HTML file
+tycho diagnose runs/big.tycho    # what was found in it, as text
+tycho runs runs                  # the trainings recorded in a folder
+```
+
+`watch` opens a page at `http://localhost:4040` with the widgets of a report: the curves, the
+alerts, where the time goes, the layers, and what the predictions tell. It goes on with the
+training, keeps the reader where they were, and has Pause and Stop. Of a folder it shows the
+newest training. On a GPU server, it is seen from a laptop through a tunnel:
+`ssh -L 4040:localhost:4040 gpu-box`.
+
+What reads a recording is written in Elixir, so [Elixir](https://elixir-lang.org/install.html)
+has to be installed where the command runs (not where it trains: the package itself needs
+nothing). The first time, it fetches this library from Hex and compiles it, which takes about a
+minute.
 
 ## Outside Livebook
 
@@ -387,7 +411,8 @@ for epoch in range(10):
         if not run.step(loss=loss, batch=(x, y, index)):   # before optimizer.step()
             break
         optimizer.step()
-    run.epoch(validation_loss=val_loss)
+    if not run.epoch(validation_loss=val_loss):
+        break
 ```
 
 ```elixir

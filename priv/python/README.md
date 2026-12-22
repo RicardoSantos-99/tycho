@@ -26,8 +26,17 @@ for epoch in range(5):
             break
     logits, loss = evaluate(model)
     run.predictions(y_val, logits=logits, inputs=x_val)   # for the confusion matrix and others
-    run.epoch(validation_loss=loss)
+    if not run.epoch(validation_loss=loss):   # and so is this
+        break
 run.done()
+```
+
+Then, with [Elixir](https://elixir-lang.org/install.html) installed, from a shell:
+
+```bash
+tycho watch runs                 # follow the training in the browser, with Pause and Stop
+tycho report runs/mlp.tycho      # its report, in one HTML file
+tycho diagnose runs/mlp.tycho    # what was found in it, as text
 ```
 
 In a notebook, `Tycho.Remote.tail("runs/mlp.tycho")` follows the recording as it grows, and
