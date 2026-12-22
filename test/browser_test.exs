@@ -264,6 +264,11 @@ defmodule Tycho.BrowserTest do
     cast_model = Axon.input("x", shape: {nil, 24}) |> Axon.dense(3)
     cast_one = Axon.input("x", shape: {nil, 24}) |> Axon.dense(1)
 
+    # Three labels a row: the rows have none of them, some or all.
+    {several_x, _} = Nx.Random.normal(Nx.Random.key(9), shape: {120, 4})
+    several_y = Nx.greater(several_x[[.., 0..2]], Nx.tensor([[0.0, 0.8, 1.2]]))
+    several = Axon.input("x", shape: {nil, 4}) |> Axon.dense(3, activation: :sigmoid)
+
     others = [
       threshold_two:
         K.Threshold.new(text_model, tx, ty, classes: tc, id: id.(:threshold_two), run: "tx"),
@@ -321,6 +326,13 @@ defmodule Tycho.BrowserTest do
       # One step ahead, and nothing known of when.
       forecast_plain:
         K.Forecast.new(cast_one, cast_x, cast_y[[.., 0]], id: id.(:forecast_plain), run: "fc1"),
+      labels:
+        K.Labels.new(several, several_x, several_y,
+          labels: ["<b>dog</b>", "car", "tree"],
+          text: &"row #{Float.round(hd(&1), 2)} <i>",
+          id: id.(:labels),
+          run: "lb"
+        ),
       data_regression: K.Data.new(x, reg_y, test: {x[0..29], reg_y[0..29]}),
       conv:
         K.Conv.new(conv_model, conv_x,
@@ -415,7 +427,8 @@ defmodule Tycho.BrowserTest do
           {res_model, {1, 6, 6, 1}, "res"},
           {many_model, {1, 2}, "many"},
           {cast_model, {1, 24}, "fc"},
-          {cast_one, {1, 24}, "fc1"}
+          {cast_one, {1, 24}, "fc1"},
+          {several, {1, 4}, "lb"}
         ] do
       {init_fn, _} = Axon.build(m, seed: 0)
       params = init_fn.(Nx.template(template, :f32), Axon.ModelState.empty()).data
@@ -534,7 +547,7 @@ defmodule Tycho.BrowserTest do
     for kind <-
           (Keyword.keys(training ++ texts ++ many_classes) -- [:samples]) ++
             [:regression, :text_regression, :seeds, :graph_image, :graph_map] ++
-            [:forecast, :forecast_plain] do
+            [:forecast, :forecast_plain, :labels] do
       live = result["widgets"]["#{kind}-live"]
       assert live["events"] > 0, "#{kind} got no events"
       refute live["waiting"], "#{kind} got its events but still waits: #{live["content"]}"
@@ -552,6 +565,7 @@ defmodule Tycho.BrowserTest do
     for kind <- [:many_confusion, :many_embeddings], do: assert(content.(kind) =~ "<b>zero</b>")
     assert content.(:forecast) =~ ~r/Forecast of <b>rides<.b>.*the value 12 hours before/
     assert content.(:forecast_plain) =~ "1 step ahead"
+    assert content.(:labels) =~ ~r/3 labels, 120 rows.*<b>dog<.b>.*most surely wrong.*<i>/s
     assert content.(:data_near) =~ "Test images almost the same as a training one"
     tab = &result["widgets"]["#{&1}-last"]["tabs"][&2]
     assert tab.(:data_near, "dups") =~ "2 test images (100.0%) are almost the same"
@@ -669,6 +683,7 @@ defmodule Tycho.BrowserTest do
       end
 
       assert says.(:forecast, page) =~ "No error to measure: the predictions of this epoch"
+      assert says.(:labels, page) =~ "Nothing to measure: the predictions of this epoch"
       assert says.(:regression, page) =~ "No errors to list: no prediction of the last epoch"
     end
   end
@@ -1202,6 +1217,7 @@ defmodule Tycho.BrowserTest do
       histograms: {K.Histograms.new(model, o.("histograms")), model},
       regression: {K.Regression.new(line, x, x[[.., 0]], o.("regression")), line},
       forecast: {K.Forecast.new(line, x, x[[.., 0]], o.("forecast")), line},
+      labels: {K.Labels.new(model, x, Nx.greater(x, 0.4), o.("labels")), model},
       samples: {K.Samples.new(&Axon.predict(model, &1, x[0..1]), o.("samples")), model},
       slices: {K.Slices.new(model, x, y, [features: ["a", "b"]] ++ o.("slices")), model},
       threshold: {K.Threshold.new(model, x, y, [class: 1] ++ o.("threshold")), model}

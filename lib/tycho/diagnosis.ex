@@ -13,9 +13,10 @@ defmodule Tycho.Diagnosis do
       (`Tycho.Predictions`), whether their channels are in the right order;
     * reported by the analyses that need the model and data to look at, as `:findings`
       events: `Tycho.Calibration`, `Tycho.Regression`, `Tycho.Slices` and their widgets, and
-      `Tycho.Kino.Forecast`, report theirs at every epoch, under the run of the epoch they looked at. Being
-      events, they are recorded with the run (`Tycho.record/2`) and follow it to another
-      machine (`Tycho.Remote`), so a diagnosis read weeks later still has them.
+      `Tycho.Kino.Forecast` and `Tycho.Kino.Labels`, report theirs at every epoch, under the
+      run of the epoch they looked at. Being events, they are recorded with the run
+      (`Tycho.record/2`) and follow it to another machine (`Tycho.Remote`), so a diagnosis read
+      weeks later still has them.
 
   Anything else can report findings too, with `report/3`: the checks of the data
   before training, your own.
@@ -44,6 +45,7 @@ defmodule Tycho.Diagnosis do
     "calibration" => Tycho.Kino.Calibration,
     "regression" => Tycho.Kino.Regression,
     "forecast" => Tycho.Kino.Forecast,
+    "labels" => Tycho.Kino.Labels,
     "slices" => Tycho.Kino.Slices,
     "data" => Tycho.Kino.Data,
     "inputs" => Tycho.Kino.Examples,

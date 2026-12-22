@@ -32,7 +32,8 @@ defmodule Tycho.Kino.EndedEarlyTest do
       {"threshold", fn id -> Kino.Threshold.new(model, x, y, id: id) end},
       {"slices", fn id -> Kino.Slices.new(model, x, y, id: id) end},
       {"regression", fn id -> Kino.Regression.new(regressor, x, Nx.as_type(y, :f32), id: id) end},
-      {"forecast", fn id -> Kino.Forecast.new(regressor, x, y, id: id) end}
+      {"forecast", fn id -> Kino.Forecast.new(regressor, x, y, id: id) end},
+      {"labels", fn id -> Kino.Labels.new(model, x, Nx.greater(x, 0.4), id: id) end}
     ]
   end
 

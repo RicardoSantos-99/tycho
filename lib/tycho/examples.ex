@@ -148,9 +148,10 @@ defmodule Tycho.Examples do
 
         raise ArgumentError,
               "#{who} needs one class per row, and y has #{div(Nx.size(y), n)} columns that are " <>
-                "not one-hot: several labels a row, or several numbers. Give one label at a " <>
-                "time, y[[.., 0]], with that column of the model's output, " <>
-                "Axon.nx(model, & &1[[.., 0..0]]); for numbers, see Tycho.Regression"
+                "not one-hot: several labels a row, or several numbers. For labels, " <>
+                "Tycho.Kino.Labels takes them all; here, give one label at a time, y[[.., 0]], with " <>
+                "that column of the model's output, Axon.nx(model, & &1[[.., 0..0]]). For " <>
+                "numbers, see Tycho.Regression"
     end
   end
 

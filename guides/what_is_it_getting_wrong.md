@@ -65,18 +65,41 @@ examples of each cell.
 ## Several labels a row
 
 A film is a drama and a romance: `y` has a column of 0 and 1 for each label, and the network ends
-in a sigmoid for each. Classes are looked at one label at a time, with its column of `y` and of
-the model:
+in a sigmoid for each. One panel has them all:
+
+```elixir
+Tycho.Kino.Labels.new(model, x_val, y_val, labels: genres, text: titles)
+```
+
+![Labels](images/labels.png)
+
+The table has how well each label is told, and a click on one opens it: what each threshold would
+find, its average precision by epoch, and the rows where the model is most surely wrong. In words,
+it says which labels are never answered or told no better than by chance.
+
+A label that few rows have hardly ever gets to a probability of 0.5, even when the model puts the
+right rows first: of these 18 genres, 5 were never answered. `Tycho.Labels` finds a threshold for
+each, and measures without a notebook:
+
+```elixir
+best = Tycho.Labels.thresholds(Axon.predict(model, state, x_val), y_val)
+
+Tycho.Labels.measure(Axon.predict(model, state, x_test), y_test, labels: genres, threshold: best)
+```
+
+Chosen on half of the 337 films and measured on the other half, they took the F1 from 0.47 to 0.54.
+
+The panels of classes take one label at a time, with its column of `y` and of the model:
 
 ```elixir
 k = Enum.find_index(genres, &(&1 == "Drama"))
 drama = Axon.nx(model, & &1[[.., k..k]])
 
-Tycho.Kino.Threshold.new(drama, x_val, y_val[[.., k]], classes: ["not Drama", "Drama"])
+Tycho.Kino.Confusion.new(drama, x_val, y_val[[.., k]], classes: ["not Drama", "Drama"])
 ```
 
-The same goes for the confusion matrix, the calibration, the slices, the examples and the
-attribution. The training is still of the whole model, and these follow it.
+The same goes for the calibration, the slices, the examples and the attribution. The training is
+still of the whole model, and these follow it.
 
 `Axon.Loop.metric(:accuracy)` is of one class per row. Of several labels it compares the most
 probable one with the first of the row: on the genres of 337 films it said 51%, when that label was

@@ -17,6 +17,8 @@ defmodule Tycho.BrokenTraining do
       flat: input({nil, 2}) |> Axon.dense(4, activation: :tanh) |> classes(),
       number: input({nil, 4}) |> Axon.dense(6, activation: :tanh) |> Axon.dense(1),
       line: input({nil, 2}) |> Axon.dense(1, activation: :sigmoid),
+      labels:
+        input({nil, 4}) |> Axon.dense(6, activation: :tanh) |> Axon.dense(3, activation: :sigmoid),
       conv: classes(image)
     }
   end
@@ -27,7 +29,8 @@ defmodule Tycho.BrokenTraining do
     y = Nx.remainder(Nx.iota({60}), 3)
     hot = Nx.equal(Nx.new_axis(y, 1), Nx.iota({1, 3}))
     t = Nx.multiply(xd[[.., 0]], 2.5)
-    %{dense: dense, flat: flat, number: number, conv: conv} = models
+    several = Nx.greater(xd[[.., 0..2]], 0.3)
+    %{dense: dense, flat: flat, number: number, conv: conv, labels: labels} = models
     cross = &([loss: :categorical_cross_entropy] ++ &1)
 
     [
@@ -59,6 +62,7 @@ defmodule Tycho.BrokenTraining do
       {:conv_histograms, :conv, &W.Histograms.new(conv, &1)},
       {:regression, :number, &W.Regression.new(number, xd, t, &1)},
       {:forecast, :number, &W.Forecast.new(number, xd, t, &1)},
+      {:labels, :labels, &W.Labels.new(labels, xd, several, &1)},
       {:number_slices, :number, &W.Slices.new(number, xd, t, &1)},
       {:number_attribution, :number, &W.Attribution.new(number, xd, [task: :regression] ++ &1)},
       {:number_embeddings, :number, &W.Embeddings.new(number, xd, t, &1)},

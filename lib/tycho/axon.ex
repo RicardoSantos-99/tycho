@@ -1252,7 +1252,8 @@ if Code.ensure_loaded?(Axon) do
     @one_label "Axon's accuracy takes one class per row, and the validation targets have several " <>
                  "labels: it compares the most probable label with the first of the row's, and " <>
                  "the others count as mistakes. The share of the labels that are right is " <>
-                 "metrics: [accuracy: fn y, p -> Nx.mean(Nx.equal(Nx.greater(p, 0.5), y)) end]"
+                 "metrics: [accuracy: fn y, p -> Nx.mean(Nx.equal(Nx.greater(p, 0.5), y)) end]; " <>
+                 "Tycho.Kino.Labels says how well each label is told"
 
     defp no_accuracy!(metrics) when is_list(metrics) do
       if Enum.any?(metrics, &(&1 == :accuracy or match?({:accuracy, o} when is_list(o), &1))),

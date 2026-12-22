@@ -28,6 +28,14 @@
   * in words, inputs that have the answer, a model that repeats the last value, errors that lean
     to one side, drift, or come back at the same point of the season. They are in
     `Tycho.Kino.Diagnosis` too.
+* **A panel for several labels a row**, `Tycho.Kino.Labels`, and `Tycho.Labels` without a notebook (a
+  film that is a drama and a romance):
+  * a table with how well each label is told, found and right, and by epoch. A click on one opens
+    what each threshold would find, and the rows where the model is most surely wrong;
+  * a threshold for each label (`Tycho.Labels.thresholds/3`): of 18 film genres, 5 were never
+    answered with 0.5 for all;
+  * in words, labels that are never answered or told no better than by chance, far fewer labels
+    than there are, and a model that ends in a softmax. They are in `Tycho.Kino.Diagnosis` too.
 * **Several labels a row** (columns of 0 and 1, more than one of them 1):
   * the validation accuracy is no longer measured with `Axon.Metrics.accuracy`, which compares the
     most probable label with the first of the row and counts any other as a mistake. A warning says

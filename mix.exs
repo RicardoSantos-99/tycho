@@ -120,6 +120,7 @@ defmodule Tycho.MixProject do
           Tycho.Examples,
           Tycho.Forecast,
           Tycho.Health,
+          Tycho.Labels,
           Tycho.LRFinder,
           Tycho.Performance,
           Tycho.Regression,

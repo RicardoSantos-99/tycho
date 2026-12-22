@@ -385,10 +385,11 @@ defmodule Tycho.Threshold do
   # The number with the fewest digits above `low` and not above `high`, near the middle: what
   # separates the two here, and is as far from both as it can be on new examples. It has to
   # hold in f32 too, where the probabilities are compared.
-  defp between(nil, high), do: between(0.0, high)
-  defp between(low, high) when high <= low, do: high
+  @doc false
+  def between(nil, high), do: between(0.0, high)
+  def between(low, high) when high <= low, do: high
 
-  defp between(low, high) do
+  def between(low, high) do
     middle = (low + high) / 2
 
     Enum.find_value(1..9, high, fn digits ->
@@ -603,6 +604,13 @@ defmodule Tycho.Threshold do
     low = values |> Enum.filter(&(&1 > 0)) |> Enum.min(fn -> 0.5 end)
     high = values |> Enum.filter(&(&1 < 1)) |> Enum.max(fn -> 0.5 end)
     Enum.map(values, &min(max(&1, low / 2), (1 + high) / 2))
+  end
+
+  @doc false
+  # How often each probability is right, by the curve.
+  def fitted(rows) do
+    {weights, _spread} = fit_of(rows)
+    Enum.map(inside(rows.values), &(weights |> logit(&1) |> logistic()))
   end
 
   defp logit({a, b, c}, p), do: a + b * :math.log(p) - c * :math.log(1 - p)
