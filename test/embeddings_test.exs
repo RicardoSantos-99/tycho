@@ -278,9 +278,11 @@ defmodule Tycho.EmbeddingsTest do
 
   test "linear: a layer of a hundred thousand units, in no time" do
     x = Nx.iota({4, 100_000}, type: :f32)
+    {once, _} = :timer.tc(fn -> Nx.standard_deviation(x, axes: [0]) end)
     {us, _} = :timer.tc(fn -> Embeddings.linear(x, {:classes, [0, 0, 1, 1]}) end)
-    # About 2 seconds here and 8 on a CI runner; it took half a minute before.
-    assert us < 15_000_000
+    # Against one pass over the same values, whatever the machine: it takes 4 times as long,
+    # and took 117 before.
+    assert us < 25 * once
   end
 
   test "linear works on layers wider than the samples" do
