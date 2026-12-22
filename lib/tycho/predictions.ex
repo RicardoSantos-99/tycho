@@ -17,6 +17,7 @@ defmodule Tycho.Predictions do
       Tycho.Kino.Threshold.new(run: "fraud", cost: {50, 1})
       Tycho.Kino.Slices.new(run: "fraud", by: [:class, {:feature, "amount"}], features: names)
       Tycho.Kino.Regression.new(run: "prices", target: "price", features: names)
+      Tycho.Kino.Labels.new(run: "films", labels: genres)
 
   In Python, before the end of each epoch (the guide "Can I watch a PyTorch training here?"
   has more):
@@ -31,10 +32,11 @@ defmodule Tycho.Predictions do
       Tycho.Threshold.choose(last.outputs, last.y, cost: {50, 1})
   """
 
-  alias Tycho.Positions
+  alias Tycho.{Labels, Positions}
 
   @who "Tycho.Predictions.emit/3"
-  @tasks [:classification, :regression]
+  @tasks [:classification, :regression, :labels]
+  @sent Map.new(@tasks, &{to_string(&1), &1})
   @types %{"f32" => {:f, 32}, "u8" => {:u, 8}, "s32" => {:s, 32}}
 
   # A model whose predictions come made: what Tycho.Predict takes in the place of one.
@@ -49,6 +51,9 @@ defmodule Tycho.Predictions do
   predicts (`task: :regression`), and `y` the class indices (or one-hot rows), or the targets.
   Before the event of the epoch, with the same rows every time.
 
+  Of several labels a row, `y` has a column of 0 and 1 for each and `outputs` one too, a
+  probability or a logit: they are read so when the rows of `y` are not one-hot.
+
   Of a model that gives an answer for each position of a row (the pixels of a mask, the words of
   a text), `outputs` is `{n, h, w, classes}` or `{n, words, classes}` and `y` has the class of
   each, as an index (below 0, or 255: none) or one-hot. Some thousands of them are sent, spread
@@ -57,14 +62,15 @@ defmodule Tycho.Predictions do
 
   Options:
     * `:run`, `:epoch` (counted from 0, as in the other events);
-    * `:task`: `:classification` (default) or `:regression`;
+    * `:task`: `:classification`, `:regression`, or `:labels` for several labels a row (one of
+      the first and the last, as `y` says, by default);
     * `:index`: the rows of the data they are (default 0 to n - 1), and `:rows`, how many
       the data has;
     * `:inputs`: the rows of `x`, to be shown with the predictions, and `:features`, the names
       of its columns, with `:categories`, what the numbers of some stand for
       (`%{"color" => ["red", "blue"]}`). Once is enough, at the first epoch: the widgets keep
       them;
-    * `:classes`: the names of the classes, once too.
+    * `:classes`: the names of the classes, or of the labels, once too.
   """
   def emit(outputs, y, opts \\ []) do
     Tycho.Args.options!(
@@ -73,18 +79,18 @@ defmodule Tycho.Predictions do
       @who
     )
 
-    task = Keyword.get(opts, :task, :classification)
+    outputs = Tycho.Args.tensor!(outputs, "outputs")
+    y = Tycho.Args.tensor!(y, "y")
+    Tycho.Args.same_rows!(outputs, y, {"the predictions", "y"})
+
+    task = opts[:task] || if(Tycho.Args.labels?(y), do: :labels, else: :classification)
 
     unless task in @tasks,
       do:
         raise(
           ArgumentError,
-          "#{@who}: task: is :classification or :regression, got: #{inspect(task)}"
+          "#{@who}: task: is :classification, :regression or :labels, got: #{inspect(task)}"
         )
-
-    outputs = Tycho.Args.tensor!(outputs, "outputs")
-    y = Tycho.Args.tensor!(y, "y")
-    Tycho.Args.same_rows!(outputs, y, {"the predictions", "y"})
 
     {outputs, y, opts} =
       cond do
@@ -94,6 +100,9 @@ defmodule Tycho.Predictions do
         task == :classification ->
           y = Nx.tensor(Tycho.Examples.labels!(y, @who))
           {Tycho.Predict.probabilities(outputs), y, opts}
+
+        task == :labels ->
+          {labels!(outputs, y, opts), Nx.as_type(y, :u8), opts}
 
         true ->
           Tycho.Args.one_answer!(Nx.shape(outputs), @who, "the predictions have shape")
@@ -123,7 +132,7 @@ defmodule Tycho.Predictions do
         task: to_string(task),
         shape: Tuple.to_list(Nx.shape(outputs)),
         outputs: f32(outputs),
-        y: f32(y),
+        y: if(task == :labels, do: Nx.to_binary(y), else: f32(y)),
         index: for(i <- index, into: <<>>, do: <<i::32-little>>),
         rows: opts[:rows] || Enum.max(index) + 1,
         inputs: inputs && packed(inputs),
@@ -132,6 +141,21 @@ defmodule Tycho.Predictions do
         classes: classes && Enum.map(classes, &to_string/1)
       }
     })
+  end
+
+  # The probability of each label.
+  defp labels!(outputs, y, opts) do
+    Labels.setup!(y, [labels: opts[:classes]], @who)
+
+    if Nx.shape(outputs) != Nx.shape(y),
+      do:
+        raise(
+          ArgumentError,
+          "#{@who}: an output for each label, and the predictions have shape " <>
+            "#{inspect(Nx.shape(outputs))} for a y of #{inspect(Nx.shape(y))}"
+        )
+
+    outputs |> Nx.as_type(:f32) |> Labels.probabilities()
   end
 
   # Some of the positions, each as a row.
@@ -225,12 +249,13 @@ defmodule Tycho.Predictions do
   one named `:run`), or of a run of `Tycho.Runs.list/2`:
 
     * `:run`, `:epoch`;
-    * `:task`: `:classification` or `:regression`;
-    * `:outputs`: the probabilities, `{n, classes}` (two columns for a sigmoid), or the
-      numbers predicted, `{n, 1}`; `:y`: the class of each row, or its target;
+    * `:task`: `:classification`, `:regression` or `:labels` (several a row);
+    * `:outputs`: the probabilities, `{n, classes}` (two columns for a sigmoid) or
+      `{n, labels}`, or the numbers predicted, `{n, 1}`; `:y`: the class of each row, or its
+      target, or its labels, `{n, labels}`;
     * `:index`: which rows of the data they are, and `:rows`, how many it has;
     * `:inputs`: the rows themselves (`nil` when the training sent none), or `:texts`;
-    * `:classes` and `:features`: their names, if it gave them, and `:categories`, what the
+    * `:classes` (or labels) and `:features`: their names, if it gave them, and `:categories`, what the
       numbers of a column stand for (`%{column => names}`).
   """
   def read(run, opts \\ [])
@@ -273,7 +298,7 @@ defmodule Tycho.Predictions do
     opts =
       opts
       |> Keyword.put(:samples, {:given, given.index, given.rows})
-      |> named(:classes, if(given.task == :classification, do: given.classes))
+      |> named(if(given.task == :labels, do: :labels, else: :classes), given.classes)
 
     if given.inputs do
       # (Those given by hand may be of other columns: they name them by their place.)
@@ -285,9 +310,13 @@ defmodule Tycho.Predictions do
 
       if given.texts,
         do: {x, named(opts, :text, {:rows, given.texts})},
-        else: {x, opts |> Keyword.delete(:text) |> Keyword.put(:discover, false)}
+        else: {x, opts |> without_rows() |> Keyword.put(:discover, false)}
     end
   end
+
+  # A list has the text of each row of the data; a function would need the row.
+  defp without_rows(opts),
+    do: if(is_list(opts[:text]), do: opts, else: Keyword.delete(opts, :text))
 
   defp named(opts, _key, nil), do: opts
   defp named(opts, key, names), do: Keyword.put_new(opts, key, names)
@@ -306,9 +335,11 @@ defmodule Tycho.Predictions do
         model = %Sent{task: last.task, outputs: Nx.axis_size(last.outputs, 1)}
 
         sources =
-          if last.task == :classification,
-            do: [calibration: &calibration/5, slices: &slices/5],
-            else: [regression: &regression/5, slices: &slices/5]
+          case last.task do
+            :classification -> [calibration: &calibration/5, slices: &slices/5]
+            :regression -> [regression: &regression/5, slices: &slices/5]
+            :labels -> [labels: &labels/5]
+          end
 
         for {source, find} <- sources,
             to_string(source) not in but,
@@ -376,6 +407,11 @@ defmodule Tycho.Predictions do
 
   defp regression(_sent, _model, _x, _y, _opts), do: []
 
+  defp labels([_, _, _ | _] = sent, _model, _x, y, opts),
+    do: Labels.findings(List.last(sent).outputs, y, Keyword.take(opts, [:labels]))
+
+  defp labels(_sent, _model, _x, _y, _opts), do: []
+
   defp name(run), do: run && to_string(run)
 
   defp before(found, name, epoch) when is_integer(epoch) and epoch > 0,
@@ -401,10 +437,22 @@ defmodule Tycho.Predictions do
   # A :predictions event as tensors; raises when it is not well formed.
   def from_event!(%{predictions: %{shape: [n, k], outputs: outputs, y: y} = p} = meta)
       when is_integer(n) and is_integer(k) and n > 0 and k > 0 and
-             byte_size(outputs) == 4 * n * k and byte_size(y) == 4 * n do
-    task = if p[:task] == "regression", do: :regression, else: :classification
+             byte_size(outputs) == 4 * n * k do
+    task = @sent[p[:task]] || :classification
     outputs = outputs |> Nx.from_binary(:f32) |> Nx.reshape({n, k})
-    y = Nx.from_binary(y, :f32)
+
+    y =
+      cond do
+        # A byte for each: there are as many as there are predictions.
+        task == :labels and byte_size(y) == n * k ->
+          y |> Nx.from_binary(:u8) |> Nx.reshape({n, k})
+
+        task != :labels and byte_size(y) == 4 * n ->
+          y |> Nx.from_binary(:f32) |> Nx.as_type(if(task == :regression, do: :f32, else: :s64))
+
+        true ->
+          malformed!()
+      end
 
     index =
       case p[:index] do
@@ -416,7 +464,7 @@ defmodule Tycho.Predictions do
       epoch: meta[:epoch],
       task: task,
       outputs: if(task == :classification, do: two(outputs), else: outputs),
-      y: if(task == :classification, do: Nx.as_type(y, :s64), else: y),
+      y: y,
       index: index,
       rows: max(p[:rows] || 0, Enum.max(index) + 1),
       inputs: inputs(p[:inputs], n),
@@ -427,7 +475,9 @@ defmodule Tycho.Predictions do
     }
   end
 
-  def from_event!(_),
+  def from_event!(_), do: malformed!()
+
+  defp malformed!,
     do:
       raise(ArgumentError, "the predictions of this epoch are not as run.predictions sends them")
 

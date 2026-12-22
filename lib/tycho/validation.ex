@@ -3,7 +3,7 @@ defmodule Tycho.Validation do
   # The predictions of the validation rows, sent at each epoch by Tycho.Axon.attach/2
   # (`predictions:`): which rows, what they are of, and how often they are right.
 
-  alias Tycho.{Args, Positions, Predict, Predictions}
+  alias Tycho.{Args, Labels, Positions, Predict, Predictions}
 
   @options ~w(samples task classes inputs features categories)a
   @who "Tycho.Axon.attach/2: predictions"
@@ -15,6 +15,8 @@ defmodule Tycho.Validation do
   @most 20_000
   @numbers 200_000
   @rare 300
+  # The answers measured at each epoch, of several labels a row: about a second of them.
+  @measured 500_000
 
   @doc """
   Checks what was asked, before the training, and gives `fn predicted, run, epoch, first? ->
@@ -34,30 +36,35 @@ defmodule Tycho.Validation do
       do: raise(ArgumentError, "#{@who}: samples: is how many, got: #{inspect(samples)}")
 
     task = task!(model, x, y, opts[:task])
-    if not Predict.positions?(model, x), do: one_answer!(y)
+    if task != :labels and not Predict.positions?(model, x), do: one_answer!(y)
     kind = Predict.output_kind(model)
     once = once!(x, opts)
 
     cond do
       task == :regression -> numbers(y, opts, once)
+      task == :labels -> labels(model, x, y, opts, once, kind)
       Predict.positions?(model, x) -> positions(model, x, y, opts, once, kind)
       true -> classes(model, x, y, opts, once, kind)
     end
   end
 
-  defp task!(_model, _x, _y, task) when task in [:classification, :regression], do: task
+  defp task!(_model, _x, _y, task) when task in [:classification, :regression, :labels],
+    do: task
 
   defp task!(model, x, y, nil) do
-    if not Predict.positions?(model, x) and Predict.number?(model, x, y),
-      do: :regression,
-      else: :classification
+    cond do
+      Predict.positions?(model, x) -> :classification
+      Args.labels?(y) -> :labels
+      Predict.number?(model, x, y) -> :regression
+      true -> :classification
+    end
   end
 
   defp task!(_, _, _, other),
     do:
       raise(
         ArgumentError,
-        "#{@who}: task: is :classification or :regression, got: #{inspect(other)}"
+        "#{@who}: task: is :classification, :regression or :labels, got: #{inspect(other)}"
       )
 
   # A label or a number for each row: not several.
@@ -67,10 +74,9 @@ defmodule Tycho.Validation do
         raise(
           ArgumentError,
           "#{@who}: sends one answer for each row, and the targets have " <>
-            "#{div(Nx.size(y), Nx.axis_size(y, 0))} columns that are not one-hot: several " <>
-            "numbers a row, or several labels. The widgets that take the model and the data " <>
-            "read them: numbers with Tycho.Kino.Regression.new(model, x, y, output: 2), labels " <>
-            "one at a time, y[[.., 2]] with Axon.nx(model, & &1[[.., 2..2]])"
+            "#{div(Nx.size(y), Nx.axis_size(y, 0))} columns that are neither one-hot nor labels, " <>
+            "all 0 and 1: several numbers a row. Tycho.Kino.Regression.new(model, x, y, " <>
+            "output: 2) takes the model and the data, and reads one of them"
         )
   end
 
@@ -113,6 +119,43 @@ defmodule Tycho.Validation do
       |> Predictions.emit(some, send ++ once)
 
       %{"validation_accuracy" => measured.accuracy}
+    end
+  end
+
+  defp labels(model, x, y, opts, {inputs, names}, kind) do
+    # The names, before the training.
+    %{n: n, k: k} = Labels.setup!(y, [labels: opts[:classes]], @who)
+
+    if Predict.outputs(model, x) not in [nil, k],
+      do:
+        raise(
+          ArgumentError,
+          "#{@who}: the targets have #{k} labels a row, and the model gives " <>
+            "#{Predict.outputs(model, x)} numbers"
+        )
+
+    index = Args.evenly(n, opts[:samples] || most([], n, k))
+    some = rows(y, index)
+    measured = Args.evenly(n, div(@measured, k))
+    setup = y |> rows(measured) |> Labels.setup!([], @who)
+
+    fn predicted, run, epoch, first? ->
+      probs =
+        predicted
+        |> Nx.reshape({n, :auto})
+        |> Nx.as_type(:f32)
+        |> Nx.backend_copy(Nx.BinaryBackend)
+        |> Labels.probabilities(kind)
+
+      seen = probs |> rows(measured) |> Labels.observe(setup, @who)
+      send = [run: run, epoch: epoch, task: :labels, index: index, rows: n]
+      once = if first?, do: [inputs: inputs && rows(inputs, index)] ++ names, else: []
+      probs |> rows(index) |> Predictions.emit(some, send ++ once)
+
+      for key <- [:f1, :average_precision],
+          v = seen[key],
+          into: %{},
+          do: {"validation_#{key}", v}
     end
   end
 

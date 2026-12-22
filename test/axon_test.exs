@@ -129,13 +129,53 @@ defmodule Tycho.AxonTest do
       assert_in_delta m["validation_accuracy"], found.accuracy, 1.0e-6
     end
 
+    test "of several labels a row, with the scores of all of them" do
+      {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {300, 2})
+      y = Nx.stack([Nx.greater(x[[.., 0]], 0), Nx.greater(x[[.., 1]], 1), x[[.., 0]]], axis: 1)
+      y = Nx.greater(y, 0.5)
+      scores = Axon.input("x", shape: {nil, 2}) |> Axon.dense(3)
+      logits = &Axon.Losses.binary_cross_entropy(&1, &2, from_logits: true, reduction: :mean)
+      # A last layer of sigmoids, and one that only the loss makes so.
+      for {model, loss} <- [
+            {Axon.sigmoid(scores), :binary_cross_entropy},
+            {scores, logits}
+          ] do
+        opts = [predictions: [samples: 50, classes: ~w(a b c)]]
+        state = fit(model, loss, {x, y}, opts)
+
+        assert_received {:event, %{"validation_f1" => f1} = m, %{type: :epoch, epoch: 1} = meta}
+        refute is_map_key(m, "validation_accuracy") or is_map_key(meta, :baseline)
+
+        assert [%{classes: ~w(a b c)}, last] = sent()
+        assert last.task == :labels and last.rows == 300 and length(last.index) == 50
+        assert last.y == y |> Nx.take(Nx.tensor(last.index)) |> Nx.as_type(:u8)
+
+        p = Axon.predict(model, state, x)
+        p = if model == scores, do: Nx.sigmoid(p), else: p
+        assert close?(last.outputs, Nx.take(p, Nx.tensor(last.index)))
+        seen = Tycho.Labels.measure(p, y)
+        assert_in_delta f1, seen.f1, 1.0e-6
+        assert_in_delta m["validation_average_precision"], seen.average_precision, 1.0e-6
+      end
+
+      # One label in every row, when it is said.
+      y = Nx.equal(Nx.new_axis(Nx.argmax(x, axis: 1), 1), Nx.tensor([0, 1, 2]))
+      fit(Axon.sigmoid(scores), :binary_cross_entropy, {x, y}, predictions: [task: :labels])
+      assert [%{task: :labels}, _] = sent()
+    end
+
     test "what it cannot send is refused before the training" do
       x = Nx.iota({4, 2}, type: :f32)
       model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(3, activation: :softmax)
 
       for {message, y, opts} <- [
             {~r/a label is 7/, Nx.tensor([0, 1, 7, 2]), []},
-            {~r/are not one-hot/s, Nx.tensor([[1, 1, 0], [1, 0, 1], [0, 0, 0], [0, 1, 0]]), []},
+            {~r/neither one-hot nor labels/s,
+             Nx.tensor([[1, 2, 0], [1, 0, 1], [0, 0, 0], [0, 1, 0]]), []},
+            {~r/4 labels a row, and the model gives 3/, Nx.greater(Nx.eye(4), 1), []},
+            {~r/labels: has 2 names, and y 3|2 names/s,
+             Nx.tensor([[1, 1, 0], [1, 0, 1], [0, 0, 0], [0, 1, 0]]),
+             predictions: [classes: ["a", "b"]]},
             {~r/samples: is how many/, Nx.tensor([0, 1, 1, 2]), predictions: [samples: 0]},
             {~r/unknown option/, Nx.tensor([0, 1, 1, 2]), predictions: [sample: 9]},
             {~r/sent with inputs: true/, Nx.tensor([0, 1, 1, 2]),

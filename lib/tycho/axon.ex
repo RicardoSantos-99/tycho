@@ -46,7 +46,8 @@ if Code.ensure_loaded?(Axon) do
         calibration and where the model fails, and `Tycho.Kino.Confusion.new(run: "mnist")` and
         the like need neither the model nor the data. Of a large set some thousands of rows are
         sent (`samples: n` for another number), as are the pixels of a mask, whose
-        `"validation_iou"` is measured. In place of `true`, `[classes: names]` and
+        `"validation_iou"` is measured. Of several labels a row, the `"validation_f1"` and the
+        `"validation_average_precision"` are, for `Tycho.Kino.Labels`. In place of `true`, `[classes: names]` and
         `[inputs: true, features: names, categories: map]`: the rows themselves are sent, once,
         only when asked. `task: :regression` for numbers, when they could be read as classes.
         See `Tycho.Predictions`.

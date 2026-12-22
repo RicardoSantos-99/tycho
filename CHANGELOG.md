@@ -35,8 +35,15 @@
   * a threshold for each label (`Tycho.Labels.thresholds/3`): of 18 film genres, 5 were never
     answered with 0.5 for all;
   * in words, labels that are never answered or told no better than by chance, far fewer labels
-    than there are, and a model that ends in a softmax. They are in `Tycho.Kino.Diagnosis` too.
+    than there are, and a model that ends in a softmax. They are in `Tycho.Kino.Diagnosis` too;
+  * from what a training sends, in Elixir (`predictions:`) or in Python (`run.predictions`, and the
+    callback of the Hugging Face Trainer), without the model: `Tycho.Kino.Labels.new(run: "films")`,
+    and in the report of a recording. Each epoch gets the `validation_f1` and the
+    `validation_average_precision`.
 * **Several labels a row** (columns of 0 and 1, more than one of them 1):
+  * `Tycho.Data` looks at them: labels that no training row has, that all have, that are always in
+    the same rows, too rare, or missing from the test set; shares that differ between train and
+    test; a feature that gives one away. It only looked at `x`;
   * the validation accuracy is no longer measured with `Axon.Metrics.accuracy`, which compares the
     most probable label with the first of the row and counts any other as a mistake. A warning says
     so once, and what to measure instead; asked for by name in `metrics:`, it raises;

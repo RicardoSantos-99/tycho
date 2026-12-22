@@ -157,6 +157,9 @@ defmodule Tycho.Run do
   end
 
   # What the training sent of its predictions (Tycho.Predictions), and for which widgets.
+  # (Of several labels, the widgets of classes and the slices take one at a time.)
+  defp predicted(%{type: :predictions, predictions: %{task: "labels"}}), do: [:labels]
+
   defp predicted(%{type: :predictions, predictions: %{shape: [_, k]} = p}) do
     [
       if(p[:task] == "regression", do: :values, else: :classes),
@@ -355,6 +358,7 @@ defmodule Tycho.Run do
       {:calibration, MapSet.member?(has, :classes)},
       {:threshold, MapSet.member?(has, :two_classes)},
       {:regression, MapSet.member?(has, :values)},
+      {:labels, MapSet.member?(has, :labels)},
       {:slices, MapSet.member?(has, :inputs)},
       {:examples, MapSet.member?(has, :examples) or MapSet.member?(has, :classes)},
       {:generations, MapSet.member?(has, :generations)},

@@ -202,6 +202,8 @@ class _Said:
         one = len(said.shape) == 1 or said.shape[1] == 1
         if len(said.shape) == 3:
             given = {"logits": said, "classes": self.classes}
+        elif not one and labels.shape == said.shape and self._several(labels):
+            given = {"logits": said, "classes": self.classes, "task": "labels"}
         elif one and (self.problem == "regression" or labels.dtype.kind == "f"):
             given = {"values": said}
         elif self.problem in (None, "single_label_classification") and not one:
@@ -217,6 +219,13 @@ class _Said:
             self.off = True
             warnings.warn("Tycho: the predictions of the evaluation are not sent: %s" % error,
                           RuntimeWarning, stacklevel=2)
+
+    def _several(self, labels):
+        """Whether they are several labels a row: as the models of transformers take them when
+        the configuration does not say."""
+        if self.problem is None:
+            return labels.dtype.kind == "f" and bool(((labels == 0) | (labels == 1)).all())
+        return self.problem == "multi_label_classification"
 
 
 class _Dataset:

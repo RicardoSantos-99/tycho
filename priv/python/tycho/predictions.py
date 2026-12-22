@@ -1,5 +1,5 @@
 """The answers of a model to a fixed set of rows, for the widgets that look at predictions
-(`Tycho.Kino.Confusion`, `Calibration`, `Threshold`, `Slices`, `Regression`)."""
+(`Tycho.Kino.Confusion`, `Calibration`, `Threshold`, `Slices`, `Regression`, `Labels`)."""
 
 import array
 import decimal
@@ -8,6 +8,7 @@ import sys
 import warnings
 import zlib
 
+from . import several
 from .labels import Labels
 from .positions import Positions
 
@@ -32,7 +33,7 @@ class Predictions:
         self.shown = False
 
     def of(self, labels, probs=None, logits=None, values=None, index=None, inputs=None,
-           samples=None, classes=None, features=None):
+           samples=None, classes=None, features=None, task=None):
         """`(the event's predictions, the metrics of all the rows, the baseline)`: no metrics and
         `None` for numbers."""
         if isinstance(labels, Positions):
@@ -44,7 +45,10 @@ class Predictions:
         if samples is not None and not (isinstance(samples, int) and samples > 0):
             raise ValueError("samples: a number of rows, got: %r" % (samples,))
         (kind, out), = given
-        if kind != "values":
+        if task not in (None, "labels") or (task and kind == "values"):
+            raise ValueError("task: \"labels\" for several labels a row, with their probs= or "
+                             "logits=, got: %r" % (task,))
+        if kind != "values" and task is None:
             positions = Positions(kind, samples)
             if positions.add(out, labels):
                 return self._of_positions(positions, classes, inputs)
@@ -64,7 +68,14 @@ class Predictions:
         _check_rank(out, kind)
         k = _width(out)
         found, metrics, baseline = {"task": "classification"}, {}, None
-        if kind == "values":
+        marks = None if kind == "values" else several.columns(labels, out, k, task == "labels")
+        if marks is not None:
+            found["task"] = "labels"
+            answers = several.probabilities(out, kind)
+            rows = self._pick(None, n, samples, k)
+            metrics = several.metrics(answers, marks)
+            y, outputs = several.rows(marks, rows), several.rows(answers, rows)
+        elif kind == "values":
             if k != 1:
                 raise ValueError("values: one number for each row, got %d: give one column at a "
                                  "time" % k)
@@ -82,7 +93,7 @@ class Predictions:
         found.update(
             shape=[len(rows), len(outputs) // len(rows)],
             outputs=_f32(outputs),
-            y=_f32(y),
+            y=_f32(y) if marks is None else several.marks(y),
             index=_bytes(array.array("i", rows if index is None else [index[i] for i in rows])),
             rows=n if index is None else max(max(index) + 1, n),
         )
@@ -138,7 +149,7 @@ class Predictions:
         most = samples or _ROWS
         if samples is None and k is not None:
             most = min(most, max(_FEWEST, _NUMBERS // k))
-            if k <= 2:
+            if k <= 2 and labels is not None:
                 rare = min(sum(labels), n - sum(labels))
                 if rare > 0:
                     most = min(_MOST, max(most, math.ceil(_RARE * n / rare)))

@@ -25,6 +25,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     (the default of `Tycho.Axon.attach/2`); a new run (`:start` event) starts over. It
     follows one training at a time, and says which one it leaves out.
 
+    Without the model, `Tycho.Kino.Labels.new(run: "films")` draws the predictions that the
+    training sends (`Tycho.Predictions`).
+
     A click on a row picks it in the other widgets built on the same `x` (`Tycho.Selection`).
 
     Options:
@@ -41,6 +44,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     use Kino.JS
     use Kino.JS.Live
+    use Tycho.Kino.Sent
     use Tycho.Kino.Assets, "labels.js"
 
     alias Tycho.{History, Labels, Text}
@@ -52,6 +56,22 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     # Points of the curve of each label, and rows listed for it.
     @points 40
     @listed 6
+
+    @doc """
+    The widget without the model or the data: it draws the predictions that a training sends
+    by itself, from Python (`run.predictions`), with `predictions: true` in
+    `Tycho.Axon.attach/2`, or with `Tycho.Predictions.emit/3`. Options: `:labels`,
+    `:threshold`, `:text`, `:link`, `:run` and `:id`, as in `new/4`.
+    """
+    def new(opts) when is_list(opts) do
+      Tycho.Args.options!(
+        opts,
+        ~w(labels threshold text link run id)a,
+        "Tycho.Kino.Labels.new/1"
+      )
+
+      Tycho.Kino.Sent.widget(__MODULE__, :labels, opts, :tycho_labels, true)
+    end
 
     @doc """
     The labels that `model` gives to the rows of `x`, with the weights of each epoch: see the
@@ -97,7 +117,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       # The names and the thresholds, before the rows are left out.
       %{k: k} = Labels.setup!(y, Keyword.take(opts, [:labels, :threshold]), @who)
       outputs!(model, x, k)
-      n = Nx.axis_size(x, 0)
+      n = Tycho.Args.rows_of_data(x, opts[:samples])
       samples = opts[:samples] || max(500, min(5000, div(@cells, k)))
       {[xs, ys], indices} = Tycho.Args.sample([x, y], samples)
       setup = Labels.setup!(ys, Keyword.take(opts, [:labels, :threshold]), @who)

@@ -139,6 +139,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp waiting(:regression),
       do: "Waiting for the numbers that a training predicts (#{@how})."
 
+    defp waiting(:labels),
+      do: "Waiting for the labels that a training predicts (#{@how})."
+
     defp waiting(_), do: waiting(:classification)
 
     @doc "An event other than predictions, before the first ones."
@@ -273,8 +276,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       ctx
     end
 
-    defp fits!(_module, :any, _task), do: :ok
     defp fits!(_module, task, task), do: :ok
+
+    defp fits!(module, _, :labels),
+      do:
+        raise(
+          ArgumentError,
+          "these are several labels a row, and #{inspect(module)} takes one answer for each: " <>
+            "see Tycho.Kino.Labels"
+        )
+
+    defp fits!(module, :labels, _task),
+      do:
+        raise(
+          ArgumentError,
+          "these are one answer for each row, and #{inspect(module)} takes several labels: see " <>
+            "Tycho.Kino.Confusion, or Tycho.Kino.Regression for numbers"
+        )
+
+    defp fits!(_module, :any, _task), do: :ok
 
     defp fits!(module, :classification, :regression),
       do:

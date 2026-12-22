@@ -198,10 +198,13 @@ defmodule Tycho.Args do
 
     cond do
       Nx.axis_size(flat, 1) == 1 -> :column
-      shares?(flat) or one_up?(flat) -> :classes
+      # (What the first rows are not, all of them are not: of many columns it takes long.)
+      classes?(flat[0..(min(n, 500) - 1)]) and (n <= 500 or classes?(flat)) -> :classes
       true -> :columns
     end
   end
+
+  defp classes?(flat), do: shares?(flat) or one_up?(flat)
 
   @doc "Whether `y` has several labels a row: columns of 0 and 1 that are not one class per row."
   def labels?(%Nx.Tensor{} = y),
@@ -209,8 +212,41 @@ defmodule Tycho.Args do
 
   def labels?(_y), do: false
 
-  defp yes_or_no?(y),
-    do: y |> Nx.equal(0) |> Nx.logical_or(Nx.equal(y, 1)) |> Nx.all() |> true?()
+  # (Value by value: it stops at the first that is something else.)
+  defp yes_or_no?(y) do
+    case Nx.type(y) do
+      {:bf, _} ->
+        y |> Nx.as_type(:f32) |> yes_or_no?()
+
+      {:f, size} when size in [16, 32, 64] ->
+        y |> Nx.to_binary() |> marks?(:float, size)
+
+      {kind, size} when kind in [:u, :s] and size >= 8 ->
+        y |> Nx.to_binary() |> marks?(:int, size)
+
+      _ ->
+        y |> Nx.equal(0) |> Nx.logical_or(Nx.equal(y, 1)) |> Nx.all() |> true?()
+    end
+  end
+
+  defp marks?(<<>>, _kind, _size), do: true
+
+  defp marks?(bin, :float, size) do
+    case bin do
+      <<v::float-size(size)-native, rest::binary>> when v == 0 or v == 1 ->
+        marks?(rest, :float, size)
+
+      _ ->
+        false
+    end
+  end
+
+  defp marks?(bin, :int, size) do
+    case bin do
+      <<v::integer-size(size)-native, rest::binary>> when v in [0, 1] -> marks?(rest, :int, size)
+      _ -> false
+    end
+  end
 
   defp shares?(t) do
     positive = t |> Nx.greater_equal(0) |> Nx.all()

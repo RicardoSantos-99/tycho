@@ -42,12 +42,15 @@ defmodule Tycho.TargetsTest do
   test "the data check looks at x, and says that y was not checked" do
     {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {60, 3})
 
-    for y <- [Nx.greater(x, 0), x] do
-      r = Data.check(x[0..39], y[0..39], test: {x[40..59], y[40..59]})
-      assert r.outputs == 3 and r.classes == nil
-      assert [%{id: "several_outputs", level: "info", detail: detail}] = r.findings
-      assert detail =~ "y has 3 columns that are not one-hot"
-    end
+    r = Data.check(x[0..39], x[0..39], test: {x[40..59], x[40..59]})
+    assert r.outputs == 3 and r.classes == nil and r.labels == nil
+    assert [%{id: "several_outputs", level: "info", detail: detail}] = r.findings
+    assert detail =~ "y has 3 columns of numbers that are neither one-hot nor labels"
+
+    # Rows without a number are told all the same.
+    y = Nx.indexed_put(x, Nx.tensor([[4, 1], [4, 2], [9, 0]]), Nx.tensor([:nan, :nan, :infinity]))
+    r = Data.check(x, y)
+    assert r.unlabeled.train == 2 and "target_nan" in Enum.map(r.findings, & &1.id)
 
     assert Data.check(x, x[[.., 0]]).outputs == nil
     assert Data.check(x).outputs == nil
@@ -75,6 +78,23 @@ defmodule Tycho.TargetsTest do
     assert_in_delta one, 1.0, 1.0e-5
     assert_in_delta three, 3.0, 1.0e-5
     assert Slices.find(off[[.., 0]], x[[.., 0]], x).metric == "mean absolute error"
+  end
+
+  test "columns are read as classes, labels or numbers by all of their rows, in every type" do
+    one = Nx.tensor(for i <- 0..699, do: for(j <- 0..2, do: if(rem(i, 3) == j, do: 1, else: 0)))
+    # Only a row near the end tells what they are.
+    with_last = &Nx.concatenate([one, Nx.tensor([&1])])
+
+    for type <- [:u8, :s32, :s64, :bf16, :f16, :f32, :f64] do
+      assert Tycho.Args.targets(Nx.as_type(one, type)) == :classes
+      labels = Nx.as_type(with_last.([1, 0, 1]), type)
+      assert {type, Tycho.Args.targets(labels)} == {type, :columns}
+      assert {type, Tycho.Args.labels?(labels)} == {type, true}
+      refute Tycho.Args.labels?(Nx.as_type(with_last.([1, 0, 2]), type))
+    end
+
+    refute Tycho.Args.labels?(with_last.([1.0, 1.0, :nan]))
+    refute Tycho.Args.labels?(with_last.([1.0, 1.0, 0.5]))
   end
 
   test "several labels are not measured as numbers without a word" do

@@ -443,6 +443,118 @@ defmodule Tycho.PredictionsTest do
     assert html =~ "The errors concentrate where feature 1"
   end
 
+  describe "several labels a row" do
+    alias Tycho.Kino.Labels
+
+    @genres ["drama", "comedy", "war"]
+
+    defp several(x), do: Nx.greater(x, Nx.tensor([0.0, 0.5, 1.5]))
+
+    # Better at each epoch, and never sure of the last one.
+    defp scores(x, e) do
+      z = Nx.multiply(Nx.subtract(x, Nx.tensor([0.0, 0.5, 1.5])), e)
+      Nx.multiply(Nx.sigmoid(z), Nx.tensor([1.0, 1.0, 0.45]))
+    end
+
+    defp labels(run, opts \\ []) do
+      fn x, _, e ->
+        opts = if e == 0, do: opts, else: []
+        Predictions.emit(scores(x, e), several(x), [run: run, epoch: e] ++ opts)
+      end
+    end
+
+    test "the panel shows without the model what it does with it" do
+      x = x(400)
+      model = fn %{e: e}, x -> scores(x, Nx.to_number(e)) end
+      titles = for i <- 0..399, do: "film #{i}"
+      opts = [run: "sent", threshold: 0.4, text: titles]
+
+      with_it =
+        Labels.new(model, x, several(x), opts ++ [id: :with_it, labels: @genres])
+
+      sent = Labels.new([id: :sent] ++ opts)
+      assert %{waiting: "Waiting for the labels" <> _} = connect(sent)
+      train("sent", x, nil, labels("sent", classes: @genres))
+      expected = shows(with_it, :with_it)
+      {times, got} = Map.pop(shows(sent, :sent), :sent)
+      assert times == 1 and length(got.epochs) == 3
+      assert Enum.any?(got.last.wrong, &match?(%{missed: [%{text: "film " <> _} | _]}, &1))
+      assert Map.delete(got, :linked) == Map.delete(expected, :linked)
+    end
+
+    test "the panels of one answer a row say what these are, and the other way around" do
+      x = x()
+
+      for {module, id} <- [{Confusion, :c}, {Slices, :s}, {Regression, :r}, {Threshold, :t}] do
+        widget = module.new(id: id, run: "sent")
+        train("sent", x, nil, labels("sent"))
+        assert %{waiting: text} = shows(widget, id)
+        assert text =~ ~r/these are several labels a row.*Tycho.Kino.Labels/
+      end
+
+      widget = Labels.new(id: :l, run: "sent")
+      train("sent", x, y(x), classes("sent"))
+      assert %{waiting: text} = shows(widget, :l)
+      assert text =~ ~r/these are one answer for each row.*Tycho.Kino.Confusion/
+    end
+
+    test "they are logits or probabilities, and as many as the labels" do
+      x = x(20)
+      me = self()
+      :telemetry.attach(:labels_sent, Tycho.event(), fn _, _, m, _ -> send(me, m) end, nil)
+      logits = Nx.multiply(x, 3) |> Nx.indexed_put(Nx.tensor([[0, 0]]), Nx.tensor([:nan]))
+      Predictions.emit(logits, several(x), run: "sent", epoch: 0)
+      assert_received %{type: :predictions} = event
+      sent = Predictions.from_event!(event)
+      assert sent.task == :labels and sent.y == Nx.as_type(several(x), :u8)
+      [first | rest] = Nx.to_flat_list(sent.outputs)
+      assert first == :nan
+
+      for {a, b} <- Enum.zip(rest, tl(Nx.to_flat_list(Nx.sigmoid(logits)))),
+          do: assert_in_delta(a, b, 1.0e-6)
+
+      # One label in every row, as it was said.
+      one = Nx.equal(Nx.new_axis(Nx.argmax(x, axis: 1), 1), Nx.tensor([0, 1, 2]))
+      Predictions.emit(logits, one, run: "sent", epoch: 0, task: :labels)
+      assert_received %{predictions: %{task: "labels"}}
+      :telemetry.detach(:labels_sent)
+
+      assert_raise ArgumentError, ~r/an output for each label/, fn ->
+        Predictions.emit(logits[[.., 0..1]], several(x), run: "sent")
+      end
+
+      assert_raise ArgumentError, ~r/2 names/, fn ->
+        Predictions.emit(logits, several(x), run: "sent", classes: ["a", "b"])
+      end
+    end
+
+    @tag :tmp_dir
+    test "the recording, its report and the diagnosis have them", %{tmp_dir: dir} do
+      path = Path.join(dir, "labels.tycho")
+      recorder = Tycho.Recorder.start(path, id: :labels_rec, run: "sent")
+      x = x(400)
+      train("sent", x, nil, labels("sent", classes: @genres, inputs: x))
+      Tycho.Recorder.stop(recorder)
+
+      assert [_, _, last] = Predictions.read(path)
+      assert last.task == :labels and Nx.shape(last.y) == {400, 3}
+      assert Tycho.Labels.measure(last.outputs, last.y).average_precision > 0.99
+
+      [run] = Tycho.Runs.list(path)
+      # What takes one answer a row is not opened.
+      ours = ~w(confusion calibration threshold regression slices examples labels)a
+      assert Enum.filter(Tycho.Run.analyses(run), &(&1 in ours)) == [:labels]
+
+      Tycho.Report.write(run, Path.join(dir, "r.html"))
+      html = File.read!(Path.join(dir, "r.html"))
+      assert html =~ "<h2>Labels</h2>" and html =~ "1 label never answered"
+      assert html =~ "comedy"
+
+      found = Tycho.Diagnosis.run(run)
+      assert inspect(found, limit: :infinity) =~ "war: no row gets to the threshold"
+    end
+  end
+
   describe "an answer for each position" do
     # Masks of three classes, the last one rare, with some pixels that have none.
     defp masks do

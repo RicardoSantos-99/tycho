@@ -14,6 +14,11 @@ defmodule Tycho.Data do
       train and test; a class far rarer than another, missing from one side, or with
       another share in the test set than chance explains (a chi-squared test); labels that
       `:classes` gives no name to, as when they are counted from 1;
+    * **several labels a row** (when `y` has a column of 0 and 1 for each): the rows that have
+      each one, in train and test; labels that no training row has, or that all of them have,
+      that are in fewer than 10, on exactly the same rows as another, missing from the test
+      set, or with another share there than chance explains; and the features that give one
+      away;
     * **features that give the class away**: how much each feature says about the class by
       itself: the AUC, and the share of the rows a rule on it alone gets right;
     * **features** (each value of a row; for images, the pixels as a whole): minimum,
@@ -56,9 +61,8 @@ defmodule Tycho.Data do
       target), a long tail, and, from 15 rows on, each feature's correlation with it (Pearson
       and Spearman): one near ±1 gives the target away.
 
-  A `y` with several columns that are not one-hot (several labels a row, several numbers, the
-  input itself for an autoencoder) is not checked, and the report says so: give one column at
-  a time.
+  A `y` with several numbers a row (the input itself for an autoencoder, say) is not checked,
+  and the report says so: give one column at a time.
 
   Rows are compared byte for byte: a duplicate is an exact copy. Near copies are found by
   comparing each image with its own neighbors: it is one when its nearest is much closer than
@@ -76,7 +80,7 @@ defmodule Tycho.Data do
 
     * `:test`: `{x_test, y_test}` or `x_test`, for the leakage, drift and test balance;
     * `:features`: names for the features of tabular data;
-    * `:classes`: names for the classes (with them, `y` is read as classes however many
+    * `:classes`: names for the classes, or for the labels (with them, `y` is read as classes however many
       there are);
     * `:task`: `:classification` or `:regression`, when the guess from `y` is wrong (a
       target with few integer values, such as a rating from 1 to 5, looks like
@@ -101,7 +105,7 @@ defmodule Tycho.Data do
       duplicates and leakage always cover every row.
   """
 
-  alias Tycho.{Embeddings, Near, Text}
+  alias Tycho.{DataLabels, Embeddings, Near, Text}
 
   @bins 20
   @far 6.0
@@ -365,6 +369,10 @@ defmodule Tycho.Data do
     {test_labels, test_targets} = as_in_training(y_test, labels, targets)
     names = opts[:features] |> series_names(x, image) |> feature_names(width, image)
 
+    # Several labels a row: a column of 0 and 1 for each.
+    several? = y != nil and labels == nil and targets == nil and Tycho.Args.labels?(y)
+    several = if several?, do: DataLabels.measure(y, y_test, opts[:classes])
+
     # Statistics come from a sample of the rows; counts of NaN, duplicates and leakage
     # from all of them.
     picked = sample(n, width, opts[:samples])
@@ -379,8 +387,10 @@ defmodule Tycho.Data do
 
     rows = rows(raw)
     test_rows = raw_test && rows(raw_test)
+    answers = if several?, do: DataLabels.rows(y), else: labels
+    test_answers = if several?, do: DataLabels.rows(y_test), else: test_labels
     sample_labels = labels && picked && at(labels, picked)
-    copies = duplicates(rows, labels, opts[:text])
+    copies = duplicates(rows, answers, opts[:text])
     leaked = raw_test && leakage(rows, test_rows, opts[:text], opts[:test_text])
 
     # Two people of the same age and sex are equal rows, and nobody copied anything.
@@ -409,8 +419,9 @@ defmodule Tycho.Data do
       tokens: tokens,
       names: names,
       classes: classes(labels, test_labels, opts[:classes]),
-      # Several labels, or several numbers, in each row: not checked.
-      outputs: if(y != nil and labels == nil and targets == nil, do: several(y)),
+      labels: several,
+      # Several numbers in each row: not checked.
+      outputs: if(y != nil and labels == nil and targets == nil and not several?, do: several(y)),
       # 0.0, 1.0, 2.0 rooms: read as classes, and perhaps they are amounts.
       amounts:
         labels != nil and not named? and opts[:task] != :classification and Nx.rank(y) == 1 and
@@ -418,9 +429,16 @@ defmodule Tycho.Data do
       # Names given to the classes, and labels that are NaN.
       named: if(named?, do: length(opts[:classes])),
       unlabeled:
-        if(labels,
-          do: %{train: alone(labels), test: if(test_labels, do: alone(test_labels), else: 0)}
-        ),
+        cond do
+          labels != nil ->
+            %{train: alone(labels), test: if(test_labels, do: alone(test_labels), else: 0)}
+
+          y != nil and targets == nil and not several? ->
+            %{train: broken(y), test: if(y_test, do: broken(y_test), else: 0)}
+
+          true ->
+            nil
+        end,
       features:
         stats
         |> features(test_stats, names, image)
@@ -431,7 +449,7 @@ defmodule Tycho.Data do
       leakage: leaked,
       near:
         if(image && Enum.all?(stats.bad, &(&1 == 0)),
-          do: near({raw, rows, labels}, {raw_test, test_rows, test_labels}, image, opts[:near])
+          do: near({raw, rows, answers}, {raw_test, test_rows, test_answers}, image, opts[:near])
         ),
       groups: sides(opts[:group]),
       unseen:
@@ -440,10 +458,12 @@ defmodule Tycho.Data do
       outliers:
         if(tokens, do: [], else: outliers(flat, stats, sample_labels || labels, image, picked)),
       separations:
-        if(labels && image == nil && not tokens,
-          do: separations(flat, sample_labels || labels, names),
-          else: []
-        ),
+        cond do
+          image != nil or tokens -> []
+          labels != nil -> separations(flat, sample_labels || labels, names)
+          several? -> label_separations(flat, y, picked, names)
+          true -> []
+        end,
       same_columns:
         if(image == nil and not tokens, do: same_columns(flat, raw, stats, names), else: []),
       means: image && class_means(flat, sample_labels || labels),
@@ -638,6 +658,17 @@ defmodule Tycho.Data do
     if Tycho.Args.positions?(Nx.shape(y)),
       do: {:positions, y |> Nx.shape() |> Tuple.delete_at(0)},
       else: div(Nx.size(y), Nx.axis_size(y, 0))
+  end
+
+  # The rows of several numbers of which some are none.
+  defp broken(y) do
+    y
+    |> Nx.is_nan()
+    |> Nx.logical_or(Nx.is_infinity(y))
+    |> Nx.reshape({Nx.axis_size(y, 0), :auto})
+    |> Nx.any(axes: [1])
+    |> Nx.sum()
+    |> Nx.to_number()
   end
 
   defp target_values(y) do
@@ -904,6 +935,18 @@ defmodule Tycho.Data do
       end
     end)
     |> Enum.sort_by(&{-(&1.auc || 0.5), -&1.alone})
+  end
+
+  # Of several labels: each feature with the one it says the most about, a label against the
+  # rest. Their order tells which, and only those are looked at up close.
+  defp label_separations(flat, y, picked, names) do
+    y = Nx.reshape(y, {Nx.axis_size(y, 0), :auto})
+    y = if picked, do: Nx.take(y, Nx.tensor(picked)), else: y
+
+    for {feature, label} <- flat |> Nx.transpose() |> Nx.to_list() |> DataLabels.strongest(y),
+        column = flat[[.., feature..feature]],
+        found <- separations(column, Nx.to_list(y[[.., label]]), [Enum.at(names, feature)]),
+        do: %{found | index: feature, class: label}
   end
 
   defp by_class(pairs), do: Enum.frequencies_by(pairs, &elem(&1, 1))
@@ -1814,6 +1857,7 @@ defmodule Tycho.Data do
       &group_findings/1,
       &near_findings/1,
       &List.wrap(&1[:misread]),
+      &DataLabels.findings(&1, fn a, b, n, m -> chance(a, b, n, m) end),
       &target_leak_findings/1,
       &bad_findings/1,
       &label_findings/1,
@@ -1875,8 +1919,8 @@ defmodule Tycho.Data do
         "several_outputs",
         "info",
         "The targets were not checked",
-        "y has #{k} columns that are not one-hot: several labels a row, or several numbers. " <>
-          "Only x was looked at.",
+        "y has #{k} columns of numbers that are neither one-hot nor labels, all 0 and 1. Only x " <>
+          "was looked at.",
         "To check them, give one at a time: y[[.., 0]]."
       )
     ]
@@ -2189,7 +2233,7 @@ defmodule Tycho.Data do
         "warning",
         "Identical rows with different labels",
         "#{count(k, "group")} of identical training rows #{if k == 1, do: "does", else: "do"} not agree on their label.",
-        "No model can get all of them right. Some are probably mislabeled; Tycho.Kino.Examples can point out others during training." <>
+        "No model can get all of them right. Some are probably mislabeled; Tycho.Kino.#{if r.labels, do: "Labels", else: "Examples"} can point out others during training." <>
           if(r.tokens and r.duplicates.merged == nil,
             do:
               " Or they are different texts that became the same ids, with words out of the " <>
@@ -2689,7 +2733,7 @@ defmodule Tycho.Data do
     end
   end
 
-  defp target_leak_findings(%{separations: [_ | _] = all, classes: classes} = r) do
+  defp target_leak_findings(%{separations: [_ | _] = all, classes: [_ | _] = classes} = r) do
     two? = Enum.count(classes, &(&1.train > 0)) == 2
 
     # From few rows of the rarer class an AUC is loose: of 14 frauds, one of 0.977 came out

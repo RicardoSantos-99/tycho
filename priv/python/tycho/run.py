@@ -532,21 +532,27 @@ class Run:
         return ex
 
     def predictions(self, labels, probs=None, logits=None, values=None, index=None, inputs=None,
-                    samples=None, classes=None, features=None):
+                    samples=None, classes=None, features=None, task=None):
         """What the model answers to the validation rows at this epoch, for the widgets that look
         at predictions, made there without the model: `Tycho.Kino.Confusion`, `Calibration`,
-        `Threshold`, `Slices` and `Regression`. Call it before `epoch()`, with the same rows in
-        the same order at every epoch.
+        `Threshold`, `Slices`, `Regression` and `Labels`. Call it before `epoch()`, with the same
+        rows in the same order at every epoch.
 
         Of a classifier, `labels` (indices, or one-hot rows) and its `logits`, or `probs`, a
         column for each class or the one of a sigmoid. Of a model that predicts a number,
         `labels` are the targets, and `values` what it predicts. Lists, NumPy arrays or tensors.
 
+        Of several labels a row (the genres of a film), `labels` have a column of 0 and 1 for
+        each, and the `logits`, or `probs`, a column for each too, read one by one (a sigmoid).
+        They are taken for that when some row has none, or more than one: `task="labels"` says it
+        when every row may have just one. The epoch gets its `validation_f1`, of all the answers
+        from a half on, and its `validation_average_precision`, the mean of the labels.
+
         `inputs`, the rows themselves, let the widgets show each one and tell in which of them
         the model fails: rows of numbers (with the names of their columns in `features`, or a
         table of pandas, as it was before its columns of texts were encoded), images, or texts;
         or a function that is given which rows are sent, a list of positions, and returns those
-        (of data too large to be at hand). `classes` are the names of the classes.
+        (of data too large to be at hand). `classes` are the names of the classes, or of the labels.
 
         Of an answer for each position (the pixels of a mask, the tokens of a text), `labels` are
         the class of each and the predictions have the classes besides, as PyTorch's loss takes
@@ -574,7 +580,7 @@ class Run:
         if self._started is None:
             self.start()
         found, metrics, baseline = self._predictions.of(
-            labels, probs, logits, values, index, inputs, samples, classes, features)
+            labels, probs, logits, values, index, inputs, samples, classes, features, task)
         self._answered = metrics
         if baseline is not None:
             self._baseline = baseline

@@ -307,6 +307,11 @@ Tycho.Kino.Examples.new(run: "resnet")
   `Tycho.Kino.Examples` and, of two classes, `Tycho.Kino.Threshold` (a third one is asked for
   with `class:`). The accuracy on all the rows is the epoch's `validation_accuracy`, unless
   `run.epoch` is given one.
+* **Several labels a row** (the genres of a film): `labels` has a column of 0 and 1 for each, and
+  `logits=` (or `probs=`) the one of its sigmoid. They feed `Tycho.Kino.Labels`, and the epoch
+  gets the `validation_f1` of all the answers together (scikit-learn's `average="micro"`) and the
+  `validation_average_precision`, the mean of the labels that some rows have (`"macro"`). When
+  every row happens to have just one label, `task="labels"` says what they are.
 * **Numbers**: `values=` what the model predicts, and the targets in place of the labels, both
   in the unit to be read (undo the scaling first). They feed `Tycho.Kino.Regression` and
   `Tycho.Kino.Slices`.
@@ -335,6 +340,8 @@ Lists, NumPy arrays and tensors on any device do.
 `compute_metrics` (what it gets is what is sent, with the names of the model's `id2label`).
 Lightning's, when `validation_step` returns a dict with the `"logits"`, the `"probs"`, or the
 `"preds"` of a regression (`"labels"` or `"targets"` in it, or else those of the batch).
+Several labels a row are sent as such: those of a model with the `problem_type`
+`"multi_label_classification"`, or of 0 and 1 in floats.
 An answer for each pixel is sent too, and one for each token when it is a model
 `...ForTokenClassification`, or when `validation_step` returns their `"labels"` with them (those
 of a language model are often its own inputs, one token behind its answers).
@@ -359,7 +366,8 @@ small ResNet got 58% of CIFAR-10 right that way, and 80% with the images read ri
 images are scrambled", and the confusion matrix shows them.
 
 A recording keeps the predictions, its report draws these panels, and `Tycho.Predictions.read/2`
-gives them back as tensors, for `Tycho.Calibration`, `Tycho.Threshold` and your own code. A loop
+gives them back as tensors, for `Tycho.Calibration`, `Tycho.Threshold`, `Tycho.Labels` (a threshold
+for each label) and your own code. A loop
 in Elixir that does not go through `Tycho.Axon` sends the same with
 `Tycho.Predictions.emit/3`.
 

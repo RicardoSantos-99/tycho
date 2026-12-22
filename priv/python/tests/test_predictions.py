@@ -111,7 +111,13 @@ class OfTest(unittest.TestCase):
             ("between 0 and 1", ([0, 1],), dict(probs=[-3.0, 2.0])),
             ("label 5 out of the 2 classes", ([0, 5],), dict(probs=[[0.5, 0.5]] * 2)),
             ("class indices", ([0.5, 1.0],), dict(probs=[0.1, 0.2])),
-            ("not one-hot", ([[1, 1], [0, 1]],), dict(probs=[[0.5, 0.5]] * 2)),
+            ("not one-hot", ([[1, 2], [0, 1]],), dict(probs=[[0.5, 0.5]] * 2)),
+            ("3 labels a row .* have 2", ([[1, 1, 0], [0, 1, 0]],), dict(probs=[[0.5, 0.5]] * 2)),
+            ("3 labels a row .* have 1", ([[1, 1, 0], [0, 1, 0]],), dict(probs=[0.5, 0.5])),
+            ("0 and 1 for each label", ([0, 2],), dict(probs=[0.5, 0.5], task="labels")),
+            ("between 0 and 1", ([[1, 1], [0, 1]],), dict(probs=[[3.0, 0.5]] * 2)),
+            ("task", ([0, 1],), dict(values=[0.5, 0.5], task="labels")),
+            ("task", ([0, 1],), dict(probs=[0.5, 0.5], task="regression")),
             ("one answer for each row", ([0],), dict(probs=[[[0.5, 0.5]]])),
             ("different sizes", ([0, 1],), dict(logits=[[1.0, 2.0], [1.0]])),
             ("one number for each row", ([1.0],), dict(values=[[1.0, 2.0]])),
@@ -121,6 +127,56 @@ class OfTest(unittest.TestCase):
         ]:
             with self.subTest(words), self.assertRaisesRegex(ValueError, words):
                 of(*args, **kwargs)
+
+    def test_several_labels_a_row(self):
+        y = [[1, 0, 0], [1, 1, 0], [0, 0, 0], [0, 1, 0]]
+        p = [[0.9, 0.2, 0.1], [0.4, 0.7, 0.6], [0.6, 0.7, 0.1], [0.1, 0.3, 0.2]]
+        found, metrics, baseline = Predictions().of(y, probs=p, classes=["a", "b", "c"])
+        self.assertEqual((found["task"], found["shape"], found["rows"]), ("labels", [4, 3], 4))
+        self.assertEqual(list(found["y"]), [v for r in y for v in r])
+        for a, b in zip(floats(found["outputs"]), [v for r in p for v in r]):
+            self.assertAlmostEqual(a, b, 6)
+        self.assertEqual((found["classes"], baseline), (["a", "b", "c"], None))
+        # 5 answers, 2 of the 4 labels there are.
+        self.assertAlmostEqual(metrics["f1"], 2 * 2 / (5 + 4))
+        # Of a, the first and the third; of b, two that are alike and then the last; none has c.
+        self.assertAlmostEqual(metrics["average_precision"], ((1 + 2 / 3) / 2 + (1 / 2 + 2 / 3) / 2) / 2)
+
+        # Logits are of each on its own, however large, and add up to nothing.
+        found = of(y, logits=[[0.0, 800.0, -800.0]] * 4)
+        self.assertEqual(floats(found["outputs"])[:3], [0.5, 1.0, 0.0])
+        # One label in every row is a class, unless it is said.
+        one, out = [[1, 0], [0, 1]], [[0.0, 0.0], [0.0, 0.0]]
+        self.assertEqual(of(one, logits=out)["task"], "classification")
+        self.assertEqual(of(one, logits=out, task="labels")["task"], "labels")
+        self.assertEqual(of([0, 1], logits=[0.0, 0.0], task="labels")["shape"], [2, 1])
+        # A NaN says nothing, and is sent as it is.
+        found, metrics, _ = Predictions().of(y, probs=[[math.nan, 0.5, 0.5]] * 4)
+        self.assertEqual((metrics, math.isnan(floats(found["outputs"])[0])), ({}, True))
+
+    def test_several_labels_send_fewer_rows_the_more_there_are(self):
+        y, p = [[1] * 200, [0] * 200] * 1500, [[0.5] * 200] * 3000
+        found = of(y, probs=p)
+        self.assertEqual((found["shape"], found["rows"]), ([1000, 200], 3000))
+        self.assertEqual(of(y, probs=p, samples=10)["shape"], [10, 200])
+
+    @unittest.skipUnless(HAS_TORCH and HAS_NUMPY, "torch and NumPy are not installed")
+    def test_several_labels_as_tensors_arrays_and_lists(self):
+        import torch
+
+        # (Rounded, for some to be alike.)
+        torch.manual_seed(1)
+        out = (torch.randn(3000, 6) * 8).round() / 8
+        y = (torch.rand(3000, 6) < torch.tensor([0.5, 0.2, 0.05, 0.01, 0, 1])).float()
+        lists, metrics, _ = Predictions().of(y.tolist(), logits=out.tolist())
+        for a, b in [(y, out), (y.bool(), out), (y.numpy(), out.numpy()), (y.long(), out.double())]:
+            found, again, baseline = Predictions().of(a, logits=b)
+            self.assertEqual((baseline, found["y"], found["index"]), (None, lists["y"], lists["index"]))
+            for u, v in zip(floats(found["outputs"]), floats(lists["outputs"])):
+                self.assertAlmostEqual(u, v, 6)
+            self.assertEqual(sorted(again), ["average_precision", "f1"])
+            for k in again:
+                self.assertAlmostEqual(again[k], metrics[k], 9)
 
     @unittest.skipUnless(HAS_TORCH and HAS_NUMPY, "torch and NumPy are not installed")
     def test_tensors_arrays_and_lists_say_the_same(self):
@@ -334,6 +390,25 @@ class RunTest(unittest.TestCase):
             self.assertEqual(epochs[1][0]["validation_accuracy"], 0.5)
             self.assertNotIn("validation_accuracy", epochs[2][0])
             self.assertEqual(epochs[0][1]["baseline"], {"rows": 3, "accuracy": 2 / 3})
+
+    def test_the_scores_of_several_labels(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.tycho")
+            run = Run("r", path=path, git=False)
+            y, p = [[1, 0], [1, 1], [0, 0]], [[0.9, 0.1], [0.8, 0.7], [0.2, 0.3]]
+            run.predictions(y, probs=p)
+            run.epoch(loss=1.0)
+            run.predictions(y, probs=p)
+            run.epoch(loss=1.0, val_f1=0.5)
+            run.done()
+            frames, _ = read_frames(path, 0)
+            epochs = [(m, meta) for m, meta in (decode(f)[1:] for f in frames[1:])
+                      if meta["type"] == "epoch"]
+            self.assertEqual(epochs[0][0]["validation_f1"], 1.0)
+            self.assertEqual(epochs[0][0]["validation_average_precision"], 1.0)
+            self.assertEqual(epochs[1][0]["validation_f1"], 0.5)
+            self.assertNotIn("validation_accuracy", epochs[0][0])
+            self.assertNotIn("baseline", epochs[0][1])
 
 
 if __name__ == "__main__":

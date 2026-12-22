@@ -87,6 +87,25 @@ best = Tycho.Labels.thresholds(Axon.predict(model, state, x_val), y_val)
 Tycho.Labels.measure(Axon.predict(model, state, x_test), y_test, labels: genres, threshold: best)
 ```
 
+During a training, `predictions:` sends what it answers, and then neither the panel nor the report
+of its recording needs the model or the data:
+
+```elixir
+Tycho.Axon.attach(loop,
+  run: "films",
+  model: model,
+  loss: :binary_cross_entropy,
+  validation: {x_val, y_val},
+  predictions: [classes: genres]
+)
+
+Tycho.Kino.Labels.new(run: "films")
+```
+
+Each epoch then has the `validation_f1`, of all the answers together, and the
+`validation_average_precision`, the mean of the labels. [From Python](from_python.md#the-predictions-what-it-gets-wrong-and-where),
+`run.predictions` does the same.
+
 Chosen on half of the 337 films and measured on the other half, they took the F1 from 0.47 to 0.54.
 
 The panels of classes take one label at a time, with its column of `y` and of the model:

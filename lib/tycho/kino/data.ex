@@ -12,7 +12,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     With a numeric target (regression), a Target tab: its distribution in train and
     test, its statistics, the rows far from the others, a cap, and each feature's
-    correlation with it.
+    correlation with it. With several labels a row, a Labels tab: the rows that have each one,
+    in train and test, and what one feature alone says about it.
 
     Options: those of `Tycho.Data.check/3` (`:test`, `:features`, `:classes`,
     `:image`, `:text`, `:test_text`, `:group`, `:test_group`, `:near`, `:tokens`,
@@ -23,7 +24,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS.Live
     use Tycho.Kino.Assets, "data.js"
 
-    alias Tycho.{Data, Image}
+    alias Tycho.{Data, DataLabels, Image}
 
     @doc "See the moduledoc."
     def new(x, y \\ nil, opts \\ []) do
@@ -78,7 +79,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           nil -> {nil, nil}
         end
 
-      names = r.classes && Map.new(r.classes, &{&1.class, &1.name})
+      each = r.classes || (r.labels && r.labels.each)
+      names = each && Map.new(each, &{&1.class, &1.name})
+      names = if r.labels, do: {:several, names}, else: names
 
       train_rows =
         Enum.map(r.outliers, & &1.row) ++
@@ -103,6 +106,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         image: r.image != nil,
         findings: r.findings,
         classes: r.classes,
+        labels: r.labels,
         features: drift_into(r.features, r.drift),
         pixels: r.pixels,
         duplicates: Map.update!(r.duplicates, :merged, &(&1 && Map.delete(&1, :texts))),
@@ -176,6 +180,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp labels(nil, _rows, _names), do: nil
     defp labels(_y, _rows, nil), do: nil
+
+    defp labels(y, rows, {:several, names}) do
+      y |> Nx.take(Nx.tensor(rows)) |> DataLabels.rows() |> Enum.map(&DataLabels.said(&1, names))
+    end
 
     defp labels(y, rows, names) do
       # Only these rows: a NaN in another one, or in one of them, leaves the rest their names.

@@ -17,6 +17,9 @@ do about it. The tabs below hold the details:
 * **Classes**: rows per class in train and test, each as a share of its own set, so
   the two can be compared at a glance. Below, for tables, what each feature says about the
   class by itself: its AUC, and how many rows a rule on it alone gets right.
+* **Labels**, in place of the classes when a row has several (`y` with a column of 0 and 1 for
+  each): the rows that have each one in train and test, how many a row has, how many rows have
+  none, and the label that each feature says the most about.
 * **Features** (tables): one row per feature with a small histogram, the range, mean,
   standard deviation, NaN count and the largest |z|, flagged when constant, extreme or
   drifting between train and test. Click one for a larger histogram with the train and
@@ -48,6 +51,9 @@ do about it. The tabs below hold the details:
 | Extreme values | a typo, a unit error or a long tail | look at the rows; fix, clip or take a log |
 | Very different scales | gradient descent struggles | standardize each feature, [inside the model](for_whom_does_it_fail.md#give-it-the-data-in-its-own-units) to keep reading it in its own units |
 | Unbalanced classes | accuracy can look fine while rare classes are ignored | watch per-class recall; class weights or resampling |
+| Labels that no training row has, or that all of them have | the model learns to always say no, or yes, to them | were only some of the rows read? Else leave their columns out |
+| Two labels always in the same rows | one says nothing that the other does not | a column copied twice, or two names for one thing: keep one |
+| Labels in very few rows | they are hardly ever answered, and the share of right answers does not show it | look at the average precision of each; more rows of them |
 | Duplicated rows | copies weigh more in the loss | usually harmless; many of them mean a join or append went wrong |
 | Values of an id never seen in training | a user or a movie the network knows nothing of | measure those rows apart: [below](#ids-it-has-never-seen) |
 | Columns that repeat another | what the network gives to one is shared between the two, and each looks half as important | drop one |

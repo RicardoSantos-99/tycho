@@ -17,7 +17,7 @@ defmodule Tycho.Report do
   `Tycho.Kino.Health`, `Tycho.Kino.Histograms` (when the weights were recorded),
   `Tycho.Kino.GradientFlow`, `Tycho.Kino.Performance`, `Tycho.Kino.Generations`,
   `Tycho.Kino.Confusion`, `Tycho.Kino.Threshold`, `Tycho.Kino.Calibration`,
-  `Tycho.Kino.Regression`, `Tycho.Kino.Slices` and `Tycho.Kino.Examples` (when the training
+  `Tycho.Kino.Regression`, `Tycho.Kino.Labels`, `Tycho.Kino.Slices` and `Tycho.Kino.Examples` (when the training
   sent its predictions, see `Tycho.Predictions`),
   and `Tycho.Kino.Graph` (when the recording was given the model).
 
@@ -39,7 +39,7 @@ defmodule Tycho.Report do
     * `:title`: the report's title (default: the run's name);
     * `:analyses`: which widgets to include, from `:diagnosis`, `:health`, `:histograms`,
       `:gradient_flow`, `:performance`, `:confusion`, `:threshold`, `:calibration`,
-      `:regression`, `:slices`, `:examples`, `:generations`, `:graph` (default: every one
+      `:regression`, `:labels`, `:slices`, `:examples`, `:generations`, `:graph` (default: every one
       the run has the events for);
     * `:smoothing`: of the curves by step, as in `Tycho.Kino.Compare`, from 0 (none) to
       below 1 (default 0.6);
@@ -60,6 +60,7 @@ defmodule Tycho.Report do
     threshold: {Tycho.Kino.Threshold, "Threshold"},
     calibration: {Tycho.Kino.Calibration, "Calibration"},
     regression: {Tycho.Kino.Regression, "Predicted and actual values"},
+    labels: {Tycho.Kino.Labels, "Labels"},
     slices: {Tycho.Kino.Slices, "Where it fails"},
     examples: {Tycho.Kino.Examples, "The examples, one by one"},
     performance: {Tycho.Kino.Performance, "Performance"},

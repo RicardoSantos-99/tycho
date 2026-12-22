@@ -747,6 +747,19 @@ defmodule Tycho.DataTest do
       refute Enum.any?(view.features, fn f -> Enum.any?(Map.values(f), &is_tuple/1) end)
     end
 
+    test "several labels a row, by their names" do
+      {x, _} = Nx.Random.normal(Nx.Random.key(4), shape: {60, 3})
+      x = Nx.indexed_put(x, Nx.tensor([[0, 0], [1, 0], [2, 0]]), Nx.tensor([50.0, 60.0, 70.0]))
+      y = Nx.tensor(for i <- 0..59, do: [rem(i, 2), div(rem(i, 4), 2)])
+      widget = Tycho.Kino.Data.new(x, y, classes: ~w(drama war))
+      assert_broadcast_event(widget, "report", %{status: "done"} = view, 5000)
+      assert view.classes == nil
+      assert Enum.map(view.labels.each, &{&1.name, &1.train}) == [{"drama", 30}, {"war", 30}]
+      named = Map.new(Enum.zip(view.train.rows, view.train.labels))
+      assert %{0 => "(none)", 1 => "drama", 2 => "war"} = named
+      assert Enum.all?(named, fn {row, name} -> rem(row, 4) != 3 or name == "drama, war" end)
+    end
+
     test "wrong arguments raise in the cell; an error in the check is shown" do
       assert_raise ArgumentError, ~r/at least 2 rows/, fn ->
         Tycho.Kino.Data.new(Nx.tensor([[1.0]]))
@@ -1067,5 +1080,113 @@ defmodule Tycho.DataTargetTest do
     assert length(Data.check(x, y, task: :classification).classes) == 50
     # Names for something that is not whole numbers change nothing.
     assert Data.check(x, Nx.divide(y, 7), classes: ["a"]).target
+  end
+end
+
+defmodule Tycho.DataLabelsTest do
+  use ExUnit.Case, async: true
+
+  alias Tycho.Data
+
+  defp ids(report), do: Enum.map(report.findings, & &1.id)
+  defp find(report, id), do: Enum.find(report.findings, &(&1.id == id))
+
+  describe "several labels a row" do
+    # Each label of `shares` on its own, with features that say nothing of them.
+    defp labeled(n, shares, seed) do
+      state = :rand.seed_s(:exsss, {seed, 2, 3})
+
+      {rows, _} =
+        Enum.map_reduce(1..n, state, fn _, s ->
+          Enum.map_reduce(shares, s, fn share, s ->
+            {u, s} = :rand.uniform_s(s)
+            {if(u < share, do: 1, else: 0), s}
+          end)
+        end)
+
+      {x, _} = Nx.Random.normal(Nx.Random.key(seed), shape: {n, 4})
+      {x, Nx.tensor(rows)}
+    end
+
+    @shares [0.4, 0.2, 0.1]
+
+    test "nothing to say of what is as it should be" do
+      for seed <- 1..10 do
+        {x, y} = labeled(600, @shares, seed)
+        test = labeled(150, @shares, seed + 100)
+        r = Data.check(x, y, test: test, classes: ~w(a b c))
+        assert ids(r) == []
+        assert r.classes == nil and r.outputs == nil
+
+        assert Enum.map(r.labels.each, &{&1.name, &1.train, &1.test}) ==
+                 Enum.zip([
+                   ~w(a b c),
+                   y |> Nx.sum(axes: [0]) |> Nx.to_list(),
+                   elem(test, 1) |> Nx.sum(axes: [0]) |> Nx.to_list()
+                 ])
+
+        a_row = Nx.sum(y, axes: [1])
+        assert_in_delta r.labels.a_row, Nx.to_number(Nx.mean(a_row)), 1.0e-6
+        assert r.labels.none == Nx.to_number(Nx.sum(Nx.equal(a_row, 0)))
+      end
+    end
+
+    test "labels that nothing can be learned of" do
+      {x, y} = labeled(600, @shares ++ [0.0, 0.0, 1.0, 0.008], 1)
+      {xt, yt} = labeled(200, @shares ++ [0.1, 0.0, 1.0, 0.0], 2)
+      # The last one is the second again.
+      twice = &Nx.concatenate([&1, &1[[.., 1..1]]], axis: 1)
+      names = ~w(a b c late never always rare b2)
+      r = Data.check(x, twice.(y), test: {xt, twice.(yt)}, classes: names)
+
+      assert ids(r) ==
+               ~w(missing_train unused_labels always_labels same_labels rare_labels missing_test)
+
+      assert find(r, "missing_train").detail =~ ~r/^late:/
+      assert find(r, "unused_labels").detail =~ ~r/^never:/
+      assert find(r, "always_labels").detail =~ ~r/^always:/
+      assert find(r, "same_labels").detail =~ ~r/^b2 is on the same \d+ training rows as b\.$/
+      assert find(r, "rare_labels").detail =~ ~r/^rare \(\d\)\.$/
+      assert find(r, "missing_test").detail =~ ~r/^rare:/
+    end
+
+    test "another share of the rows in the test set" do
+      {x, y} = labeled(1000, @shares, 1)
+      r = Data.check(x, y, test: labeled(300, [0.4, 0.45, 0.1], 2), classes: ~w(a b c))
+      assert ids(r) == ["class_shift"]
+      assert %{level: "warning", detail: "b is in " <> _} = find(r, "class_shift")
+    end
+
+    test "a feature that gives one of them away" do
+      {x, y} = labeled(600, @shares, 1)
+      given = Nx.add(Nx.multiply(y[[.., 2]], 5), Nx.multiply(x[[.., 1]], 0.5))
+      x = Nx.put_slice(x, [0, 1], Nx.new_axis(given, 1))
+      r = Data.check(x, y, features: ~w(p q r s), classes: ~w(a b c))
+      assert %{level: "critical", detail: detail} = find(r, "target_leak")
+      assert detail =~ "(q, for c)"
+      assert %{name: "q", class: 2, index: 1, auc: auc} = hd(r.separations)
+      assert auc > 0.99
+    end
+
+    test "copies are compared by all of their labels" do
+      {x, y} = labeled(100, @shares, 1)
+      x = Nx.put_slice(x, [50, 0], x[0..9])
+      same = Nx.put_slice(y, [50, 0], y[0..9])
+      refute "conflicting" in ids(Data.check(x, same))
+      other = Nx.put_slice(y, [50, 0], Nx.subtract(1, y[0..9]))
+      assert "conflicting" in ids(Data.check(x, other))
+    end
+
+    test "what does not fit is refused" do
+      {x, y} = labeled(50, @shares, 1)
+
+      assert_raise ArgumentError, ~r/2 names, and y has a column for each of 3/, fn ->
+        Data.check(x, y, classes: ["a", "b"])
+      end
+
+      assert_raise ArgumentError, ~r/3 columns, a label each, and the test y 2/, fn ->
+        Data.check(x, y, test: {x, y[[.., 0..1]]})
+      end
+    end
   end
 end

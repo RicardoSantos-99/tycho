@@ -333,6 +333,8 @@ defmodule Tycho.BrowserTest do
           id: id.(:labels),
           run: "lb"
         ),
+      data_labels:
+        K.Data.new(several_x, several_y, classes: ["<b>dog</b>", "car", "tree"], samples: 100),
       data_regression: K.Data.new(x, reg_y, test: {x[0..29], reg_y[0..29]}),
       conv:
         K.Conv.new(conv_model, conv_x,
@@ -565,6 +567,7 @@ defmodule Tycho.BrowserTest do
     for kind <- [:many_confusion, :many_embeddings], do: assert(content.(kind) =~ "<b>zero</b>")
     assert content.(:forecast) =~ ~r/Forecast of <b>rides<.b>.*the value 12 hours before/
     assert content.(:forecast_plain) =~ "1 step ahead"
+    assert content.(:data_labels) =~ ~r/labels a row in training.*<b>dog<.b>/s
     assert content.(:labels) =~ ~r/3 labels, 120 rows.*<b>dog<.b>.*most surely wrong.*<i>/s
     assert content.(:data_near) =~ "Test images almost the same as a training one"
     tab = &result["widgets"]["#{&1}-last"]["tabs"][&2]
@@ -1642,11 +1645,14 @@ defmodule Tycho.BrowserTest do
       slices: K.Slices.new([id: {:sent, :slices}, run: "sent"] ++ names),
       regression: K.Regression.new([id: {:sent, :regression}, run: "numbers"] ++ names),
       examples: K.Examples.new(id: {:sent, :examples}, run: "sent"),
+      labels:
+        K.Labels.new(id: {:sent, :labels}, run: "several", labels: ["<b>dog</b>", "car", "tree"]),
       never: K.Confusion.new(id: {:sent, :never}, run: "numbers")
     ]
 
     train = fn {x, y, said}, epochs ->
-      for run <- ["sent", "numbers"], do: Tycho.emit(%{}, %{type: :start, run: run})
+      runs = ["sent", "numbers", "several"]
+      for run <- runs, do: Tycho.emit(%{}, %{type: :start, run: run})
 
       for e <- 0..(epochs - 1) do
         inputs = if e == 0, do: x
@@ -1654,14 +1660,15 @@ defmodule Tycho.BrowserTest do
         Tycho.Predictions.emit(said.(e), y, o.("sent"))
         near = Nx.multiply(x[[.., 0]], 1 - 0.5 / (e + 1))
         Tycho.Predictions.emit(near, x[[.., 0]], [task: :regression] ++ o.("numbers"))
+        several = x |> Nx.multiply(e + 1) |> Axon.Activations.sigmoid()
+        Tycho.Predictions.emit(several, Nx.greater(x, 0.4), [task: :labels] ++ o.("several"))
 
-        for run <- ["sent", "numbers"],
-            do: Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: e})
+        for run <- runs, do: Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: e})
 
         Process.sleep(300)
       end
 
-      for run <- ["sent", "numbers"], do: Tycho.emit(%{}, %{type: :done, run: run})
+      for run <- runs, do: Tycho.emit(%{}, %{type: :done, run: run})
     end
 
     kinds = Map.new(widgets, fn {kind, w} -> {w.ref, kind} end)
@@ -1689,6 +1696,7 @@ defmodule Tycho.BrowserTest do
       assert said.(:slices, "live") =~ "#{n} examples"
       assert said.(:regression, "live") =~ "#{n} examples"
       assert said.(:examples, "live") =~ "#{n} examples followed"
+      assert said.(:labels, "live") =~ ~r/3 labels, #{n} rows.*<b>dog<.b>/s
       assert said.(:never, "live") =~ "these are numbers (values=)"
     end
 

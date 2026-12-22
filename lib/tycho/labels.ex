@@ -246,13 +246,18 @@ defmodule Tycho.Labels do
         )
 
     outputs = outputs |> Nx.as_type(:f32) |> Nx.backend_copy(Nx.BinaryBackend)
-
-    cond do
-      Nx.to_number(Nx.any(Nx.is_nan(outputs))) == 1 -> nil
-      inside?(outputs) -> outputs
-      true -> Nx.sigmoid(outputs)
-    end
+    if Nx.to_number(Nx.any(Nx.is_nan(outputs))) == 0, do: probabilities(outputs)
   end
+
+  @doc false
+  # Logits as probabilities; a NaN stays one. `kind` is what Tycho.Predict.output_kind/1 says.
+  def probabilities(outputs, kind \\ :auto) do
+    if kind == :probs or (kind == :auto and inside?(known(outputs))),
+      do: outputs,
+      else: Nx.sigmoid(outputs)
+  end
+
+  defp known(outputs), do: Nx.select(Nx.is_nan(outputs), 0.5, outputs)
 
   defp inside?(t) do
     [low, high] = [Nx.reduce_min(t), Nx.reduce_max(t)] |> Enum.map(&Nx.to_number/1)

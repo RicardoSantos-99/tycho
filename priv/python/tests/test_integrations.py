@@ -250,6 +250,19 @@ class LightningTest(unittest.TestCase):
         self.assertEqual((sent[1]["task"], sent[1]["rows"]), ("regression", 64))
         self.assertAlmostEqual(array.array("f", sent[1]["outputs"])[5], float(out[5]), 5)
 
+        # Several labels a row: the probability of each on its own.
+        many = torch.stack([y, x[:, 1] > 0, x[:, 2] > 1], 1).float()
+        sent, epochs, logits = fit(lambda out, _: {"logits": out}, many, 3, classes=list("abc"))
+        self.assertEqual((sent[1]["task"], sent[1]["shape"]), ("labels", [64, 3]))
+        self.assertEqual(sent[0]["classes"], ["a", "b", "c"])
+        self.assertEqual(list(map(ord, sent[1]["y"])), many.int().flatten().tolist())
+        for a, b in zip(array.array("f", sent[1]["outputs"]), logits.sigmoid().flatten().tolist()):
+            self.assertAlmostEqual(a, b, 5)
+        said = logits >= 0
+        f1 = 2 * float((said * many).sum()) / float(said.sum() + many.sum())
+        self.assertAlmostEqual(epochs[1][0]["validation_f1"], f1, 6)
+        self.assertNotIn("validation_accuracy", epochs[1][0])
+
         # An answer for each token, when it is returned with its labels: of all the batches.
         def tokens(out, _):
             out = out.reshape(-1, 3, 2)
@@ -672,8 +685,11 @@ class HuggingFaceTest(unittest.TestCase):
 
             def forward(self, x, labels=None):
                 out = self.net(x)
-                loss = (torch.nn.functional.cross_entropy(out, labels) if out.shape[1] > 1
-                        else torch.nn.functional.mse_loss(out, labels))
+                if labels.is_floating_point() and out.shape[1] > 1:
+                    loss = torch.nn.functional.binary_cross_entropy_with_logits(out, labels)
+                else:
+                    loss = (torch.nn.functional.cross_entropy(out, labels) if out.shape[1] > 1
+                            else torch.nn.functional.mse_loss(out, labels))
                 return {"loss": loss, "logits": out}
 
         x, numbers = data(64)
@@ -723,6 +739,26 @@ class HuggingFaceTest(unittest.TestCase):
         sent, _, out = train(numbers, 1)
         self.assertEqual((sent[1]["task"], sent[1]["rows"]), ("regression", 64))
         self.assertAlmostEqual(array.array("f", sent[1]["outputs"])[5], float(out[5]), 5)
+
+        # Several labels a row: the probability of each on its own.
+        many = torch.stack([y, x[:, 1] > 0, x[:, 2] > 1], 1).float()
+        config = Config()
+        config.id2label = dict(enumerate("abc"))
+        sent, epochs, logits = train(many, 3, config)
+        self.assertEqual((sent[1]["task"], sent[1]["shape"]), ("labels", [64, 3]))
+        self.assertEqual(sent[0]["classes"], ["a", "b", "c"])
+        self.assertEqual(list(map(ord, sent[1]["y"])), many.int().flatten().tolist())
+        for a, b in zip(array.array("f", sent[1]["outputs"]), logits.sigmoid().flatten().tolist()):
+            self.assertAlmostEqual(a, b, 5)
+        said = logits >= 0
+        f1 = 2 * float((said * many).sum()) / float(said.sum() + many.sum())
+        self.assertAlmostEqual(epochs[1][0]["validation_f1"], f1, 6)
+        self.assertNotIn("validation_accuracy", epochs[1][0])
+        # Told by the configuration, or by the labels being floats, with one in every row too.
+        one = torch.nn.functional.one_hot(y, 3).float()
+        self.assertEqual(train(one, 3, config)[0][1]["task"], "labels")
+        config.problem_type = "multi_label_classification"
+        self.assertEqual(train(one, 3, config)[0][1]["task"], "labels")
 
         # An answer for each token, of a model that classifies them: those of a language model,
         # with labels of the same shape, are of the next one.
