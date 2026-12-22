@@ -121,10 +121,22 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp loop(%{ref: ref, busy: busy} = s) do
       receive do
-        {:cast, message, key} -> s |> hold(message, key) |> thin() |> flush() |> loop()
-        {:handled, ^busy, ms} -> %{s | busy: nil} |> took(ms) |> thin() |> flush() |> loop()
-        {:release, from} -> s |> released(from) |> loop()
-        {:DOWN, ^ref, :process, _, _} -> :ok
+        # Nobody trains: the widget finishes when it is released.
+        {:cast, {:finish, from} = message, nil} when s.held ->
+          finished(from)
+          s |> hold(message, nil) |> loop()
+
+        {:cast, message, key} ->
+          s |> hold(message, key) |> thin() |> flush() |> loop()
+
+        {:handled, ^busy, ms} ->
+          %{s | busy: nil} |> took(ms) |> thin() |> flush() |> loop()
+
+        {:release, from} ->
+          s |> released(from) |> loop()
+
+        {:DOWN, ^ref, :process, _, _} ->
+          :ok
       end
     end
 
@@ -237,6 +249,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp bytes(%_{} = struct), do: struct |> Map.from_struct() |> bytes()
     defp bytes(%{} = map), do: map |> Map.values() |> Enum.map(&bytes/1) |> Enum.sum()
     defp bytes(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.map(&bytes/1) |> Enum.sum()
+    defp bytes(b) when is_binary(b), do: byte_size(b)
     defp bytes(_), do: 0
 
     @doc """

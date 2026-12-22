@@ -7,6 +7,7 @@ import sys
 # The package next to this folder, from wherever the tests are run.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import array
 import importlib.util
 import tempfile
 import time
@@ -182,6 +183,67 @@ class LightningTest(unittest.TestCase):
         self.assertAlmostEqual(first["layers"][0]["gradient"], rms, places=5)
         self.assertLessEqual(rms, 0.1001)
         self.assertGreater(first["layers"][0]["update"], 0)
+
+    def test_predictions(self):
+        import torch
+
+        try:
+            import lightning as L
+        except ImportError:
+            import pytorch_lightning as L
+        from tycho.lightning import TychoCallback
+
+        class Model(L.LightningModule):
+            def __init__(self, returns, out):
+                super().__init__()
+                self.net, self.returns = torch.nn.Linear(4, out), returns
+
+            def training_step(self, batch, _):
+                return self.net(batch[0]).pow(2).mean()
+
+            def validation_step(self, batch, _):
+                return self.returns(self.net(batch[0]), batch[1])
+
+            def configure_optimizers(self):
+                return torch.optim.SGD(self.parameters(), lr=0.05)
+
+        x, numbers = data(64)
+        y = (x[:, 0] > 0.9).long()
+        load = torch.utils.data.DataLoader
+
+        def fit(returns, y, out):
+            with tempfile.TemporaryDirectory() as d:
+                path, model = os.path.join(d, "lm.tycho"), Model(returns, out)
+                rows = torch.utils.data.TensorDataset(x, y)
+                L.Trainer(
+                    max_epochs=2, logger=False, enable_checkpointing=False, accelerator="cpu",
+                    enable_progress_bar=False, enable_model_summary=False,
+                    callbacks=[TychoCallback("lm", path=path, git=False)],
+                ).fit(model, load(rows, batch_size=16), load(rows, batch_size=20))
+                sent = [meta["predictions"] for _, meta in events(path, "predictions")]
+                return sent, events(path, "epoch"), model.net(x).detach()
+
+        # The rows of the check before the training are not among them.
+        sent, epochs, logits = fit(lambda out, _: {"logits": out}, y, 2)
+        self.assertEqual([p["shape"] for p in sent], [[64, 2]] * 2)
+        said = array.array("f", sent[1]["outputs"])
+        for a, b in zip(said, logits.softmax(1).flatten().tolist()):
+            self.assertAlmostEqual(a, b, 5)
+        right = float((logits.argmax(1) == y).float().mean())
+        self.assertAlmostEqual(epochs[1][0]["validation_accuracy"], right, 6)
+
+        sent, _, out = fit(lambda out, y: {"preds": out, "targets": y}, numbers, 1)
+        self.assertEqual((sent[1]["task"], sent[1]["rows"]), ("regression", 64))
+        self.assertAlmostEqual(array.array("f", sent[1]["outputs"])[5], float(out[5]), 5)
+
+        # The classes predicted, an answer for each position, or nothing: there is nothing to send.
+        for returns in (lambda out, _: {"preds": out.argmax(1)}, lambda out, _: None,
+                        lambda out, _: {"logits": out[:, :, None]}, lambda out, _: out.sum()):
+            self.assertEqual(fit(returns, y, 2)[0], [])
+        # And what breaks it does not stop the fit.
+        with self.assertWarnsRegex(RuntimeWarning, "are not sent: probs"):
+            sent, epochs, _ = fit(lambda out, _: {"probs": out * 100}, y, 2)
+        self.assertEqual((sent, len(epochs)), ([], 2))
 
     def test_what_if(self):
         # Asked as Tycho.WhatIf.ask/3 sends it: each branch a Trainer of its own,
@@ -480,6 +542,71 @@ class HuggingFaceTest(unittest.TestCase):
         total = sum(la["gradient"] ** 2 for la in first["layers"]) ** 0.5
         self.assertGreater(total, 0)
         self.assertLessEqual(total, 0.1001)
+
+    def test_predictions(self):
+        import torch
+        from transformers import Trainer, TrainingArguments
+
+        from tycho.hf import TychoCallback
+
+        class Rows(torch.utils.data.Dataset):
+            def __init__(self, x, y):
+                self.x, self.y = x, y
+
+            def __len__(self):
+                return len(self.x)
+
+            def __getitem__(self, i):
+                return {"x": self.x[i], "labels": self.y[i]}
+
+        class Config:
+            problem_type, id2label = None, {0: "low", 1: "high"}
+
+            def to_json_string(self):
+                return "{}"
+
+        class Model(torch.nn.Module):
+            def __init__(self, out):
+                super().__init__()
+                self.net = torch.nn.Linear(4, out)
+
+            def forward(self, x, labels=None):
+                out = self.net(x)
+                loss = (torch.nn.functional.cross_entropy(out, labels) if out.shape[1] > 1
+                        else torch.nn.functional.mse_loss(out, labels))
+                return {"loss": loss, "logits": out}
+
+        x, numbers = data(64)
+
+        def train(y, out, config=None):
+            with tempfile.TemporaryDirectory() as d:
+                path, model = os.path.join(d, "hf.tycho"), Model(out)
+                if config is not None:
+                    model.config = config
+                args = TrainingArguments(
+                    output_dir=d, num_train_epochs=2, per_device_train_batch_size=16,
+                    eval_strategy="epoch", save_strategy="no", report_to=[], use_cpu=True,
+                    disable_tqdm=True)
+                trainer = Trainer(
+                    model=model, args=args, train_dataset=Rows(x, y), eval_dataset=Rows(x, y),
+                    compute_metrics=lambda p: {"rows": len(p.label_ids)},
+                    callbacks=[TychoCallback("hf", path=path, git=False)])
+                trainer.train()
+                sent = [meta["predictions"] for _, meta in events(path, "predictions")]
+                return sent, events(path, "epoch"), model.net(x).detach()
+
+        y = (x[:, 0] > 0.9).long()
+        sent, epochs, logits = train(y, 2, Config())
+        self.assertEqual([p["shape"] for p in sent], [[64, 2]] * 2)
+        self.assertEqual(sent[0]["classes"], ["low", "high"])
+        for a, b in zip(array.array("f", sent[1]["outputs"]), logits.softmax(1).flatten().tolist()):
+            self.assertAlmostEqual(a, b, 5)
+        right = float((logits.argmax(1) == y).float().mean())
+        self.assertAlmostEqual(epochs[1][0]["validation_accuracy"], right, 6)
+
+        sent, _, out = train(numbers, 1)
+        self.assertEqual((sent[1]["task"], sent[1]["rows"]), ("regression", 64))
+        self.assertAlmostEqual(array.array("f", sent[1]["outputs"])[5], float(out[5]), 5)
 
     def test_what_if(self):
         # Each branch a Trainer of its own, resumed from a checkpoint of the training,

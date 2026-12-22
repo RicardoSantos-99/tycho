@@ -24,15 +24,19 @@ for epoch in range(5):
         loss = train_step(x, y)
         if not run.step(loss=loss):      # False once Stop is pressed
             break
-    run.epoch(validation_loss=evaluate(model))
+    logits, loss = evaluate(model)
+    run.predictions(y_val, logits=logits, inputs=x_val)   # for the confusion matrix and others
+    run.epoch(validation_loss=loss)
 run.done()
 ```
 
 In a notebook, `Tycho.Remote.tail("runs/mlp.tycho")` follows the recording as it grows, and
 the widgets draw it: the curves, where the time goes (waiting for data, the steps, the rest),
-the gradient of each layer, and the alerts (gradients that vanish or explode, a NaN,
-overfitting, a classifier that always gives the same class). `tycho.lightning.TychoCallback` and `tycho.hf.TychoCallback` do the
-same for Lightning and the Hugging Face Trainer.
+the gradient of each layer, the alerts (gradients that vanish or explode, a NaN, overfitting,
+a classifier that always gives the same class), and what the model gets wrong: the confusion
+matrix, the calibration, the threshold, the groups of rows it fails on, the labels that look
+wrong. `tycho.lightning.TychoCallback` and `tycho.hf.TychoCallback` do the same for Lightning
+and the Hugging Face Trainer.
 
 The guide, with breakpoints, what-if experiments and loss spikes from Python:
 [Can I watch a PyTorch training here?](https://hexdocs.pm/tycho/from_python.html)

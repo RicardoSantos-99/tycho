@@ -76,7 +76,8 @@ defmodule Tycho.Python do
             norm target prediction input n median_loss layers name
             modes min max held language timing steps compute data overhead first_step seconds rest
             params validation memory memory_of first_loss validation_parts baseline rows
-            accuracy positions gradient weight update frozen)a
+            accuracy positions gradient weight update frozen predictions task shape outputs y
+            inputs texts data classes features)a
 
   @advice [
     {"clip the gradients (Polaris.Updates.clip_by_global_norm)",

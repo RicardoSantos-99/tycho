@@ -11,8 +11,10 @@ be changed (the scheduler goes on from the new one). The options are those of
 `tycho.Run`.
 
 It also tells where the time goes, what gradient each layer gets and how much it changes,
-and, when `compute_metrics` gives an accuracy, whether it is better than that of always
-giving the most common class.
+and, of a Trainer with `compute_metrics`, the predictions of the evaluation, one answer for
+each row, as `Run.predictions` sends them: for the confusion matrix, the calibration and the
+other widgets that look at predictions, and to say whether the accuracy is better than that of
+always giving the most common class.
 
 Tycho can ask the training what if (the What if widget, a breakpoint of
 Tycho.Diagnosis): at the end of an epoch, each branch is a Trainer of its own (of the
@@ -35,6 +37,7 @@ import os
 import shutil
 import tempfile
 import warnings
+import zlib
 
 from transformers import PrinterCallback, ProgressCallback, Trainer, TrainerCallback
 
@@ -51,6 +54,7 @@ class TychoCallback(TrainerCallback):
         self.run = Run(name, **options)
         self._epoch_ended = False
         self._restore = None
+        self._said = None
 
     def on_train_begin(self, args, state, control, model=None, optimizer=None, lr_scheduler=None,
                        **kwargs):
@@ -58,7 +62,7 @@ class TychoCallback(TrainerCallback):
         trainer = _trainer()
         if trainer is not None:
             self.run._branches = lambda: _Branches(trainer)
-            self._count_labels(trainer)
+            self._listen(trainer)
         self.run.start(
             epochs=epochs,
             steps_per_epoch=steps,
@@ -76,19 +80,16 @@ class TychoCallback(TrainerCallback):
             model=model,
         )
 
-    def _count_labels(self, trainer):
-        # The labels of the evaluation only go through compute_metrics.
+    def _listen(self, trainer):
+        # The predictions of the evaluation only go through compute_metrics.
         measure = trainer.compute_metrics
         if measure is None:
             return
-        run = self.run
+        said = self._said = _Said(trainer.model)
 
         @functools.wraps(measure)
         def measured(prediction, *args, **kwargs):
-            if run._baseline is None:
-                labels = getattr(prediction, "label_ids", None)
-                if hasattr(labels, "shape"):
-                    run._baseline = Labels(labels).baseline()
+            said.add(prediction, self.run)
             return measure(prediction, *args, **kwargs)
 
         trainer.compute_metrics = measured
@@ -137,7 +138,64 @@ class TychoCallback(TrainerCallback):
     def _end_epoch(self, metrics):
         # Stopped here, the next on_step_end stops the Trainer.
         self._epoch_ended = False
+        if self._said is not None:
+            self._said.send(self.run)
         self.run.epoch(**metrics)
+        if self._said is not None:
+            self._said.last = None  # its branches are evaluated with the same compute_metrics
+
+
+class _Said:
+    """The predictions and the labels of the last evaluation of the epoch, as `compute_metrics`
+    got them."""
+
+    def __init__(self, model):
+        self.off, self.rows, self.last = False, None, None
+        config = getattr(model, "config", None)
+        self.problem = getattr(config, "problem_type", None)
+        names = getattr(config, "id2label", None) or {}
+        named = any(str(v) != "LABEL_%s" % k for k, v in names.items())
+        self.classes = [names[k] for k in sorted(names)] if named else None
+
+    def add(self, prediction, run):
+        said, labels = getattr(prediction, "predictions", None), getattr(prediction, "label_ids", None)
+        if not hasattr(labels, "shape"):
+            return
+        # The rows of the first evaluation: another (of a second dataset, of a test) is not of
+        # the training's epochs.
+        rows = (tuple(labels.shape), zlib.crc32(labels.tobytes()) if hasattr(labels, "tobytes") else 0)
+        if self.rows is None:
+            self.rows = rows
+            run._baseline = Labels(labels).baseline()
+        if self.off or rows != self.rows:
+            return
+        if isinstance(said, (tuple, list)):  # with the hidden states, or the attention
+            said = said[0] if len(said) > 0 else None
+        shape = getattr(said, "shape", ())
+        if getattr(getattr(said, "dtype", None), "kind", "") != "f" or len(shape) not in (1, 2):
+            self.off = True  # classes already, or an answer for each token
+            return
+        self.last = (labels, said)
+
+    def send(self, run):
+        last, self.last = self.last, None
+        if last is None or self.off:
+            return
+        labels, said = last
+        one = len(said.shape) == 1 or said.shape[1] == 1
+        if one and (self.problem == "regression" or labels.dtype.kind == "f"):
+            given = {"values": said}
+        elif self.problem in (None, "single_label_classification") and not one:
+            given = {"logits": said, "classes": self.classes}
+        else:
+            self.off = True
+            return
+        try:
+            run.predictions(labels, **given)
+        except (ValueError, TypeError) as error:
+            self.off = True
+            warnings.warn("Tycho: the predictions of the evaluation are not sent: %s" % error,
+                          RuntimeWarning, stacklevel=2)
 
 
 class _Branch(TychoCallback):
@@ -148,6 +206,7 @@ class _Branch(TychoCallback):
         self.run, self.variant, self.at, self.epochs = run, variant, at, epochs
         self._epoch_ended = False
         self._restore = None
+        self._said = None
         self.ended = 0
         self.history = []
 

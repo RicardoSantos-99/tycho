@@ -87,6 +87,7 @@ defmodule Tycho.MixProject do
           Tycho.Loop,
           Tycho.Flight,
           Tycho.Python,
+          Tycho.Predictions,
           Tycho.Remote,
           Tycho.Search,
           Tycho.Seeds,

@@ -157,6 +157,69 @@ defmodule Tycho.PythonTest do
     assert html =~ "Gradient flow" and html =~ "Performance"
   end
 
+  # A model of two classes that is wrong where the second column is above 1, and one of numbers.
+  @predicted """
+  import sys, random
+  sys.path.insert(0, sys.argv[1])
+  import tycho
+
+  random.seed(0)
+  x = [[random.gauss(0, 1), random.gauss(0, 1)] for _ in range(600)]
+  y = [int(a > 0) for a, _ in x]
+  for name in ("classes", "numbers"):
+      run = tycho.Run(name, path=sys.argv[2], git=False)
+      run.start(epochs=3)
+      for epoch in range(3):
+          said = [(-a if b > 1 else a) * (epoch + 1) for a, b in x]
+          kind = {"logits": said, "classes": ["no", "yes"]} if name == "classes" else {"values": said}
+          target = y if name == "classes" else [a for a, _ in x]
+          run.predictions(target, inputs=x, features=["age", "income"], **kind)
+          run.epoch(loss=1.0 / (epoch + 1))
+      run.done()
+  """
+
+  test "its predictions reach the panels, as it trains and from its recording", %{tmp_dir: dir} do
+    alias Tycho.Kino, as: K
+    path = Path.join(dir, "predicted.tycho")
+    script = Path.join(dir, "predicted.py")
+    File.write!(script, @predicted)
+
+    widgets = [
+      confusion: K.Confusion.new(id: :py_confusion, run: "classes"),
+      threshold: K.Threshold.new(id: :py_threshold, run: "classes"),
+      slices: K.Slices.new(id: :py_slices, run: "classes"),
+      examples: K.Examples.new(id: :py_examples, run: "classes"),
+      regression: K.Regression.new(id: :py_regression, run: "numbers")
+    ]
+
+    tail = Remote.tail(path, poll: 30, id: :python_predicted, from: :start)
+    assert {_, 0} = python([script, Python.path(), path])
+    assert_receive {:event, _, %{type: :done, run: "numbers"}}, 10_000
+    Remote.stop(tail)
+    Process.sleep(500)
+    shows = Map.new(widgets, fn {kind, w} -> {kind, connect(w)} end)
+    for {kind, _} <- widgets, do: Tycho.stop(:"py_#{kind}")
+
+    assert %{opts: %{classes: ["no", "yes"], inputs: ["age", "income"]}, history: [_, _, _]} =
+             shows.confusion
+
+    assert shows.threshold.sent == 1 and shows.regression.sent == 1
+    assert inspect(shows.slices, limit: :infinity) =~ "income ≥"
+    assert shows.examples.n == 600 and length(shows.examples.columns) == 3
+
+    [classes, numbers] = path |> Tycho.Runs.list() |> Enum.sort_by(& &1.name)
+    assert classes.metrics["validation_accuracy"] > 0.7
+
+    assert [:confusion, :calibration, :threshold, :slices, :examples] --
+             Tycho.Run.analyses(classes) == []
+
+    assert [:regression, :slices] -- Tycho.Run.analyses(numbers) == []
+    assert Tycho.Report.html(classes) =~ "The errors concentrate where income"
+
+    assert [_, _, %{epoch: 2, features: ["age", "income"]}] =
+             Tycho.Predictions.read(path, run: "numbers")
+  end
+
   # The examples of a training seen from Python: 6 of them, 3 classes, 5 epochs. Example
   # 0 is learned at once; 1 late; 2 is forgotten; 3 never learned; 4 always predicted as
   # another class with confidence (a wrong label); 5 is given as logits.

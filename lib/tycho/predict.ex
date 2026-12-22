@@ -25,7 +25,12 @@ defmodule Tycho.Predict do
   @batch 1024
   @percent "the probabilities of each row add up to 100: they are percentages. Divide them by 100"
 
-  def build(model, rows \\ nil) do
+  def build(model, rows \\ nil)
+
+  # Predicted where the training is: what comes in the place of the weights.
+  def build(%Tycho.Predictions.Sent{}, _rows), do: fn outputs, _x -> outputs end
+
+  def build(model, rows) do
     run = run(model, rows)
     kind = output_kind(model)
     fn params, x -> params |> run.(x) |> probabilities(kind) end
@@ -34,7 +39,10 @@ defmodule Tycho.Predict do
   @doc false
   # `fn params, x -> output end`, in batches, as the model gives it. `rows` are the indices
   # of the rows of `x` in the data they were taken from (all of it, without them).
-  def run(model, rows \\ nil) do
+  def run(model, rows \\ nil)
+  def run(%Tycho.Predictions.Sent{}, _rows), do: fn outputs, _x -> outputs end
+
+  def run(model, rows) do
     raw = raw(model)
 
     if is_function(raw, 3) do
@@ -68,6 +76,7 @@ defmodule Tycho.Predict do
   @doc false
   # How many numbers the model gives per row, or nil when that takes running it (a function,
   # several inputs).
+  def outputs(%Tycho.Predictions.Sent{outputs: k}, _x), do: k
   def outputs(%{layers: layers}, _x), do: List.last(layers).units
 
   def outputs(model, x) do
@@ -112,7 +121,10 @@ defmodule Tycho.Predict do
   @doc false
   # Does the model predict a number and not a class? One output, without a sigmoid, says it
   # when the targets are beyond 0 and 1, or when nothing is known of them.
-  def number?(model, x, y \\ nil) do
+  def number?(model, x, y \\ nil)
+  def number?(%Tycho.Predictions.Sent{task: task}, _x, _y), do: task == :regression
+
+  def number?(model, x, y) do
     cond do
       y && Nx.rank(y) > 1 && Nx.axis_size(y, Nx.rank(y) - 1) > 1 -> false
       y && binary?(y) -> false

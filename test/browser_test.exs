@@ -631,7 +631,7 @@ defmodule Tycho.BrowserTest do
                "Could not measure: the probabilities are not all numbers"
 
       assert says.(:threshold, page) =~ "Could not measure"
-      assert says.(:examples, page) =~ "Epochs 2 to 4 are left out: their predictions are not"
+      assert says.(:examples, page) =~ "Epochs 3 to 5 are left out: their predictions are not"
       assert says.(:sharpness, page) =~ "is not a number"
       refute says.(:sharpness, page) =~ "waiting for a run"
 
@@ -1576,6 +1576,77 @@ defmodule Tycho.BrowserTest do
     assert said.(:thinned, "last") =~ "a <b>, epoch 3: learning rate 0.01 → 0.001"
     assert said.(:other, "last") =~ ~s|metrics: ["accuracy", "loss"]|
     assert said.(:waiting, "last") =~ "Waiting for a training to start"
+  end
+
+  test "the predictions a training sends: open pages wait for them, and start again with others",
+       %{tmp_dir: dir} do
+    data = fn n, classes ->
+      {x, _} = Nx.Random.normal(Nx.Random.key(n), shape: {n, 3})
+      y = x[[.., 0]] |> Nx.greater(0) |> Nx.as_type(:s64)
+      sharp = Nx.multiply(x[[.., 0..0]], Nx.iota({1, classes}))
+      {x, y, &(sharp |> Nx.multiply(&1 + 1) |> Axon.Activations.softmax())}
+    end
+
+    names = [features: ["age", "a <b>", "c"]]
+
+    widgets = [
+      confusion: K.Confusion.new([id: {:sent, :confusion}, run: "sent"] ++ names),
+      calibration: K.Calibration.new(id: {:sent, :calibration}, run: "sent"),
+      threshold: K.Threshold.new(id: {:sent, :threshold}, run: "sent"),
+      slices: K.Slices.new([id: {:sent, :slices}, run: "sent"] ++ names),
+      regression: K.Regression.new([id: {:sent, :regression}, run: "numbers"] ++ names),
+      examples: K.Examples.new(id: {:sent, :examples}, run: "sent"),
+      never: K.Confusion.new(id: {:sent, :never}, run: "numbers")
+    ]
+
+    train = fn {x, y, said}, epochs ->
+      for run <- ["sent", "numbers"], do: Tycho.emit(%{}, %{type: :start, run: run})
+
+      for e <- 0..(epochs - 1) do
+        inputs = if e == 0, do: x
+        o = &[run: &1, epoch: e, inputs: inputs]
+        Tycho.Predictions.emit(said.(e), y, o.("sent"))
+        near = Nx.multiply(x[[.., 0]], 1 - 0.5 / (e + 1))
+        Tycho.Predictions.emit(near, x[[.., 0]], [task: :regression] ++ o.("numbers"))
+
+        for run <- ["sent", "numbers"],
+            do: Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: e})
+
+        Process.sleep(300)
+      end
+
+      for run <- ["sent", "numbers"], do: Tycho.emit(%{}, %{type: :done, run: run})
+    end
+
+    kinds = Map.new(widgets, fn {kind, w} -> {w.ref, kind} end)
+
+    for {name, trainings} <- [
+          waiting: [{data.(80, 2), 3}],
+          again: [{data.(90, 2), 1}, {data.(70, 2), 2}]
+        ] do
+      first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+      flush()
+      for {rows, epochs} <- trainings, do: train.(rows, epochs)
+      events = collect(kinds)
+      last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+      result = browse(dir, widgets, first, last, events)
+      assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+      said = &result["widgets"]["#{&1}-#{&2}"]["content"]
+
+      for {kind, _} <- widgets,
+          do: assert(said.(kind, "live") == said.(kind, "last"), "#{name}, #{kind}")
+
+      n = trainings |> List.last() |> elem(0) |> elem(0) |> Nx.axis_size(0)
+      assert said.(:confusion, "live") =~ "/#{n})"
+      assert said.(:calibration, "live") =~ "#{n} examples"
+      assert said.(:threshold, "live") =~ "of #{n} examples"
+      assert said.(:slices, "live") =~ "#{n} examples"
+      assert said.(:regression, "live") =~ "#{n} examples"
+      assert said.(:examples, "live") =~ "#{n} examples followed"
+      assert said.(:never, "live") =~ "these are numbers (values=)"
+    end
+
+    for {kind, _} <- widgets, do: Tycho.stop({:sent, kind})
   end
 
   # The page, in Chrome, as many times as needed: the widgets that ask their server for

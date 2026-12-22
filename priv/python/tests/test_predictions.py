@@ -1,0 +1,191 @@
+"""The predictions of a model for a fixed set of rows, as a run sends them."""
+
+import os
+import sys
+
+# The package next to this folder, from wherever the tests are run.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import array
+import importlib.util
+import math
+import tempfile
+import unittest
+import warnings
+
+from tycho import Run
+from tycho.etf import decode, read_frames
+from tycho.predictions import Predictions
+
+HAS_TORCH = importlib.util.find_spec("torch") is not None
+HAS_NUMPY = importlib.util.find_spec("numpy") is not None
+HAS_PANDAS = importlib.util.find_spec("pandas") is not None
+
+
+def floats(data, kind="f"):
+    a = array.array(kind)
+    a.frombytes(data)
+    if sys.byteorder != "little":
+        a.byteswap()
+    return a.tolist()
+
+
+def of(*args, **kwargs):
+    return Predictions().of(*args, **kwargs)[0]
+
+
+class OfTest(unittest.TestCase):
+    def test_probabilities_of_logits_and_of_a_sigmoid(self):
+        found, accuracy, baseline = Predictions().of([0, 1, 1], logits=[[2.0, 0.0], [0.0, 1.0], [3.0, 0.0]])
+        self.assertEqual((found["task"], found["shape"], found["rows"]), ("classification", [3, 2], 3))
+        self.assertAlmostEqual(floats(found["outputs"])[0], 1 / (1 + math.exp(-2)), 6)
+        self.assertEqual(floats(found["y"]), [0, 1, 1])
+        self.assertEqual(floats(found["index"], "i"), [0, 1, 2])
+        self.assertAlmostEqual(accuracy, 2 / 3)
+        self.assertEqual(baseline, {"rows": 3, "accuracy": 2 / 3})
+
+        found, accuracy, _ = Predictions().of([[0.0], [1.0]], logits=[[-800.0], [math.inf]])
+        self.assertEqual(floats(found["outputs"]), [0.0, 1.0])
+        self.assertEqual((found["shape"], accuracy), ([2, 1], 1.0))
+        # The cut of a probability is a half, that of a logit is 0.
+        self.assertEqual(Predictions().of([0, 1], probs=[0.4, 0.6])[1], 1.0)
+        self.assertEqual(Predictions().of([0, 1], logits=[0.4, 0.6])[1], 0.5)
+
+    def test_one_hot_labels_and_scores_that_do_not_add_up(self):
+        found = of([[1, 0], [0, 1]], probs=[[0.5, 0.5], [0.2, 0.2]])
+        self.assertEqual(floats(found["y"]), [0, 1])
+        self.assertEqual(floats(found["outputs"]), [0.5] * 4)
+
+    def test_what_is_not_a_number_is_told_as_it_is(self):
+        out = floats(of([0, 1], logits=[[math.nan, 1.0], [1.0, 1.0]])["outputs"])
+        self.assertTrue(math.isnan(out[0]) and math.isnan(out[1]))
+        self.assertEqual(out[2:], [0.5, 0.5])
+        self.assertEqual(floats(of([0.0], values=[1e300])["outputs"]), [math.inf])
+
+    def test_numbers(self):
+        found, accuracy, baseline = Predictions().of([[1.5], [2.0]], values=[1.0, 3.0], inputs=[4, 5])
+        self.assertEqual((found["task"], accuracy, baseline), ("regression", None, None))
+        self.assertEqual((floats(found["y"]), floats(found["outputs"])), ([1.5, 2.0], [1.0, 3.0]))
+        self.assertEqual((found["inputs"]["shape"], found["inputs"]["type"]), ([2, 1], "s32"))
+
+    def test_the_rows_are_spread_over_the_data(self):
+        y = [i % 3 for i in range(10001)]
+        index = floats(of(y, probs=[[0.2, 0.3, 0.5]] * len(y))["index"], "i")
+        self.assertEqual((len(index), index[0], index[-1]), (2000, 0, 10000))
+        self.assertEqual(sorted(set(index)), index)
+        # Those given of the data say where they are in it.
+        found = of([0, 1, 0], probs=[0.1] * 3, index=[5, 90, 7], samples=2)
+        self.assertEqual((floats(found["index"], "i"), found["rows"]), ([5, 7], 91))
+
+    def test_many_classes_take_fewer_rows_and_a_rare_one_more(self):
+        y = [0] * 3000
+        self.assertEqual(of(y, probs=[[1.0] + [0.0] * 499] * 3000)["shape"], [400, 500])
+        y = [int(i % 50 == 0) for i in range(30000)]
+        found = of(y, probs=[0.1] * 30000)
+        self.assertGreaterEqual(sum(floats(found["y"])), 250)
+        self.assertLessEqual(found["shape"][0], 20000)
+
+    def test_the_inputs_and_the_names_go_once(self):
+        sent = Predictions()
+        given = dict(probs=[0.1, 0.9], inputs=["one", "two"], classes={0: "no", 1: "yes"})
+        first = sent.of([0, 1], **given)[0]
+        self.assertEqual((first["texts"], first["classes"]), (["one", "two"], ["no", "yes"]))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            again = sent.of([0, 1], **given)[0]
+        self.assertFalse({"texts", "classes"} & set(again))
+        with self.assertWarnsRegex(RuntimeWarning, "not those of the epoch before"):
+            other = sent.of([1, 0], **given)[0]
+        self.assertIn("texts", other)
+        # As the strings of an Elixir cell come to a Python one.
+        found = of([0, 1], probs=[0.1, 0.9], inputs=["á".encode(), b"two"], classes=[b"no", b"yes"])
+        self.assertEqual((found["texts"], found["classes"]), (["á", "two"], ["no", "yes"]))
+
+    def test_what_is_wrong_is_said(self):
+        for words, args, kwargs in [
+            ("give probs=", ([0, 1],), {}),
+            ("give probs=", ([0],), dict(probs=[0.1], values=[1.0])),
+            ("2 rows of probs for 3 labels", ([0, 1, 1],), dict(probs=[0.1, 0.2])),
+            ("no rows", ([],), dict(probs=[])),
+            ("between 0 and 1", ([0, 1],), dict(probs=[-3.0, 2.0])),
+            ("label 5 out of the 2 classes", ([0, 5],), dict(probs=[[0.5, 0.5]] * 2)),
+            ("class indices", ([0.5, 1.0],), dict(probs=[0.1, 0.2])),
+            ("not one-hot", ([[1, 1], [0, 1]],), dict(probs=[[0.5, 0.5]] * 2)),
+            ("one answer for each row", ([0],), dict(probs=[[[0.5, 0.5]]])),
+            ("different sizes", ([0, 1],), dict(logits=[[1.0, 2.0], [1.0]])),
+            ("one number for each row", ([1.0],), dict(values=[[1.0, 2.0]])),
+            ("samples", ([0],), dict(probs=[0.1], samples=0)),
+            ("index: 1 rows", ([0, 1],), dict(probs=[0.1, 0.2], index=[3])),
+            ("inputs: 1 rows", ([0, 1],), dict(probs=[0.1, 0.2], inputs=[3])),
+        ]:
+            with self.subTest(words), self.assertRaisesRegex(ValueError, words):
+                of(*args, **kwargs)
+
+    @unittest.skipUnless(HAS_TORCH and HAS_NUMPY, "torch and NumPy are not installed")
+    def test_tensors_arrays_and_lists_say_the_same(self):
+        import torch
+
+        y, out = torch.randint(0, 4, (3000,)), torch.randn(3000, 4)
+        x = torch.randn(3000, 2)
+        of_lists = Predictions().of(y.tolist(), logits=out.tolist(), inputs=x.tolist())
+        for y, out, x in [(y, out, x), (y.numpy(), out.numpy(), x.numpy())]:
+            found, accuracy, baseline = Predictions().of(y, logits=out, inputs=x)
+            self.assertEqual((accuracy, baseline), of_lists[1:])
+            self.assertEqual(found, of_lists[0])
+        with torch.no_grad():
+            half = of([0, 1], logits=torch.ones(2, 2, dtype=torch.bfloat16))
+        self.assertEqual(floats(half["outputs"]), [0.5] * 4)
+
+    @unittest.skipUnless(HAS_NUMPY, "NumPy is not installed")
+    def test_images_go_small_with_their_channels_last(self):
+        import numpy as np
+
+        x = np.zeros((2000, 3, 64, 64), "float32")
+        x[:, 0] = 1.0
+        x[:, 1] = -1.0
+        inputs = of([0] * 2000, probs=[0.1] * 2000, inputs=x)["inputs"]
+        self.assertEqual((inputs["shape"], inputs["type"]), ([2000, 32, 32, 3], "u8"))
+        self.assertEqual(list(inputs["data"][:6]), [255, 0, 128] * 2)
+        self.assertLessEqual(len(inputs["data"]), 8_000_000)
+        with self.assertWarnsRegex(RuntimeWarning, "not shown"):
+            self.assertNotIn("inputs", of([0], probs=[0.1], inputs=np.zeros((1, 2, 3, 4, 5))))
+
+    @unittest.skipUnless(HAS_PANDAS, "pandas is not installed")
+    def test_a_table_of_pandas(self):
+        import pandas as pd
+
+        x = pd.DataFrame({"age": [30, None], "name": ["a", "b"], "member": [True, False]})
+        found = of(pd.Series([0, 1]), probs=pd.Series([0.1, 0.2]), inputs=x)
+        self.assertEqual((found["features"], found["inputs"]["shape"]), (["age", "member"], [2, 2]))
+        self.assertTrue(math.isnan(floats(found["inputs"]["data"])[2]))
+        self.assertNotIn("inputs", of([0, 1], probs=[0.1, 0.2], inputs=x[["name"]]))
+        self.assertEqual(of([0, 1], probs=[0.1, 0.2], inputs=x["name"])["texts"], ["a", "b"])
+
+
+class RunTest(unittest.TestCase):
+    def test_the_accuracy_of_the_epoch(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.tycho")
+            run = Run("r", path=path, git=False)
+            run.start(epochs=3)
+            run.predictions([0, 1, 1], probs=[0.1, 0.2, 0.9], inputs=[[1.0], [2.0], [3.0]])
+            run.epoch(loss=1.0)
+            run.predictions([0, 1, 1], probs=[0.1, 0.8, 0.9], inputs=[[1.0], [2.0], [3.0]])
+            run.epoch(loss=1.0, val_accuracy=0.5)
+            run.epoch(loss=1.0)
+            run.done()
+            frames, _ = read_frames(path, 0)
+            evs = [decode(f)[1:] for f in frames][1:]
+            sent = [(meta["epoch"], meta["predictions"]) for _, meta in evs if meta["type"] == "predictions"]
+            self.assertEqual([e for e, _ in sent], [0, 1])
+            self.assertEqual(sent[0][1]["inputs"]["shape"], [3, 1])
+            self.assertNotIn("inputs", sent[1][1])
+            epochs = [(m, meta) for m, meta in evs if meta["type"] == "epoch"]
+            self.assertAlmostEqual(epochs[0][0]["validation_accuracy"], 2 / 3)
+            self.assertEqual(epochs[1][0]["validation_accuracy"], 0.5)
+            self.assertNotIn("validation_accuracy", epochs[2][0])
+            self.assertEqual(epochs[0][1]["baseline"], {"rows": 3, "accuracy": 2 / 3})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -30,6 +30,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     use Kino.JS
     use Kino.JS.Live
+    use Tycho.Kino.Sent
     use Tycho.Kino.Assets, "slices.js"
 
     alias Tycho.Kino.Follow
@@ -37,6 +38,26 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @flush 250
 
+    @doc """
+    The widget without the model or the data: it draws the predictions that a training sends
+    by itself, from Python (`run.predictions`) or with `Tycho.Predictions.emit/3`. Options:
+    `:by`, `:features`, `:text`, `:classes`, `:discover`, `:error`, `:metric`,
+    `:min_size`, `:top`, `:inverse`, `:run` and `:id`, as in `new/4`.
+    """
+    def new(opts) when is_list(opts) do
+      Tycho.Args.options!(
+        opts,
+        ~w(by features text classes discover error metric min_size top inverse run id)a,
+        "Tycho.Kino.Slices.new/1"
+      )
+
+      Tycho.Kino.Sent.widget(__MODULE__, :any, opts, :tycho_slices, true)
+    end
+
+    @doc """
+    The predictions of `model` for the rows of `x`, with the weights of each epoch: see the
+    moduledoc.
+    """
     def new(model, x, y, opts \\ []) do
       Tycho.Args.options!(
         opts,
@@ -45,20 +66,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         "Tycho.Kino.Slices.new/4"
       )
 
-      model =
-        if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
-
-      {setup, xs} = Slices.prepare!(model, x, y, opts, "Tycho.Kino.Slices")
       id = Keyword.get(opts, :id, :tycho_slices)
-
-      widget =
-        Kino.JS.Live.new(__MODULE__, %{
-          setup: setup,
-          x: xs,
-          id: id,
-          predict: Slices.predictor(model, setup, opts)
-        })
-
+      widget = Kino.JS.Live.new(__MODULE__, setup(model, x, y, opts))
       relay = Tycho.Kino.Relay.start(widget)
 
       Tycho.listen(
@@ -84,6 +93,22 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       )
 
       widget
+    end
+
+    @doc false
+    def setup(model, x, y, opts) do
+      model =
+        if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
+
+      {setup, xs} = Slices.prepare!(model, x, y, opts, "Tycho.Kino.Slices")
+      id = Keyword.get(opts, :id, :tycho_slices)
+
+      %{
+        setup: setup,
+        x: xs,
+        id: id,
+        predict: Slices.predictor(model, setup, opts)
+      }
     end
 
     @impl true

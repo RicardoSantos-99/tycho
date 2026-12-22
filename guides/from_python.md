@@ -217,11 +217,62 @@ waits for at the end of an epoch (breakpoints, above). Afterwards the recording 
 like any other: `Tycho.Kino.Runs`, `Tycho.Report.write/3`, `Tycho.diagnose/2`.
 Both `path=` and `pid=` can be given.
 
+## The predictions: what it gets wrong, and where
+
+The widgets that look at predictions need no model here: `run.predictions` sends the answers
+to the validation rows, before the end of each epoch.
+
+```python
+for epoch in range(epochs):
+    ...                                 # the epoch's steps
+    with torch.no_grad():
+        logits = model(x_val)
+    run.predictions(y_val, logits=logits, inputs=x_val, classes=["cat", "dog", "bird"])
+    run.epoch(validation_loss=val_loss)
+```
+
+```elixir
+Tycho.Kino.Confusion.new(run: "resnet")
+Tycho.Kino.Calibration.new(run: "resnet")
+Tycho.Kino.Examples.new(run: "resnet")
+```
+
+* **Classes**: `logits=` or `probs=`, a column for each class or the one of a sigmoid. They
+  feed `Tycho.Kino.Confusion`, `Tycho.Kino.Calibration`, `Tycho.Kino.Slices`,
+  `Tycho.Kino.Examples` and, of two classes, `Tycho.Kino.Threshold` (a third one is asked for
+  with `class:`). The accuracy on all the rows is the epoch's `validation_accuracy`, unless
+  `run.epoch` is given one.
+* **Numbers**: `values=` what the model predicts, and the targets in place of the labels, both
+  in the unit to be read (undo the scaling first). They feed `Tycho.Kino.Regression` and
+  `Tycho.Kino.Slices`.
+* **The rows themselves**, `inputs=`: with them, a click on a cell of the confusion matrix
+  shows its rows, and Slices searches for where the model fails ("the errors concentrate where
+  age ≥ 63"). Rows of numbers, with the names of the columns in `features=` (a table of
+  pandas has them), images, or a list of texts. They are sent once, and take 8 MB at most:
+  large images are sent smaller.
+
+Give the same rows in the same order every time (a loader that does not shuffle). About 2000
+of them are sent, evenly spaced: fewer of hundreds of classes, more when one of two classes is
+rare, or as many as `samples=` says. For 5000 rows of 10 classes that took 12 ms an epoch.
+Lists, NumPy arrays and tensors on any device do.
+
+**The callbacks send them by themselves.** The Hugging Face Trainer's, when the Trainer has a
+`compute_metrics` (what it gets is what is sent, with the names of the model's `id2label`).
+Lightning's, when `validation_step` returns a dict with the `"logits"`, the `"probs"`, or the
+`"preds"` of a regression (`"labels"` or `"targets"` in it, or else those of the batch).
+Neither sends an answer for each token or pixel.
+
+A recording keeps the predictions, its report draws these panels, and `Tycho.Predictions.read/2`
+gives them back as tensors, for `Tycho.Calibration`, `Tycho.Threshold` and your own code. A loop
+in Elixir that does not go through `Tycho.Axon` sends the same with
+`Tycho.Predictions.emit/3`.
+
 ## The examples it gets wrong
 
-A classifier can say how it sees each example of a fixed sample, every epoch, and
-`Tycho.Kino.Examples` sorts them as it does for Axon models: suspect labels,
-never learned, forgotten, unstable, easy.
+`Tycho.Kino.Examples` follows each example over the epochs, and sorts them as it does for Axon
+models: suspect labels, never learned, forgotten, unstable, easy. It takes them from
+`run.predictions` (above), up to 1000 rows. To look for wrong labels among the rows it trains
+on, send a fixed sample of those too, and it follows them instead:
 
 ```python
 sample = torch.arange(0, len(x), 20)   # the same examples every epoch
@@ -386,11 +437,13 @@ epoch that showed the finding.
 
 ## What does not cross
 
-The weights stay in Python: the widgets that predict or look inside a model
-(Regression, Decision, Histograms, Landscape) need an Axon model or a
+The weights stay in Python: the widgets that look inside a model or predict other rows than
+those sent (Histograms, Embeddings, Decision, Landscape) need an Axon model or a
 `Tycho.Topology`. Sending tensors to Nx would cost a copy per epoch and Python's lock
 while it is made; it may come later. The gradients and the changes of the weights cross as
-two numbers a layer. The examples cross as their predictions only, the
+two numbers a layer. The validation rows cross once, when `run.predictions` is given them, and
+the model's answers to them at each epoch; the examples of `run.examples` as their
+predictions only, the
 experiments of `run.what_if` as their branches' metrics, and the loss spikes as their
 examples' shares (see above).
 

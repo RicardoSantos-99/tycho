@@ -95,6 +95,12 @@ defmodule Tycho.Examples do
   instead: the Python package's `Run.examples`, or `emit/3` from a loop without
   `Tycho.Axon`. `track/1` and `Tycho.Kino.Examples.new/1` follow those, with no
   model and no data: the examples and their labels come with the events.
+
+  A classifier that sends its predictions (`Tycho.Predictions`, `Run.predictions` in Python)
+  needs nothing more: its examples are up to 1000 of those rows. They are often of the
+  validation, which the training does not see: a wrong label is not learned by heart there, and
+  those of a class it does not know yet are never learned. A training that sends both has the
+  examples of `Run.examples`.
   """
 
   defmodule Tracker do
@@ -436,14 +442,15 @@ defmodule Tycho.Examples do
   @doc """
   Starts following the examples of the `:examples` events (see `emit/3`), for a training
   whose predictions are computed elsewhere: another framework, such as the Python
-  package's `Run.examples`, or a loop without `Tycho.Axon`. The examples and their
+  package's `Run.examples`, or a loop without `Tycho.Axon`; or, without them, of the
+  `:predictions` of a classifier (`Tycho.Predictions`). The examples and their
   labels come with the events; events about other examples than the ones followed so
   far, and a `:start` event, start over. Options: `:run`, `:id`.
   """
   def track(opts) when is_list(opts) do
     Tycho.Args.options!(opts, ~w(id run)a, "Tycho.Examples.track/1")
     id = Keyword.get(opts, :id, {__MODULE__, make_ref()})
-    empty = %{labels: [], indices: [], observations: []}
+    empty = %{labels: [], indices: [], observations: [], own: false}
     {:ok, agent} = Agent.start(fn -> empty end)
 
     Tycho.listen(
@@ -454,8 +461,21 @@ defmodule Tycho.Examples do
             Agent.update(agent, fn _ -> empty end)
 
           %{type: :examples} ->
-            with {labels, indices, obs} <- from_event(meta),
-                 do: Agent.update(agent, &add_event(&1, labels, indices, obs))
+            with {labels, indices, obs} <- from_event(meta) do
+              Agent.update(agent, fn s ->
+                if(s.own, do: s, else: empty)
+                |> add_event(labels, indices, obs)
+                |> Map.put(:own, true)
+              end)
+            end
+
+          %{type: :predictions} ->
+            with {labels, indices, obs, _} <- from_predictions(meta),
+                 do:
+                   Agent.update(
+                     agent,
+                     &if(&1.own, do: &1, else: add_event(&1, labels, indices, obs))
+                   )
 
           _ ->
             :ok
@@ -472,8 +492,8 @@ defmodule Tycho.Examples do
   def add_event(%{labels: labels, indices: indices} = s, labels, indices, obs),
     do: %{s | observations: [obs | s.observations]}
 
-  def add_event(_, labels, indices, obs),
-    do: %{labels: labels, indices: indices, observations: [obs]}
+  def add_event(s, labels, indices, obs),
+    do: %{s | labels: labels, indices: indices, observations: [obs]}
 
   @doc "The analysis so far (see `analyze/4`), with its options."
   def result(tracker, opts \\ [])
@@ -559,6 +579,39 @@ defmodule Tycho.Examples do
   end
 
   def from_event(_), do: nil
+
+  # As many as `track/4` follows, of the rows whose predictions were sent.
+  @of_predictions 1000
+
+  @doc false
+  # The same of a :predictions event, and what it says of the rows and of the classes
+  # (Tycho.Predictions); nil when they are not of classes, or not well formed.
+  def from_predictions(meta) do
+    case Tycho.Predictions.from_event!(meta) do
+      %{task: :classification} = sent ->
+        {[outputs, y], at} = Tycho.Args.sample([sent.outputs, sent.y], @of_predictions)
+        labels = Nx.to_flat_list(y)
+        obs = outputs |> observe(labels) |> Map.put(:epoch, sent.epoch)
+
+        pick = fn list ->
+          list = List.to_tuple(list)
+          Enum.map(at, &elem(list, &1))
+        end
+
+        {labels, pick.(sent.index), obs,
+         %{
+           inputs: sent.inputs && Nx.take(sent.inputs, Nx.tensor(at)),
+           texts: sent.texts && pick.(sent.texts),
+           classes: sent.classes,
+           features: sent.features
+         }}
+
+      _ ->
+        nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
 
   defp float(v) when is_number(v), do: v * 1.0
   # A margin of -inf (a probability of 0) comes as an atom from Python.

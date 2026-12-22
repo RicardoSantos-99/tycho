@@ -25,7 +25,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     `new/1`, without a model, follows the `:examples` events instead: the predictions
     are computed by the training itself, in another framework (the Python package's
     `Run.examples`) or in a loop that calls `Tycho.Examples.emit/3`. The examples and
-    their labels come with the events; there are no inputs to show.
+    their labels come with the events; there are no inputs to show. Of a classifier that sends
+    its predictions instead (`Run.predictions`, `Tycho.Predictions`), the examples are up to
+    1000 of those rows, shown with the inputs and the names that were sent.
 
     Options:
       * `:samples`: how many rows of `x` are followed (default 1000), evenly spaced;
@@ -56,7 +58,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @shown_features 8
 
     @doc """
-    The examples of the `:examples` events (see `Tycho.Examples.emit/3`), with no
+    The examples of the `:examples` events (see `Tycho.Examples.emit/3`), or else of the
+    `:predictions` of a classifier, with no
     model. Options: `:classes`, `:text` (a list: the rows of the events are looked up in it),
     `:confident`, `:easy`, `:run`, `:id`.
     """
@@ -100,7 +103,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         fn _measurements, meta ->
           case meta do
             %{type: type} when type in [:start, :done] -> follow(widget, meta, nil)
-            %{type: :examples} -> follow(widget, meta, meta)
+            %{type: type} when type in [:examples, :predictions] -> follow(widget, meta, meta)
             _ -> :ok
           end
         end,
@@ -250,6 +253,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          names: Map.get(opts, :names),
          text: Map.get(opts, :text),
          options: opts.analysis,
+         # Whether the examples followed are those of :examples events, which go before those
+         # of the predictions.
+         own: false,
          observations: [],
          pending: [],
          stats: nil,
@@ -265,6 +271,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @impl true
     def handle_connect(ctx) do
+      # What it shows is of every epoch there was, also of those not sent yet.
+      ctx = if ctx.assigns.scheduled, do: flush(ctx), else: ctx
       columns = ctx.assigns.observations |> Enum.reverse() |> Enum.map(&column/1)
 
       {:ok,
@@ -278,9 +286,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     @impl true
+    def handle_cast(
+          {:event, %{type: :predictions, run: run}, _, _},
+          %{assigns: %{own: true}} = ctx
+        )
+        when run == ctx.assigns.follow.run,
+        do: {:noreply, ctx}
+
     def handle_cast({:event, meta, pid, data}, ctx) do
       # What examples were seen in an epoch is that epoch, for which training it is.
-      seen = if meta.type == :examples, do: %{meta | type: :epoch}, else: meta
+      seen = if meta.type in [:examples, :predictions], do: %{meta | type: :epoch}, else: meta
 
       case Follow.event(ctx.assigns.follow, seen, pid) do
         {:leave, follow, nil} ->
@@ -306,6 +321,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
               follow: follow,
               left: nil,
               ended: nil,
+              own: false,
               observations: [],
               pending: [],
               stats: nil,
@@ -323,35 +339,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           ctx
 
         {labels, indices, obs} ->
-          a = ctx.assigns
+          ctx |> given(labels, indices, %{}) |> assign(own: true) |> add(obs)
+      end
+    end
 
-          ctx =
-            if labels == a.labels and indices == a.indices do
-              ctx
-            else
-              # Other examples than the ones followed so far: start over with these.
-              client = %{
-                a.client
-                | n: length(labels),
-                  labels: labels,
-                  indices: indices,
-                  texts: texts(a.text, indices),
-                  classes: classes(labels, a.names)
-              }
-
-              broadcast_event(ctx, "examples", client)
-
-              assign(ctx,
-                client: client,
-                labels: labels,
-                indices: indices,
-                observations: [],
-                pending: [],
-                stats: nil
-              )
-            end
-
-          add(ctx, obs)
+    defp take(ctx, %{type: :predictions}, meta) do
+      case Examples.from_predictions(meta) do
+        nil -> ctx
+        {labels, indices, obs, about} -> ctx |> given(labels, indices, about) |> add(obs)
       end
     end
 
@@ -369,8 +364,56 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp take(ctx, _meta, _data), do: ctx
 
+    # Other examples than the ones followed so far: it starts over with these.
+    defp given(%{assigns: %{labels: labels, indices: indices}} = ctx, labels, indices, about)
+         when not is_map_key(about, :inputs) or
+                (:erlang.map_get(:inputs, about) == nil and
+                   :erlang.map_get(:texts, about) == nil),
+         do: ctx
+
+    defp given(ctx, labels, indices, about) do
+      a = ctx.assigns
+      x = about[:inputs]
+      images = x && Tycho.Image.option(x, nil)
+      table = if x != nil and images == nil and Nx.rank(x) == 2, do: x
+      texts = if a.text, do: texts(a.text, indices), else: Text.for_client(about[:texts])
+
+      client = %{
+        a.client
+        | n: length(labels),
+          labels: labels,
+          indices: indices,
+          texts: texts,
+          images: images,
+          inputs: if(table, do: inputs(table), else: []),
+          features: if(table, do: features(table, about[:features]), else: []),
+          classes: classes(labels, a.names || about[:classes])
+      }
+
+      broadcast_event(ctx, "examples", client)
+
+      assign(ctx,
+        client: client,
+        labels: labels,
+        indices: indices,
+        observations: [],
+        pending: [],
+        stats: nil
+      )
+    end
+
     @impl true
-    def handle_info(:flush, ctx) do
+    def handle_info(:flush, %{assigns: %{scheduled: false}} = ctx), do: {:noreply, ctx}
+    def handle_info(:flush, ctx), do: {:noreply, flush(ctx)}
+
+    def handle_info({:tycho_select, row}, ctx) do
+      broadcast_event(ctx, "select", %{row: row})
+      {:noreply, ctx}
+    end
+
+    def handle_info(_msg, ctx), do: {:noreply, ctx}
+
+    defp flush(ctx) do
       a = ctx.assigns
       result = Examples.analyze(Enum.reverse(a.observations), a.labels, a.indices, a.options)
       stats = client_stats(result)
@@ -382,15 +425,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         error: a.error
       })
 
-      {:noreply, assign(ctx, pending: [], stats: stats, scheduled: false)}
+      assign(ctx, pending: [], stats: stats, scheduled: false)
     end
-
-    def handle_info({:tycho_select, row}, ctx) do
-      broadcast_event(ctx, "select", %{row: row})
-      {:noreply, ctx}
-    end
-
-    def handle_info(_msg, ctx), do: {:noreply, ctx}
 
     @impl true
     def handle_event("select", %{"row" => row}, ctx) do
@@ -414,13 +450,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       end
     end
 
+    # (Counted from 1, as everything a person reads.)
     defp left_out([epoch]),
       do:
-        "Epoch #{epoch} is left out: its predictions are not numbers (NaN). Did the training diverge?"
+        "Epoch #{number(epoch)} is left out: its predictions are not numbers (NaN). Did the training diverge?"
 
     defp left_out([first | _] = epochs),
       do:
-        "Epochs #{first} to #{List.last(epochs)} are left out: their predictions are not numbers (NaN). Did the training diverge?"
+        "Epochs #{number(first)} to #{number(List.last(epochs))} are left out: their predictions are not numbers (NaN). Did the training diverge?"
+
+    defp number(epoch), do: (epoch || 0) + 1
 
     defp fail(ctx, message) do
       broadcast_event(ctx, "error", %{message: message})

@@ -85,6 +85,21 @@ Tycho.Kino.Performance.new(run: "adam")
 Tycho.Kino.GradientFlow.new(run: "adam")
 ```
 
+And what it predicts for the validation districts, sent by the training at each epoch
+(`run.predictions`, below): how far off it is, and for which districts.
+
+```elixir
+columns =
+  ~w(longitude latitude age rooms bedrooms population households income) ++
+    ["within 1 h of the ocean", "inland", "island", "near the bay", "near the ocean"]
+
+Tycho.Kino.Regression.new(run: "adam", target: "value ($100k)")
+```
+
+```elixir
+Tycho.Kino.Slices.new(run: "adam")
+```
+
 The runs are also recorded, as any run of Tycho: the runs table and the HTML report
 read them afterwards.
 
@@ -97,8 +112,9 @@ Tycho.record(Path.join(dir, "python.tycho"), until: :stop)
 ## The training, in PyTorch
 
 A network with two hidden layers of 64 units on standardized inputs, written as usual
-in PyTorch. Three lines are Tycho's: the `Run` (given `tv`, the Elixir process
-above), `run.step` after each batch and `run.epoch` after each epoch. `run.step`
+in PyTorch. Four lines are Tycho's: the `Run` (given `tv`, the Elixir process
+above), `run.step` after each batch, and `run.predictions` and `run.epoch` after each epoch,
+the first with the districts as they were before they were standardized. `run.step`
 returns `False` once Stop is pressed, and waits while the run is paused. `model=` is what
 has the layers measured. (With a `DataLoader`, `for x, y in run.data(loader)` also tells the
 wait for data from the steps.)
@@ -136,7 +152,9 @@ def train(name, optimizer_for, epochs=30, batch=32):
             if not run.step(loss=loss):
                 break
         with torch.no_grad():
-            val_loss = torch.nn.functional.mse_loss(model(xv), yv)
+            predicted = model(xv)
+        run.predictions(yv, values=predicted, inputs=x_val, features=columns)
+        val_loss = torch.nn.functional.mse_loss(predicted, yv)
         if not run.epoch(validation_loss=val_loss):
             break
     run.done()

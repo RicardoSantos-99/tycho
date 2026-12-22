@@ -1,0 +1,327 @@
+defmodule Tycho.PredictionsTest do
+  use ExUnit.Case, async: false
+
+  import Kino.Test
+
+  alias Tycho.Kino.{Calibration, Confusion, Regression, Slices, Threshold}
+  alias Tycho.Predictions
+
+  setup :configure_livebook_bridge
+
+  @names ["age", "income", "height"]
+
+  defp x(n \\ 120), do: Nx.Random.key(3) |> Nx.Random.normal(shape: {n, 3}) |> elem(0)
+  defp y(x), do: Nx.greater(x[[.., 0]], 0) |> Nx.as_type(:s64)
+
+  # What a model of two classes says, better at each epoch, and wrong where the income is high.
+  defp probs(x, epoch) do
+    z = Nx.multiply(x[[.., 0]], epoch + 1)
+    z = Nx.select(Nx.greater(x[[.., 1]], 1), Nx.negate(z), z)
+    p = Nx.sigmoid(z)
+    Nx.stack([Nx.subtract(1, p), p], axis: 1)
+  end
+
+  defp train(run, x, y, send, epochs \\ 0..2) do
+    Tycho.emit(%{}, %{type: :start, run: run, epochs: 3, epoch: Enum.at(epochs, 0)})
+
+    for e <- epochs do
+      send.(x, y, e)
+
+      Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: e, params: %{e: Nx.tensor(e)}})
+    end
+
+    Tycho.emit(%{}, %{type: :done, run: run, status: :completed})
+  end
+
+  defp classes(run, opts \\ []) do
+    fn x, y, e ->
+      opts = if e == 0, do: opts, else: Keyword.drop(opts, [:inputs])
+      Predictions.emit(probs(x, e), y, [run: run, epoch: e] ++ opts)
+    end
+  end
+
+  defp numbers(run, opts \\ []) do
+    fn x, y, e ->
+      opts = if e == 0, do: opts, else: Keyword.drop(opts, [:inputs])
+      told = Nx.multiply(x[[.., 0]], e)
+      Predictions.emit(told, y, [run: run, epoch: e, task: :regression] ++ opts)
+    end
+  end
+
+  defp shows(widget, id) do
+    :sys.get_state(widget.pid)
+    Process.sleep(300)
+    Tycho.stop(id)
+    connect(widget, nil, 10_000)
+  end
+
+  describe "the widgets without the model show what they do with it" do
+    test "of classes" do
+      x = x()
+      y = y(x)
+      model = fn %{e: e}, x -> probs(x, Nx.to_number(e)) end
+      named = [classes: ["no", "yes"], run: "sent"]
+      table = [features: @names]
+
+      for {module, opts} <- [
+            {Confusion, named ++ table},
+            {Calibration, named},
+            {Threshold, named ++ [cost: {5, 1}]},
+            {Slices, named ++ table ++ [by: [:class, {:feature, "age"}]]}
+          ] do
+        with_it = module.new(model, x, y, [id: :with_it] ++ opts)
+        sent = module.new([id: :sent] ++ opts)
+        assert %{waiting: "Waiting for the predictions" <> _, sent: 0} = connect(sent)
+        train("sent", x, y, classes("sent", inputs: x))
+        expected = shows(with_it, :with_it)
+        {times, got} = Map.pop(shows(sent, :sent), :sent)
+        assert times == 1
+        assert got == expected, inspect(module)
+      end
+    end
+
+    test "of numbers" do
+      x = x()
+      y = x[[.., 0]]
+      model = fn %{e: e}, x -> Nx.multiply(x[[.., 0..0]], e) end
+
+      for {module, opts} <- [{Regression, target: "price"}, {Slices, []}] do
+        opts = [features: @names, run: "sent"] ++ opts
+        with_it = module.new(model, x, y, [id: :with_it] ++ opts)
+        sent = module.new([id: :sent] ++ opts)
+        train("sent", x, y, numbers("sent", inputs: x))
+        assert Map.delete(shows(sent, :sent), :sent) == shows(with_it, :with_it), inspect(module)
+      end
+    end
+  end
+
+  test "without the rows, each is told by its place in the data" do
+    x = x()
+    widget = Confusion.new(id: :no_inputs, run: "sent")
+    send = classes("sent", index: Enum.map(0..119, &(&1 * 10)), rows: 1200)
+    train("sent", x, y(x), send)
+    %{opts: client, history: history} = shows(widget, :no_inputs)
+    assert client.rows == 1200 and Enum.at(client.indices, 2) == 20
+    assert client.inputs == ["row"] and Enum.at(client.samples, 2) == [20.0]
+    assert length(history) == 3
+
+    # And there is nothing to search in that.
+    slices = Slices.new(id: :no_inputs, run: "sent")
+    train("sent", x, y(x), send)
+    assert %{searched: false, groupings: [%{name: "class"}]} = shows(slices, :no_inputs)
+  end
+
+  test "texts, and the names of the classes, from the training" do
+    x = x(4)
+
+    meta = %{
+      type: :predictions,
+      run: "sent",
+      epoch: 0,
+      predictions: %{
+        task: "classification",
+        shape: [4, 1],
+        outputs: <<0.9::float-32-little, 0.2::float-32-little, 0.8::float-32-little, 0::32>>,
+        y: <<1.0::float-32-little, 0::32, 0::32, 0::32>>,
+        index: <<0::32-little, 1::32-little, 2::32-little, 3::32-little>>,
+        rows: 4,
+        texts: ["good film", "bad film", "not good", "awful"],
+        classes: ["bad", "good"]
+      }
+    }
+
+    widget = Confusion.new(id: :texts, run: "sent")
+    Tycho.emit(%{}, meta)
+    %{opts: client} = shows(widget, :texts)
+    assert client.classes == ["bad", "good"] and client.texts |> hd() == "good film"
+    assert Nx.shape(x) == {4, 3}
+  end
+
+  test "other rows start the widget again, the same ones do not" do
+    widget = Confusion.new(id: :rows, run: "sent")
+    a = x(50)
+    b = x(60)
+    train("sent", a, y(a), classes("sent"))
+    train("sent", a, y(a), classes("sent"), 0..1)
+    Process.sleep(300)
+    assert %{sent: 1, history: [_, _]} = connect(widget)
+    train("sent", b, y(b), classes("sent"), 0..0)
+    assert %{sent: 2, opts: %{rows: 60}, history: [_]} = shows(widget, :rows)
+  end
+
+  test "another training at the same time is left out, and its rows with it" do
+    widget = Confusion.new(id: :two)
+    {a, b} = {x(50), x(60)}
+
+    me = self()
+
+    other =
+      spawn_link(fn ->
+        receive do: (:go -> :ok)
+        Tycho.emit(%{}, %{type: :start, run: "two"})
+        classes("two").(b, y(b), 0)
+        Tycho.emit(%{}, %{type: :epoch, run: "two", epoch: 0})
+        send(me, :gone)
+        receive do: (:end -> :ok)
+      end)
+
+    Tycho.emit(%{}, %{type: :start, run: "one"})
+    classes("one").(a, y(a), 0)
+    send(other, :go)
+    assert_receive :gone, 5000
+    classes("one").(a, y(a), 1)
+    assert %{opts: %{rows: 50}, sent: 1, history: [_, _], left: left} = shows(widget, :two)
+    assert left =~ "two"
+    send(other, :end)
+  end
+
+  test "it says why there is nothing to see" do
+    x = x()
+    regression = Regression.new(id: :why, run: "sent")
+    train("sent", x, y(x), classes("sent"))
+    assert %{waiting: "Epoch 3: these are probabilities" <> _} = shows(regression, :why)
+
+    confusion = Confusion.new(id: :why, run: "sent")
+    train("sent", x, y(x), numbers("sent"))
+    assert %{waiting: "Epoch 3: these are numbers" <> _} = shows(confusion, :why)
+
+    confusion = Confusion.new(id: :why, run: "sent")
+    train("sent", x, y(x), fn _, _, _ -> :ok end)
+    assert %{waiting: "sent ended, and sent no predictions" <> _} = shows(confusion, :why)
+
+    names = Confusion.new(id: :why, run: "sent", classes: ~w(a b c))
+    train("sent", x, y(x), classes("sent"), 0..0)
+    assert %{waiting: "Epoch 1: classes: has 3 names, the model 2 classes"} = shows(names, :why)
+  end
+
+  describe "the examples of a classifier's predictions" do
+    alias Tycho.Kino.Examples
+
+    test "are followed with their inputs and names" do
+      x = x(1500)
+      widget = Examples.new(id: :examples, run: "sent")
+      tracker = Tycho.Examples.track(run: "sent")
+      train("sent", x, y(x), classes("sent", inputs: x))
+      client = connect(widget, nil, 10_000)
+      Tycho.stop(:examples)
+      result = Tycho.Examples.result(tracker)
+      Tycho.Examples.stop(tracker)
+
+      # Evenly spaced, the last row among them, and what is worked out is of every epoch.
+      assert client.n == 1000 and List.last(client.indices) == 1499
+      assert length(client.columns) == 3 and client.stats.epochs == 3
+      assert length(client.inputs) == 1000 and client.features == ["x1", "x2", "x3"]
+      at = Enum.at(client.indices, 700)
+      assert_in_delta hd(Enum.at(client.inputs, 700)), Nx.to_number(x[at][0]), 0.001
+      assert client.labels == x |> y() |> Nx.take(Nx.tensor(client.indices)) |> Nx.to_flat_list()
+
+      # The same as those a model here would have, by category.
+      expected =
+        for(e <- 0..2, do: x |> probs(e) |> Tycho.Examples.observe(y(x)) |> Map.put(:epoch, e))
+        |> Enum.map(fn obs ->
+          Map.new(obs, fn
+            {:epoch, e} -> {:epoch, e}
+            {k, list} -> {k, Enum.map(client.indices, &Enum.at(list, &1))}
+          end)
+        end)
+        |> Tycho.Examples.analyze(client.labels, client.indices)
+
+      assert result.counts == expected.counts
+      assert client.stats.counts == Map.new(expected.counts, fn {k, v} -> {to_string(k), v} end)
+    end
+
+    test "are left for those of Examples.emit/3, when a training sends both" do
+      {x, few} = {x(200), x(50)}
+      widget = Examples.new(id: :examples, run: "sent")
+      tracker = Tycho.Examples.track(run: "sent")
+
+      both = fn x, y, e ->
+        if e != 1, do: classes("sent", inputs: x).(x, y, e)
+        Tycho.Examples.emit(probs(few, e), y(few), run: "sent", epoch: e)
+        if e == 1, do: classes("sent").(x, y, e)
+      end
+
+      train("sent", x, y(x), both)
+      client = connect(widget, nil, 10_000)
+      assert client.n == 50 and length(client.columns) == 3
+      assert length(Tycho.Examples.result(tracker).examples) == 50
+
+      # And taken again of the next training, which sends no others.
+      train("sent", x, y(x), classes("sent"))
+      client = connect(widget, nil, 10_000)
+      assert client.n == 200 and length(client.columns) == 3
+      assert length(Tycho.Examples.result(tracker).examples) == 200
+      Tycho.stop(:examples)
+      Tycho.Examples.stop(tracker)
+    end
+
+    test "are none of a model of numbers" do
+      x = x()
+      widget = Examples.new(id: :examples, run: "sent")
+      train("sent", x, y(x), numbers("sent"))
+      client = connect(widget, nil, 10_000)
+      Tycho.stop(:examples)
+      assert client.n == 0 and client.ended =~ "sent"
+    end
+  end
+
+  test "the options that need the data are refused" do
+    assert_raise ArgumentError, ~r/samples/, fn -> Confusion.new(samples: 10) end
+    assert_raise ArgumentError, ~r/cost/, fn -> Threshold.new(cost: 3) end
+  end
+
+  @tag :tmp_dir
+  test "a recording gives them back, and its report shows them", %{tmp_dir: dir} do
+    path = Path.join(dir, "sent.tycho")
+    recorder = Tycho.Recorder.start(path, id: :sent_rec, run: "sent")
+    x = x(400)
+    named = [index: Enum.to_list(0..399), inputs: x]
+    train("sent", x, y(x), classes("sent", named))
+    Tycho.Recorder.stop(recorder)
+
+    assert [%{epoch: 0}, %{epoch: 1}, %{epoch: 2} = last] = Predictions.read(path)
+    assert last.task == :classification and last.run == "sent" and last.rows == 400
+    assert Nx.to_binary(last.inputs) == Nx.to_binary(x)
+    assert Nx.to_flat_list(last.y) == Nx.to_flat_list(y(x))
+
+    assert Tycho.Calibration.measure(last.outputs, last.y).accuracy > 0.5
+
+    assert last.outputs
+           |> Nx.subtract(probs(x, 2))
+           |> Nx.abs()
+           |> Nx.reduce_max()
+           |> Nx.to_number() < 1.0e-6
+
+    assert Predictions.read(path, run: "other") == []
+
+    [run] = Tycho.Runs.list(path)
+
+    assert Enum.filter(
+             Tycho.Run.analyses(run),
+             &(&1 in ~w(confusion calibration threshold regression slices examples)a)
+           ) ==
+             ~w(confusion calibration threshold slices examples)a
+
+    # What the widgets find is for the report, and nobody else.
+    me = self()
+    :telemetry.attach(:sent_report, Tycho.event(), fn _, _, meta, _ -> send(me, meta) end, nil)
+    {took, _} = :timer.tc(fn -> Tycho.Report.write(run, Path.join(dir, "r.html")) end)
+    :telemetry.detach(:sent_report)
+    refute_received %{type: _}
+    assert took < 8_000_000
+    html = File.read!(Path.join(dir, "r.html"))
+    assert html =~ "The errors concentrate where feature 1"
+  end
+
+  test "what is not a prediction for each row is refused" do
+    refused = fn message, outputs, y, opts ->
+      assert_raise ArgumentError, message, fn -> Predictions.emit(outputs, y, opts) end
+    end
+
+    refused.(~r/3 rows/, Nx.iota({3, 2}), Nx.tensor([0, 1]), [])
+    refused.(~r/One answer per pixel/, Nx.iota({2, 3, 4, 4}), Nx.tensor([0, 1]), [])
+    refused.(~r/task:/, Nx.iota({2, 2}), Nx.tensor([0, 1]), task: :numbers)
+    refused.(~r/one number for each row/, Nx.iota({2, 2}), Nx.tensor([0, 1]), task: :regression)
+    refused.(~r/index:/, Nx.iota({2, 2}), Nx.tensor([0, 1]), index: [1])
+  end
+end

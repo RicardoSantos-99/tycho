@@ -34,6 +34,9 @@ defmodule Tycho.Diagnosis do
 
   @levels %{"critical" => 0, "warning" => 1, "info" => 2, "good" => 3}
 
+  # In the dictionary of a process: see reporting/2.
+  @to {__MODULE__, :to}
+
   @widgets %{
     "health" => Tycho.Kino.Health,
     "performance" => Tycho.Kino.Performance,
@@ -254,7 +257,7 @@ defmodule Tycho.Diagnosis do
               ":title and :detail, got: #{inspect(findings)}"
     end
 
-    Tycho.emit(%{}, %{
+    meta = %{
       type: :findings,
       source: to_string(source),
       key: opts[:key],
@@ -262,8 +265,34 @@ defmodule Tycho.Diagnosis do
       run: opts[:run],
       epoch: opts[:epoch],
       wait: opts[:wait] == true
-    })
+    }
+
+    case Process.get(@to) do
+      nil -> Tycho.emit(%{}, meta)
+      fun -> fun.(meta)
+    end
+
+    :ok
   end
+
+  @doc false
+  # Where the findings of the widgets made in `fun` go, instead of to every listener
+  # (`Tycho.Report`, which only looks at a recording). Each takes it to its own process.
+  def reporting(to, fun) do
+    Process.put(@to, to)
+
+    try do
+      fun.()
+    after
+      Process.delete(@to)
+    end
+  end
+
+  @doc false
+  def reports_to, do: Process.get(@to)
+  @doc false
+  def report_to(nil), do: :ok
+  def report_to(fun), do: Process.put(@to, fun)
 
   ## Findings that act
 

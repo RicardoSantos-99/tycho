@@ -273,6 +273,10 @@ defmodule Tycho.Args do
   defp rows(%Nx.Tensor{shape: {}}), do: 1
   defp rows(t), do: Nx.axis_size(t, 0)
 
+  @doc "How many rows the data has: more than `x`, when that is a sample of them."
+  def rows_of_data(_x, {:given, _indices, rows}), do: rows
+  def rows_of_data(x, _samples), do: rows(x)
+
   @doc "`count` row indices evenly spaced over `n` rows (all of them when `n <= count`)."
   def evenly(n, count) when n <= count, do: Enum.to_list(0..(n - 1)//1)
   def evenly(_n, count) when count <= 1, do: [0]
@@ -282,6 +286,9 @@ defmodule Tycho.Args do
   The same evenly spaced rows of each tensor (`nil` stays `nil`), and their indices:
   `{[x, y], indices}`. Sorted data (by class, by time) keeps every part.
   """
+  # The rows are a sample already, taken where the training is.
+  def sample(tensors, {:given, indices, _rows}), do: {tensors, indices}
+
   def sample([first | _] = tensors, count) do
     unless (is_integer(count) and count > 0) or count in [nil, :all, :infinity],
       do:

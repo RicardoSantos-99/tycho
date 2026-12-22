@@ -17,6 +17,7 @@ from .clock import Clock
 from .etf import Atom, decode, encode, ending, frame, read_frames
 from .labels import Labels
 from .layers import Layers, check_model
+from .predictions import Predictions
 from .state import State, check as _check_state, random_state, seed_all, set_random_state
 
 __all__ = ["Run", "metric_name"]
@@ -133,6 +134,8 @@ class Run:
         # Where the time goes, what each layer gets, and how often the most common class of
         # the validation rows is the answer.
         self._clock, self._layers, self._baseline = Clock(), None, None
+        # What was sent of the predictions, and how many of this epoch's are right.
+        self._predictions, self._accuracy = Predictions(), None
         self._device = None
         self._first_loss, self._rows = None, None
         # In a distributed training, how its processes agree on the step a request
@@ -235,6 +238,7 @@ class Run:
         self._device = _device(optimizer, model)
         self._clock.restart(self._device)
         self._first_loss = None
+        self._predictions, self._accuracy = Predictions(), None
         if validation_labels is not None:
             self._baseline = Labels(validation_labels).baseline()
         if model is not None and _is_first_process():
@@ -348,6 +352,9 @@ class Run:
         m = _metrics(metrics)
         if "loss" not in m and self._epoch_losses:
             m["loss"] = _mean(self._epoch_losses)
+        if self._accuracy is not None:
+            m.setdefault("validation_accuracy", self._accuracy)
+            self._accuracy = None
         meta = self._meta("epoch")
         if self._held:
             meta[_A("held")], self._held = self._held, 0.0
@@ -444,6 +451,50 @@ class Run:
         meta[_A("examples")] = {_A(k): v for k, v in ex.items()}
         self._emit({}, meta)
         return ex
+
+    def predictions(self, labels, probs=None, logits=None, values=None, index=None, inputs=None,
+                    samples=None, classes=None, features=None):
+        """What the model answers to the validation rows at this epoch, for the widgets that look
+        at predictions, made there without the model: `Tycho.Kino.Confusion`, `Calibration`,
+        `Threshold`, `Slices` and `Regression`. Call it before `epoch()`, with the same rows in
+        the same order at every epoch.
+
+        Of a classifier, `labels` (indices, or one-hot rows) and its `logits`, or `probs`, a
+        column for each class or the one of a sigmoid. Of a model that predicts a number,
+        `labels` are the targets, and `values` what it predicts. Lists, NumPy arrays or tensors.
+
+        `inputs`, the rows themselves, let the widgets show each one and tell in which of them
+        the model fails: rows of numbers (with the names of their columns in `features`, or a
+        table of pandas), images, or texts. `classes` are the names of the classes.
+
+        About 2000 rows are sent, evenly spaced (fewer of hundreds of classes, more when one of
+        two classes is rare), or as many as `samples` says; the inputs only once. `index` are the
+        rows of the data that these are, when they are not all of it.
+
+        The accuracy on all the rows is the epoch's `validation_accuracy`, unless `epoch()` is
+        given one, and is compared with that of always giving the most common class.
+
+        >>> import tempfile, os
+        >>> d = tempfile.mkdtemp()
+        >>> run = Run("doc", path=os.path.join(d, "doc.tycho"), git=False)
+        >>> run.predictions([0, 1, 1], probs=[[0.9, 0.1], [0.8, 0.2], [0.3, 0.7]])
+        >>> _ = run.epoch(loss=0.5)
+        >>> round(run._last_metrics["validation_accuracy"], 3)
+        0.667
+        >>> run.done()
+        """
+        if self._started is None:
+            self.start()
+        found, accuracy, baseline = self._predictions.of(
+            labels, probs, logits, values, index, inputs, samples, classes, features)
+        self._accuracy = accuracy
+        if baseline is not None:
+            self._baseline = baseline
+        if "inputs" in found:
+            found["inputs"] = _atoms(found["inputs"])
+        meta = self._meta("predictions")
+        meta[_A("predictions")] = _atoms(found)
+        self._emit({}, meta)
 
     def what_if(self, change, train=None, state=None, seeds=3, epochs=2, _asked=None):
         """What if the training changed here? `change` (a dict: `{"learning_rate": 3e-4}`)

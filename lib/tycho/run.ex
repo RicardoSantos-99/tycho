@@ -143,9 +143,22 @@ defmodule Tycho.Run do
       type == :change && :changes,
       Enum.any?(Map.keys(measurements), &String.starts_with?(to_string(&1), "validation_")) &&
         :validation
+      | predicted(meta)
     ]
     |> Enum.filter(& &1)
   end
+
+  # What the training sent of its predictions (Tycho.Predictions), and for which widgets.
+  defp predicted(%{type: :predictions, predictions: %{shape: [_, k]} = p}) do
+    [
+      if(p[:task] == "regression", do: :values, else: :classes),
+      (p[:task] != "regression" and k <= 2) && :two_classes,
+      (p[:inputs] || p[:texts]) && :inputs
+    ]
+  end
+
+  defp predicted(%{type: :examples}), do: [:examples]
+  defp predicted(_), do: []
 
   @doc false
   def count_params(%Nx.Tensor{} = t), do: Nx.size(t)
@@ -303,6 +316,12 @@ defmodule Tycho.Run do
       {:histograms, MapSet.member?(has, :params)},
       {:gradient_flow, MapSet.member?(has, :gradients) or MapSet.member?(has, :layers)},
       {:performance, MapSet.member?(has, :timing)},
+      {:confusion, MapSet.member?(has, :classes)},
+      {:calibration, MapSet.member?(has, :classes)},
+      {:threshold, MapSet.member?(has, :two_classes)},
+      {:regression, MapSet.member?(has, :values)},
+      {:slices, MapSet.member?(has, :inputs)},
+      {:examples, MapSet.member?(has, :examples) or MapSet.member?(has, :classes)},
       {:generations, MapSet.member?(has, :generations)},
       {:graph, (run.topology != nil or run.architecture != nil) and MapSet.member?(has, :params)}
     ]

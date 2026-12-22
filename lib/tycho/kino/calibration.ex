@@ -35,6 +35,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     use Kino.JS
     use Kino.JS.Live
+    use Tycho.Kino.Sent
     use Tycho.Kino.Assets, "calibration.js"
 
     alias Tycho.Calibration
@@ -43,6 +44,20 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @flush 200
     @max_classes 20
 
+    @doc """
+    The widget without the model or the data: it draws the predictions that a training sends
+    by itself, from Python (`run.predictions`) or with `Tycho.Predictions.emit/3`. Options:
+    `:bins`, `:classes`, `:class`, `:run` and `:id`, as in `new/4`.
+    """
+    def new(opts) when is_list(opts) do
+      Tycho.Args.options!(opts, ~w(bins classes class run id)a, "Tycho.Kino.Calibration.new/1")
+      Tycho.Kino.Sent.widget(__MODULE__, :classification, opts, :tycho_calibration, true)
+    end
+
+    @doc """
+    The predictions of `model` for the rows of `x`, with the weights of each epoch: see the
+    moduledoc.
+    """
     def new(model, x, y, opts \\ []) do
       Tycho.Args.options!(
         opts,
@@ -50,32 +65,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         "Tycho.Kino.Calibration.new/4"
       )
 
-      model =
-        if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
-
-      {xs, labels, indices, few} =
-        Calibration.prepare!(model, x, y, opts, "Tycho.Kino.Calibration")
-
       id = Keyword.get(opts, :id, :tycho_calibration)
-      names = opts[:classes]
-      class = opts[:class]
-
-      widget =
-        Kino.JS.Live.new(__MODULE__, %{
-          client: %{
-            n: length(labels),
-            bins: Keyword.get(opts, :bins, 15),
-            class: class,
-            classes: if(names, do: Enum.map(names, &to_string/1))
-          },
-          predict: Tycho.Predict.build(model, indices),
-          id: id,
-          x: xs,
-          labels: labels,
-          few: few,
-          opts: Keyword.take(opts, [:bins, :classes])
-        })
-
+      widget = Kino.JS.Live.new(__MODULE__, setup(model, x, y, opts))
       relay = Tycho.Kino.Relay.start(widget)
 
       Tycho.listen(
@@ -101,6 +92,34 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       )
 
       widget
+    end
+
+    @doc false
+    def setup(model, x, y, opts) do
+      model =
+        if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
+
+      {xs, labels, indices, few} =
+        Calibration.prepare!(model, x, y, opts, "Tycho.Kino.Calibration")
+
+      id = Keyword.get(opts, :id, :tycho_calibration)
+      names = opts[:classes]
+      class = opts[:class]
+
+      %{
+        client: %{
+          n: length(labels),
+          bins: Keyword.get(opts, :bins, 15),
+          class: class,
+          classes: if(names, do: Enum.map(names, &to_string/1))
+        },
+        predict: Tycho.Predict.build(model, indices),
+        id: id,
+        x: xs,
+        labels: labels,
+        few: few,
+        opts: Keyword.take(opts, [:bins, :classes])
+      }
     end
 
     @impl true

@@ -15,6 +15,11 @@ It also tells where the time goes, what gradient each layer gets and how much it
 and, from the labels of the validation batches, whether a classifier does better than always
 giving the most common class: a batch is `(inputs, labels)` or a dict with its `labels`.
 
+When `validation_step` returns a dict with the model's `"logits"` or `"probs"` (of classes), or
+its `"preds"` (numbers predicted), they are sent as `Run.predictions` does, for the widgets
+that look at predictions. Its `"labels"` (or `"targets"`) are the labels, or else those of the
+batch. The validation loader has to give the rows in the same order at every epoch.
+
 Tycho can ask the fit what if (the What if widget, a breakpoint of
 Tycho.Diagnosis): at the end of an epoch, each branch is a Trainer of its own, on a
 copy of the module, resumed from a checkpoint of the fit taken there (the module, the
@@ -56,7 +61,7 @@ class TychoCallback(Callback):
         self.run = Run(name, **options)
         _flight.options(_with_module(flight, object()))  # now rather than when it trains
         self.flight = flight
-        self._batch, self._stepped, self._labels = None, True, None
+        self._batch, self._stepped, self._labels, self._said = None, True, None, None
 
     def on_train_start(self, trainer, pl_module):
         hparams = dict(getattr(pl_module, "hparams", None) or {})
@@ -68,7 +73,7 @@ class TychoCallback(Callback):
         # Its processes may be this many batches apart (they meet at each optimizer step).
         self.run._lag = max(1, int(trainer.accumulate_grad_batches))
         self.run._clock.outside = True
-        self._labels = Labels()
+        self._labels, self._said = Labels(), _Said()
         self.run.start(
             epochs=(epochs - trainer.current_epoch
                     if epochs and epochs > trainer.current_epoch else None),
@@ -127,14 +132,20 @@ class TychoCallback(Callback):
                                 dataloader_idx=0):
         if self._labels is not None:
             self._labels.add(_targets(batch))
+        if self._said is not None and dataloader_idx == 0:
+            self._said.add(outputs, batch)
 
     def on_validation_end(self, trainer, pl_module):
         self.run._clock.to("validation")
         if self._labels is not None:  # the same rows every time: counted once
             self.run._baseline, self._labels = self._labels.baseline(), None
+        if self._said is not None:
+            self._said.end()
 
     def on_train_epoch_end(self, trainer, pl_module):
         # Validation has run by now: its metrics are among the callback metrics.
+        if self._said is not None:
+            self._said.send(self.run)
         if not self.run.epoch(**_epoch_metrics(trainer)):
             trainer.should_stop = True
 
@@ -151,7 +162,7 @@ class _Branch(TychoCallback):
     def __init__(self, run, variant):
         Callback.__init__(self)
         self.run, self.variant, self.flight = run, variant, None
-        self._batch, self._stepped, self._labels = None, True, None
+        self._batch, self._stepped, self._labels, self._said = None, True, None, None
         self.history = []
 
     def _branch_from(self, trainer, pl_module, optimizers, schedulers):
@@ -236,6 +247,54 @@ def _with_module(flight, module):
     if isinstance(flight, dict) and flight.get("loss") is not None and flight.get("model") is None:
         return dict(flight, model=module)
     return flight
+
+
+class _Said:
+    """What `validation_step` returned of the last validation: the predictions of its rows."""
+
+    KINDS = {"logits": "logits", "probs": "probs", "probabilities": "probs", "preds": "values",
+             "predictions": "values"}
+    MOST = 20_000_000
+
+    def __init__(self):
+        self.off, self.kind, self.last = False, None, None
+        self.parts, self.size = [], 0
+
+    def add(self, outputs, batch):
+        if self.off or not isinstance(outputs, dict):
+            return
+        key = next((k for k in self.KINDS if hasattr(outputs.get(k), "detach")), None)
+        y = next((outputs[k] for k in ("labels", "label", "targets", "target", "y")
+                  if hasattr(outputs.get(k), "detach")), _targets(batch))
+        if key is None or not hasattr(y, "detach"):
+            return
+        said, y = outputs[key].detach(), y.detach()
+        self.size += said.numel()
+        # An answer for each row, and as many as fit in the memory without weighing on it. The
+        # classes predicted say too little: their probabilities are what is looked at.
+        if (said.ndim > 2 or y.ndim > 2 or not said.is_floating_point() or len(said) != len(y)
+                or self.size > self.MOST):
+            self.off, self.parts = True, []
+            return
+        self.kind = self.KINDS[key]
+        self.parts.append((said.float().cpu(), y.cpu()))
+
+    def end(self):
+        self.last, self.parts, self.size = self.parts, [], 0
+
+    def send(self, run):
+        parts, self.last = self.last, None
+        if self.off or not parts:
+            return
+        import torch
+
+        try:
+            run.predictions(torch.cat([y for _, y in parts]),
+                            **{self.kind: torch.cat([said for said, _ in parts])})
+        except (ValueError, TypeError, RuntimeError) as error:
+            self.off = True
+            warnings.warn("Tycho: the predictions of validation_step are not sent: %s" % error,
+                          RuntimeWarning, stacklevel=2)
 
 
 def _targets(batch):

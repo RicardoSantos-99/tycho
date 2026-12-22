@@ -15,7 +15,10 @@ defmodule Tycho.Report do
   analyses its events allow, drawn by the widgets themselves: `Tycho.Kino.Diagnosis`
   (everything found, the findings recorded by calibration, regression and slices included),
   `Tycho.Kino.Health`, `Tycho.Kino.Histograms` (when the weights were recorded),
-  `Tycho.Kino.GradientFlow`, `Tycho.Kino.Performance`, `Tycho.Kino.Generations`
+  `Tycho.Kino.GradientFlow`, `Tycho.Kino.Performance`, `Tycho.Kino.Generations`,
+  `Tycho.Kino.Confusion`, `Tycho.Kino.Threshold`, `Tycho.Kino.Calibration`,
+  `Tycho.Kino.Regression`, `Tycho.Kino.Slices` and `Tycho.Kino.Examples` (when the training
+  sent its predictions, see `Tycho.Predictions`),
   and `Tycho.Kino.Graph` (when the recording was given the model).
 
   The widgets are fed the run's events as in Livebook and the file keeps what they
@@ -35,7 +38,8 @@ defmodule Tycho.Report do
     * `:run`: the name of the run, when a file holds several (default: the last one);
     * `:title`: the report's title (default: the run's name);
     * `:analyses`: which widgets to include, from `:diagnosis`, `:health`, `:histograms`,
-      `:gradient_flow`, `:performance`, `:generations`, `:graph` (default: every one
+      `:gradient_flow`, `:performance`, `:confusion`, `:threshold`, `:calibration`,
+      `:regression`, `:slices`, `:examples`, `:generations`, `:graph` (default: every one
       the run has the events for);
     * `:smoothing`: of the curves by step, as in `Tycho.Kino.Compare`, from 0 (none) to
       below 1 (default 0.6);
@@ -51,6 +55,12 @@ defmodule Tycho.Report do
   @widgets [
     diagnosis: {Tycho.Kino.Diagnosis, "Diagnosis"},
     health: {Tycho.Kino.Health, "Training health"},
+    confusion: {Tycho.Kino.Confusion, "Confusion matrix"},
+    threshold: {Tycho.Kino.Threshold, "Threshold"},
+    calibration: {Tycho.Kino.Calibration, "Calibration"},
+    regression: {Tycho.Kino.Regression, "Predicted and actual values"},
+    slices: {Tycho.Kino.Slices, "Where it fails"},
+    examples: {Tycho.Kino.Examples, "The examples, one by one"},
     performance: {Tycho.Kino.Performance, "Performance"},
     histograms: {Tycho.Kino.Histograms, "Weights"},
     gradient_flow: {Tycho.Kino.GradientFlow, "Gradient flow"},
@@ -249,6 +259,12 @@ defmodule Tycho.Report do
     as = "tycho report #{System.unique_integer([:positive])}"
     base = {__MODULE__, make_ref()}
 
+    # What they find in the predictions is for the report's own diagnosis, unless it was found,
+    # and recorded, while it trained.
+    findings = fn meta ->
+      if :findings not in run.has, do: tell(handlers(base), %{}, Map.put(meta, :run, as))
+    end
+
     # What goes through a relay (the weights of each epoch) is held there, and thinned the
     # same way every time, until the whole run was fed.
     {widgets, relays} =
@@ -258,7 +274,7 @@ defmodule Tycho.Report do
             {module, _} = @widgets[kind]
             opts = [run: as, id: {base, kind}]
             args = if kind in @with_model, do: [Tycho.Run.model(run), opts], else: [opts]
-            {kind, apply(module, :new, args)}
+            {kind, Tycho.Diagnosis.reporting(findings, fn -> apply(module, :new, args) end)}
           end
         end,
         @epochs_shown
@@ -314,17 +330,21 @@ defmodule Tycho.Report do
   # through :telemetry, so that no other listener (a terminal, a widget in a notebook)
   # sees this replay.
   defp feed(run, as, base) do
-    handlers =
-      for %{id: {{^base, _}, _}} = h <- :telemetry.list_handlers([]), do: h
+    handlers = handlers(base)
 
     run.path
     |> Recorder.stream(session: run.session)
     |> Stream.filter(fn {_, _, meta} -> Map.get(meta, :run) == run.name end)
     |> Enum.each(fn {_, m, meta} ->
-      meta = Map.put(meta, :run, as)
-      for h <- handlers, do: h.function.(h.event_name, m, meta, h.config)
+      tell(handlers, m, Map.put(meta, :run, as))
     end)
   end
+
+  defp handlers(base),
+    do: for(%{id: {{^base, _}, _}} = h <- :telemetry.list_handlers([]), do: h)
+
+  defp tell(handlers, m, meta),
+    do: for(h <- handlers, do: h.function.(h.event_name, m, meta, h.config))
 
   # What the widget sends a browser that connects to it. The listeners ran in this
   # process, so their messages to the widget are all before this one.
@@ -490,6 +510,8 @@ defmodule Tycho.Report do
         const queue = el.dataset.events ? read(el.dataset.events) : [];
         const ctx = {
           root: el,
+          // No server to ask.
+          offline: true,
           // As Livebook does, events that came before their handler are handed over as
           // soon as it is registered, inside init, in the order they were sent: from the
           // head of the queue, while the next one has a handler. The rest after init.

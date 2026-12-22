@@ -38,6 +38,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     use Kino.JS
     use Kino.JS.Live
+    use Tycho.Kino.Sent
     use Tycho.Kino.Assets, "threshold.js"
 
     alias Tycho.Kino.Follow
@@ -49,14 +50,60 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @enough 300
     @points 250
 
+    @doc """
+    The widget without the model or the data: it draws the predictions that a training sends
+    by itself, from Python (`run.predictions`) or with `Tycho.Predictions.emit/3`. Options: those
+    of `new/4`, but `:samples` (how many rows are sent is said there: of a rare class, more of
+    them).
+    """
+    def new(opts) when is_list(opts) do
+      Tycho.Args.options!(opts, ~w(class classes run id)a ++ @goals, "Tycho.Kino.Threshold.new/1")
+      goal!(opts)
+
+      Tycho.Kino.Sent.widget(__MODULE__, :classification, opts, :tycho_threshold, false)
+    end
+
+    @doc """
+    The predictions of `model` for the rows of `x`, with the weights of each epoch: see the
+    moduledoc.
+    """
     def new(model, x, y, opts \\ []) do
       Tycho.Args.options!(opts, ~w(class classes samples run id)a ++ @goals, @who)
 
-      goal =
-        case Keyword.take(opts, @goals) do
-          [] -> nil
-          given -> Threshold.goal!(given, @who)
-        end
+      widget = Kino.JS.Live.new(__MODULE__, setup(model, x, y, opts))
+      relay = Tycho.Kino.Relay.start(widget)
+
+      Tycho.listen(
+        Keyword.get(opts, :id, :tycho_threshold),
+        fn _measurements, meta ->
+          case meta do
+            %{type: type} when type in [:start, :done] ->
+              Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
+
+            %{type: :epoch, params: params} ->
+              message = {:event, brief(meta), self(), params}
+              Tycho.Kino.Relay.cast(relay, message, {:epoch, meta[:run], self()})
+
+            _ ->
+              :ok
+          end
+        end,
+        Tycho.Kino.Assets.listening(widget, opts)
+      )
+
+      widget
+    end
+
+    defp goal!(opts) do
+      case Keyword.take(opts, @goals) do
+        [] -> nil
+        given -> Threshold.goal!(given, @who)
+      end
+    end
+
+    @doc false
+    def setup(model, x, y, opts) do
+      goal = goal!(opts)
 
       model =
         if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
@@ -91,48 +138,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       count = length(labels)
       max_history = Tycho.History.budget(count + 3 * @points)
 
-      widget =
-        Kino.JS.Live.new(__MODULE__, %{
-          client: %{
-            n: count,
-            rows: n,
-            positives: positives,
-            class: name,
-            # What Tycho.Threshold.at/4 has to be told, when it is not class 1 of two.
-            index: if({class, classes(outputs, labels)} != {1, 2}, do: class),
-            others: others(opts[:classes], class, classes(outputs, labels)),
-            goal: goal && [elem(goal, 0), values(elem(goal, 1))],
-            max_history: max_history
-          },
-          goal: goal,
-          predict: Tycho.Predict.build(model, indices),
-          x: x,
-          labels: labels,
-          opts: [class: class, classes: opts[:classes]],
+      %{
+        client: %{
+          n: count,
+          rows: Tycho.Args.rows_of_data(x, opts[:samples]) |> max(n),
+          positives: positives,
+          class: name,
+          # What Tycho.Threshold.at/4 has to be told, when it is not class 1 of two.
+          index: if({class, classes(outputs, labels)} != {1, 2}, do: class),
+          others: others(opts[:classes], class, classes(outputs, labels)),
+          goal: goal && [elem(goal, 0), values(elem(goal, 1))],
           max_history: max_history
-        })
-
-      relay = Tycho.Kino.Relay.start(widget)
-
-      Tycho.listen(
-        Keyword.get(opts, :id, :tycho_threshold),
-        fn _measurements, meta ->
-          case meta do
-            %{type: type} when type in [:start, :done] ->
-              Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
-
-            %{type: :epoch, params: params} ->
-              message = {:event, brief(meta), self(), params}
-              Tycho.Kino.Relay.cast(relay, message, {:epoch, meta[:run], self()})
-
-            _ ->
-              :ok
-          end
-        end,
-        Tycho.Kino.Assets.listening(widget, opts)
-      )
-
-      widget
+        },
+        goal: goal,
+        predict: Tycho.Predict.build(model, indices),
+        x: x,
+        labels: labels,
+        opts: [class: class, classes: opts[:classes]],
+        max_history: max_history
+      }
     end
 
     # One column is that of the second of two classes.

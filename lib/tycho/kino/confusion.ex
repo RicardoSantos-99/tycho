@@ -44,6 +44,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     use Kino.JS
     use Kino.JS.Live
+    use Tycho.Kino.Sent
     use Tycho.Kino.Assets, "confusion.js"
 
     alias Tycho.Kino.Follow
@@ -53,6 +54,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     # not with all of them (confusion.js draws small cells past as many).
     @many 12
 
+    @doc """
+    The widget without the model or the data: it draws the predictions that a training sends
+    by itself, from Python (`run.predictions`) or with `Tycho.Predictions.emit/3`. Options:
+    `:classes`, `:features`, `:text`, `:image`, `:run` and `:id`, as in `new/4`.
+    """
+    def new(opts) when is_list(opts) do
+      Tycho.Args.options!(
+        opts,
+        ~w(classes features text image run id)a,
+        "Tycho.Kino.Confusion.new/1"
+      )
+
+      Tycho.Kino.Sent.widget(__MODULE__, :classification, opts, :tycho_confusion, false)
+    end
+
+    @doc """
+    The predictions of `model` for the rows of `x`, with the weights of each epoch: see the
+    moduledoc.
+    """
     def new(model, x, y, opts \\ []) do
       Tycho.Args.options!(
         opts,
@@ -60,53 +80,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         "Tycho.Kino.Confusion.new/4"
       )
 
-      model =
-        if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
-
-      x = Tycho.Args.tensor!(x, "x")
-      y = Tycho.Args.tensor!(y, "y")
-      Tycho.Args.same_rows!(x, y)
-      Tycho.Predict.check_input!(model, x)
-      Tycho.Predict.one_answer!(model, x, "Tycho.Kino.Confusion")
       id = Keyword.get(opts, :id, :tycho_confusion)
-      link = Tycho.Selection.link(x, opts)
-      samples = Keyword.get(opts, :samples, 2000)
-      n = Nx.axis_size(x, 0)
-      {[x, y], indices} = Tycho.Args.sample([x, y], samples)
-      text = Tycho.Text.rows!(opts[:text], x, indices, n, "Tycho.Kino.Confusion.new/4")
-      count = length(indices)
-      labels = Tycho.Examples.labels!(y, "Tycho.Kino.Confusion")
-      outputs = Tycho.Predict.outputs(model, x)
-      Tycho.Predict.check_classes!(labels, outputs, "Tycho.Kino.Confusion")
-      classes = Tycho.Args.class_names!(opts[:classes], outputs)
-      Tycho.Predict.check_columns!(y, outputs, "Tycho.Kino.Confusion")
-      flat = Nx.reshape(x, {count, :auto})
-      n_inputs = Nx.axis_size(flat, 1)
-
-      shown =
-        flat
-        |> Nx.slice_along_axis(0, min(n_inputs, @shown_inputs), axis: 1)
-        |> Nx.to_list()
-
-      widget =
-        Kino.JS.Live.new(__MODULE__, %{
-          client: %{
-            classes: classes,
-            inputs: features(opts[:features], x, n_inputs),
-            indices: indices,
-            rows: n,
-            samples: shown,
-            n_inputs: n_inputs,
-            images: Tycho.Image.option(x, opts[:image]),
-            labels: labels,
-            texts: Tycho.Text.for_client(text),
-            linked: link != nil
-          },
-          predict: Tycho.Predict.build(model, indices),
-          x: x,
-          link: link
-        })
-
+      widget = Kino.JS.Live.new(__MODULE__, setup(model, x, y, opts))
       relay = Tycho.Kino.Relay.start(widget)
 
       Tycho.listen(
@@ -127,6 +102,54 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       )
 
       widget
+    end
+
+    @doc false
+    def setup(model, x, y, opts) do
+      model =
+        if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
+
+      x = Tycho.Args.tensor!(x, "x")
+      y = Tycho.Args.tensor!(y, "y")
+      Tycho.Args.same_rows!(x, y)
+      Tycho.Predict.check_input!(model, x)
+      Tycho.Predict.one_answer!(model, x, "Tycho.Kino.Confusion")
+      link = Tycho.Selection.link(x, opts)
+      samples = Keyword.get(opts, :samples, 2000)
+      n = Tycho.Args.rows_of_data(x, samples)
+      {[x, y], indices} = Tycho.Args.sample([x, y], samples)
+      text = Tycho.Text.rows!(opts[:text], x, indices, n, "Tycho.Kino.Confusion.new/4")
+      count = length(indices)
+      labels = Tycho.Examples.labels!(y, "Tycho.Kino.Confusion")
+      outputs = Tycho.Predict.outputs(model, x)
+      Tycho.Predict.check_classes!(labels, outputs, "Tycho.Kino.Confusion")
+      classes = Tycho.Args.class_names!(opts[:classes], outputs)
+      Tycho.Predict.check_columns!(y, outputs, "Tycho.Kino.Confusion")
+      flat = Nx.reshape(x, {count, :auto})
+      n_inputs = Nx.axis_size(flat, 1)
+
+      shown =
+        flat
+        |> Nx.slice_along_axis(0, min(n_inputs, @shown_inputs), axis: 1)
+        |> Nx.to_list()
+
+      %{
+        client: %{
+          classes: classes,
+          inputs: features(opts[:features], x, n_inputs),
+          indices: indices,
+          rows: n,
+          samples: shown,
+          n_inputs: n_inputs,
+          images: Tycho.Image.option(x, opts[:image]),
+          labels: labels,
+          texts: Tycho.Text.for_client(text),
+          linked: link != nil
+        },
+        predict: Tycho.Predict.build(model, indices),
+        x: x,
+        link: link
+      }
     end
 
     defp brief(meta), do: Map.take(meta, [:type, :run, :epoch])

@@ -39,6 +39,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     use Kino.JS
     use Kino.JS.Live
+    use Tycho.Kino.Sent
     use Tycho.Kino.Assets, "regression.js"
 
     alias Tycho.{Regression, Text}
@@ -47,6 +48,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @flush 200
     @max_features 24
 
+    @doc """
+    The widget without the model or the data: it draws the predictions that a training sends
+    by itself, from Python (`run.predictions`) or with `Tycho.Predictions.emit/3`. Options:
+    `:inverse`, `:features`, `:text`, `:target`, `:run` and `:id`, as in `new/4`.
+    """
+    def new(opts) when is_list(opts) do
+      Tycho.Args.options!(
+        opts,
+        ~w(inverse features text target run id)a,
+        "Tycho.Kino.Regression.new/1"
+      )
+
+      Tycho.Kino.Sent.widget(__MODULE__, :regression, opts, :tycho_regression, true)
+    end
+
+    @doc """
+    The predictions of `model` for the rows of `x`, with the weights of each epoch: see the
+    moduledoc.
+    """
     def new(model, x, y, opts \\ []) do
       Tycho.Args.options!(
         opts,
@@ -55,33 +75,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       )
 
       id = Keyword.get(opts, :id, :tycho_regression)
-      link = Tycho.Selection.link(Tycho.Args.tensor!(x, "x"), opts)
-      {xs, setup} = Regression.prepare!(model, x, y, named(opts, Tycho.Args.tensor!(x, "x")))
-      %{targets: targets, indices: indices} = setup
-      n = x |> Tycho.Args.tensor!("x") |> Nx.axis_size(0)
-      text = Text.rows!(opts[:text], xs, indices, n, "Tycho.Kino.Regression.new/4")
-
-      client = %{
-        n: length(targets),
-        indices: indices,
-        targets: Enum.map(targets, &round_sig/1),
-        target: to_string(Keyword.get(opts, :target, "target")),
-        features: if(text, do: ["words"], else: features(xs, opts[:features])),
-        inputs: if(text, do: [Enum.map(text, &words/1)], else: inputs(xs)),
-        texts: Text.for_client(text),
-        linked: link != nil
-      }
-
-      widget =
-        Kino.JS.Live.new(__MODULE__, %{
-          client: client,
-          observe: Regression.observer(model, setup, opts, indices),
-          x: xs,
-          setup: setup,
-          id: id,
-          link: link
-        })
-
+      widget = Kino.JS.Live.new(__MODULE__, setup(model, x, y, opts))
       relay = Tycho.Kino.Relay.start(widget)
 
       Tycho.listen(
@@ -107,6 +101,36 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       )
 
       widget
+    end
+
+    @doc false
+    def setup(model, x, y, opts) do
+      id = Keyword.get(opts, :id, :tycho_regression)
+      link = Tycho.Selection.link(Tycho.Args.tensor!(x, "x"), opts)
+      {xs, setup} = Regression.prepare!(model, x, y, named(opts, Tycho.Args.tensor!(x, "x")))
+      %{targets: targets, indices: indices} = setup
+      n = x |> Tycho.Args.tensor!("x") |> Tycho.Args.rows_of_data(opts[:samples])
+      text = Text.rows!(opts[:text], xs, indices, n, "Tycho.Kino.Regression.new/4")
+
+      client = %{
+        n: length(targets),
+        indices: indices,
+        targets: Enum.map(targets, &round_sig/1),
+        target: to_string(Keyword.get(opts, :target, "target")),
+        features: if(text, do: ["words"], else: features(xs, opts[:features])),
+        inputs: if(text, do: [Enum.map(text, &words/1)], else: inputs(xs)),
+        texts: Text.for_client(text),
+        linked: link != nil
+      }
+
+      %{
+        client: client,
+        observe: Regression.observer(model, setup, opts, indices),
+        x: xs,
+        setup: setup,
+        id: id,
+        link: link
+      }
     end
 
     defp words(entry), do: entry |> Text.words() |> Text.count()

@@ -16,6 +16,9 @@ defmodule Tycho.Text do
   """
   def rows!(nil, _xs, _indices, _n, _who), do: nil
 
+  # Of the sample already, sent with the predictions.
+  def rows!({:rows, texts}, _xs, _indices, _n, who), do: Enum.map(texts, &entry!(&1, who))
+
   def rows!(fun, xs, _indices, _n, who) when is_function(fun, 1) do
     xs
     |> Nx.reshape({Nx.axis_size(xs, 0), :auto})

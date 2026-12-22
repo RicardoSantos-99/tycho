@@ -35,6 +35,21 @@
     always giving the most common class;
   * `run.epoch(validation_loss=losses)` takes the loss of each row, and draws their mean;
   * what the alerts and Performance advise names PyTorch's functions, not Axon's.
+* **The widgets that look at predictions work without the model**, on what the training itself
+  answers: `run.predictions(y_val, logits=..., inputs=x_val)` in Python (`values=` of a model
+  that predicts numbers), and by themselves the callbacks of Lightning (a `validation_step` that
+  returns its logits) and the Hugging Face Trainer (one with `compute_metrics`):
+  * `Tycho.Kino.Confusion`, `Calibration`, `Threshold`, `Slices` and `Regression` have a
+    `new/1`, with no model and no data, and `Tycho.Kino.Examples.new/1` takes its examples
+    from the same predictions when the training does not send any;
+  * the rows are sent once, as tables, images or texts, so that a click shows them and Slices
+    finds where the model fails;
+  * `Tycho.Predictions` sends the same from a loop in Elixir, and reads them back from a
+    recording. The report and the runs table open these panels for a run that has them, and the
+    report's diagnosis has what they find.
+* `Tycho.Kino.Examples` named the epochs left out for a NaN counting from 0, and a page opened
+  right after an epoch lacked its categories for a moment.
+* The labels under the curves of `Tycho.Kino.Threshold` overlapped near 0 and 1.
 * Epochs are counted from 1 in everything a person reads: the panels and their charts
   (Runs, Report, Flight, Health, Calibration, Slices, Regression, Threshold, Examples,
   Performance, Progress, Diagnosis, Fork, What if), the alerts, the findings and the log.
