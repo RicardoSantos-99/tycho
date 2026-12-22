@@ -111,6 +111,57 @@ defmodule Tycho.PredictionsTest do
     assert %{searched: false, groupings: [%{name: "class"}]} = shows(slices, :no_inputs)
   end
 
+  test "the rows may come at a later epoch than the names of the classes" do
+    x = x()
+    bytes = &(&1 |> Nx.as_type(:f32) |> Nx.to_binary())
+
+    # The names with the first epoch only, and the rows with the one of `at`.
+    send = fn at ->
+      fn x, y, e ->
+        sent = %{
+          task: "classification",
+          shape: [120, 2],
+          outputs: bytes.(probs(x, e)),
+          y: bytes.(y),
+          index: for(i <- 0..119, into: <<>>, do: <<i::32-little>>),
+          rows: 120
+        }
+
+        sent = if e == 0, do: Map.put(sent, :classes, ["no", "yes"]), else: sent
+        rows = %{inputs: %{shape: [120, 3], type: "f32", data: bytes.(x)}, features: @names}
+        sent = if e == at, do: Map.merge(sent, rows), else: sent
+        Tycho.emit(%{}, %{type: :predictions, run: "sent", epoch: e, predictions: sent})
+      end
+    end
+
+    for at <- [1, 2] do
+      confusion = Confusion.new(id: :later, run: "sent")
+      examples = Tycho.Kino.Examples.new(id: :later_examples, run: "sent")
+      train("sent", x, y(x), send.(at))
+
+      shown = shows(confusion, :later)
+      assert shown.opts.classes == ["no", "yes"]
+      assert shown.opts.inputs == @names
+
+      for {a, b} <- Enum.zip(hd(shown.opts.samples), Nx.to_list(x[0])),
+          do: assert_in_delta(a, b, 0.001)
+
+      assert Enum.map(shown.history, & &1.epoch) == [0, 1, 2]
+
+      shown = shows(examples, :later_examples)
+      assert Enum.map(shown.classes, & &1.name) == ["no", "yes"]
+      assert length(shown.inputs) == 120
+      assert Enum.map(shown.columns, & &1.epoch) == [0, 1, 2]
+    end
+
+    # Too late to go back to the first ones: those since, and never a part as if it were all.
+    confusion = Confusion.new(id: :later, run: "sent")
+    train("sent", x, y(x), send.(5), 0..6)
+    shown = shows(confusion, :later)
+    assert Enum.map(shown.history, & &1.epoch) == [5, 6]
+    assert shown.opts.inputs == @names
+  end
+
   test "texts, and the names of the classes, from the training" do
     x = x(4)
 

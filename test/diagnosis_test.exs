@@ -342,6 +342,42 @@ defmodule Tycho.Kino.DiagnosisTest do
     Tycho.stop(:diagnosis_widget)
   end
 
+  test "says that the images a training sends are scrambled" do
+    widget = Tycho.Kino.Diagnosis.new(run: "images", id: :diagnosis_images)
+    down = Nx.iota({20, 12, 16, 3}, axis: 1) |> Nx.divide(5) |> Nx.sin()
+    images = down |> Nx.add(Nx.iota({20, 12, 16, 3}, axis: 2) |> Nx.divide(4) |> Nx.cos())
+    # Python sends them with the channels last, whatever they were.
+    scrambled = images |> Nx.reshape({20, 3, 12, 16}) |> Nx.transpose(axes: [0, 2, 3, 1])
+
+    send = fn x ->
+      Tycho.emit(%{}, %{type: :start, run: "images", language: "python"})
+
+      Tycho.emit(%{}, %{
+        type: :predictions,
+        run: "images",
+        epoch: 0,
+        language: "python",
+        predictions: %{
+          inputs: %{
+            shape: Tuple.to_list(Nx.shape(x)),
+            type: "f32",
+            data: x |> Nx.as_type(:f32) |> Nx.to_binary()
+          }
+        }
+      })
+
+      Process.sleep(400)
+      connect(widget).findings
+    end
+
+    assert send.(images) == []
+    assert [%{id: "channels", level: "critical", source: "inputs"} = f] = send.(scrambled)
+    assert f.widget == "Tycho.Kino.Examples" and f.epoch == 0
+    assert f.hint =~ "x.reshape(-1, h, w, 3), and then .transpose(0, 3, 1, 2)"
+    assert send.(images) == []
+    Tycho.stop(:diagnosis_images)
+  end
+
   defp said(widget), do: for(f <- connect(widget).findings, do: f.title)
 
   defp check(title, opts),

@@ -1165,6 +1165,8 @@ defmodule Tycho.Health do
   defp falling?(%{epochs: epochs}) do
     case epochs |> Enum.take(-2) |> Enum.map(&elem(&1, 1)) do
       [before, last] when is_number(before) and is_number(last) -> last < 0.98 * before
+      # The first epoch has none before it: many steps from small random weights.
+      [last] when is_number(last) -> true
       _ -> false
     end
   end

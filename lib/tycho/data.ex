@@ -42,7 +42,9 @@ defmodule Tycho.Data do
       pixels as a whole, and test images on another scale (one side divided by 255);
     * **outliers**: the rows furthest from the others (for tables, the largest |z| of
       their values; for images, the distance to the mean image of their class);
-    * **images**: the mean image per class, and pixels outside 0 to 1;
+    * **images**: the mean image per class, pixels outside 0 to 1, and images in color whose
+      channels were read in the wrong order (a reshape where it takes a transpose), which
+      scrambles them and makes nothing fail;
     * **a numeric target** (regression: `y` holds numbers that are not a few class
       indices, or `task: :regression`): its distribution in train and test (statistics,
       histogram, the largest gap between the two: Kolmogorov-Smirnov), values far from
@@ -438,6 +440,7 @@ defmodule Tycho.Data do
       same_columns:
         if(image == nil and not tokens, do: same_columns(flat, raw, stats, names), else: []),
       means: image && class_means(flat, sample_labels || labels),
+      misread: image && Tycho.Image.misread(x, image),
       target: targets && target(targets, test_targets, flat, picked, names, image)
     }
 
@@ -1698,6 +1701,7 @@ defmodule Tycho.Data do
       &leakage_findings/1,
       &group_findings/1,
       &near_findings/1,
+      &List.wrap(&1[:misread]),
       &target_leak_findings/1,
       &bad_findings/1,
       &label_findings/1,

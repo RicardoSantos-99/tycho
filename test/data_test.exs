@@ -334,6 +334,36 @@ defmodule Tycho.DataTest do
     refute Data.check(Nx.concatenate([x, x[0..0]])).duplicates.by_chance
   end
 
+  test "images whose channels are read in the wrong order" do
+    key = Nx.Random.key(4)
+    {at, _} = Nx.Random.uniform(key, 0.0, 6.0, shape: {20, 1, 1, 3})
+    down = Nx.iota({20, 12, 16, 3}, axis: 1) |> Nx.divide(5)
+    across = Nx.iota({20, 12, 16, 3}, axis: 2) |> Nx.divide(4)
+    last = down |> Nx.add(at) |> Nx.sin() |> Nx.add(Nx.cos(Nx.add(across, at)))
+    first = Nx.transpose(last, axes: [0, 3, 1, 2])
+    found = &find(Data.check(&1), "channels")
+
+    for right <- [last, first, Nx.as_type(Nx.multiply(Nx.add(last, 2), 60), :u8)],
+        do: refute(found.(right))
+
+    assert %{level: "critical"} = f = found.(Nx.reshape(last, {20, 3, 12, 16}))
+    assert f.detail =~ "The shape says that the channels come first"
+    assert f.hint =~ "Nx.reshape({:auto, 12, 16, 3}) |> Nx.transpose(axes: [0, 3, 1, 2])"
+
+    assert f = found.(Nx.reshape(first, {20, 12, 16, 3}))
+    assert f.detail =~ "in the order of images with the channels first"
+    assert f.hint =~ "Nx.reshape({:auto, 3, 12, 16}) |> Nx.transpose(axes: [0, 2, 3, 1])"
+
+    # Rows of a file with the channels first, and image: that says they come last.
+    flat = Nx.reshape(first, {20, :auto})
+    assert find(Data.check(flat, image: {12, 16, 3}), "channels")
+
+    # Noise is as rough either way, and one channel has no order.
+    {noise, _} = Nx.Random.uniform(key, shape: {20, 3, 12, 16})
+    refute found.(noise)
+    refute found.(last[[.., .., .., 0..0]])
+  end
+
   test "images: scaled in one way or another, and not the same on the two sides" do
     {x, key} = Nx.Random.uniform(Nx.Random.key(5), shape: {120, 12, 12, 1})
     {xt, _} = Nx.Random.uniform(key, shape: {40, 12, 12, 1})

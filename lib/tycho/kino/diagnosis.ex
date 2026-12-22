@@ -71,7 +71,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
                 :exit, _ -> :ok
               end
 
-            type in [:start, :step, :epoch, :findings, :done] ->
+            type in [:start, :step, :epoch, :findings, :done] or
+                (type == :predictions and is_map(meta[:predictions][:inputs])) ->
               Kino.JS.Live.cast(widget, {:event, measurements, meta, self()})
 
             true ->

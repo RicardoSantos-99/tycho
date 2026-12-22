@@ -16,6 +16,11 @@ each row, as `Run.predictions` sends them: for the confusion matrix, the calibra
 other widgets that look at predictions, and to say whether the accuracy is better than that of
 always giving the most common class.
 
+With `TychoCallback(..., inputs=True)` the rows themselves go with them, once: the texts of the
+evaluation dataset (its column of text, or its tokens read back by the tokenizer of the Trainer or
+of its collator) or its images (`pixel_values`), so that a click in those widgets shows what the
+model got wrong. The recording, and a report made of it, then hold those rows: about 2000 of them.
+
 Tycho can ask the training what if (the What if widget, a breakpoint of
 Tycho.Diagnosis): at the end of an epoch, each branch is a Trainer of its own (of the
 training's class, with its arguments, datasets, collator and metrics), on a copy of the
@@ -42,6 +47,7 @@ import zlib
 from transformers import PrinterCallback, ProgressCallback, Trainer, TrainerCallback
 
 from .labels import Labels
+from .rows import asked, light, of_items, tokenizer
 from .run import Run, _numbers, _set_variant
 
 __all__ = ["TychoCallback"]
@@ -50,7 +56,8 @@ _SKIP = ("runtime", "samples_per_second", "steps_per_second", "epoch")
 
 
 class TychoCallback(TrainerCallback):
-    def __init__(self, name, **options):
+    def __init__(self, name, inputs=False, **options):
+        self.inputs = asked(inputs)
         self.run = Run(name, **options)
         self._epoch_ended = False
         self._restore = None
@@ -85,7 +92,7 @@ class TychoCallback(TrainerCallback):
         measure = trainer.compute_metrics
         if measure is None:
             return
-        said = self._said = _Said(trainer.model)
+        said = self._said = _Said(trainer.model, _Dataset(trainer) if self.inputs else None)
 
         @functools.wraps(measure)
         def measured(prediction, *args, **kwargs):
@@ -115,6 +122,8 @@ class TychoCallback(TrainerCallback):
         self._epoch_ended = True
 
     def on_evaluate(self, args, state, control, metrics=None, **kwargs):
+        if self.run._done:  # an evaluation of its own, after the training
+            return
         self.run._clock.to("validation")
         metrics = _numbers({k: v for k, v in (metrics or {}).items() if not k.endswith(_SKIP)})
         if self._epoch_ended:
@@ -149,8 +158,8 @@ class _Said:
     """The predictions and the labels of the last evaluation of the epoch, as `compute_metrics`
     got them."""
 
-    def __init__(self, model):
-        self.off, self.rows, self.last = False, None, None
+    def __init__(self, model, dataset=None):
+        self.off, self.rows, self.last, self.dataset = False, None, None, dataset
         config = getattr(model, "config", None)
         self.problem = getattr(config, "problem_type", None)
         names = getattr(config, "id2label", None) or {}
@@ -190,12 +199,67 @@ class _Said:
         else:
             self.off = True
             return
+        if self.dataset is not None:
+            given["inputs"] = functools.partial(self.dataset.rows, labels)
         try:
             run.predictions(labels, **given)
         except (ValueError, TypeError) as error:
             self.off = True
             warnings.warn("Tycho: the predictions of the evaluation are not sent: %s" % error,
                           RuntimeWarning, stacklevel=2)
+
+
+class _Dataset:
+    """The rows of the evaluation dataset, as the evaluation goes through them."""
+
+    def __init__(self, trainer):
+        self.trainer, self.over = trainer, False
+
+    def rows(self, labels, rows):
+        """These rows, or None; asked once."""
+        if self.over:
+            return None
+        self.over = True
+        found, why = None, None
+        try:
+            found, why = self._rows(labels, rows)
+        except Exception as error:  # the dataset is not ours: any error of its own
+            why = "%s: %s" % (type(error).__name__, error)
+        if found is None:
+            warnings.warn("Tycho: the rows of the evaluation are not sent: %s" % why,
+                          RuntimeWarning, stacklevel=2)
+        return found
+
+    def _rows(self, labels, rows):
+        t = self.trainer
+        data = t.eval_dataset
+        if isinstance(data, dict):  # several of them: the predictions are those of the first
+            data = next(iter(data.values()), None)
+        if not hasattr(data, "__getitem__") or not hasattr(data, "__len__"):
+            return None, "the dataset cannot be asked for one row"
+        if len(data) != len(labels):
+            return None, "%d rows in the dataset, for %d labels" % (len(data), len(labels))
+        if not hasattr(data[rows[0]], "keys"):
+            return None, "the rows of the dataset are not dicts"
+        items = [light(data[i]) for i in rows]
+        # An evaluation in another order (by length) would show each answer with another row.
+        key = next((k for k in list(t.label_names or []) + ["labels", "label", "label_ids"]
+                    if k in items[0]), None)
+        if key is None:
+            return None, "the rows of the dataset do not say their label"
+        if any(not _same(item[key], labels[i]) for item, i in zip(items, rows)):
+            return None, "the evaluation goes through the dataset in another order"
+        # `Trainer.tokenizer` before transformers 4.46, a warning after it.
+        makers = [getattr(t, "processing_class", None)
+                  if hasattr(type(t), "processing_class") or "processing_class" in vars(t)
+                  else getattr(t, "tokenizer", None), t.data_collator]
+        return of_items(items, tokenizer(*makers))
+
+
+def _same(a, b):
+    a, b = (v.tolist() if hasattr(v, "tolist") else v for v in (a, b))
+    return a == b or (isinstance(a, float) and isinstance(b, float)
+                      and math.isclose(a, b, rel_tol=1e-5, abs_tol=1e-7))
 
 
 class _Branch(TychoCallback):

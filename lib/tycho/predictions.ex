@@ -222,6 +222,24 @@ defmodule Tycho.Predictions do
   defp names([_ | _] = names, n) when n == nil or length(names) == n, do: names
   defp names(_, _), do: nil
 
+  @doc false
+  # What is wrong with the images of an event, or nil.
+  def misread(%{predictions: %{inputs: %{shape: [n | _]} = sent}} = meta) when is_integer(n) do
+    with %Nx.Tensor{} = x <- inputs(sent, n),
+         {h, w, 3, order} <- Tycho.Image.guess(x) do
+      # Python sends the images it was given with the channels first with them last: as they
+      # were, they may be either.
+      turned = if order == :last, do: Nx.transpose(x, axes: [0, 3, 1, 2])
+
+      Tycho.Image.misread(x, {h, w, 3, order}, meta[:language]) ||
+        (turned && Tycho.Image.misread(turned, {h, w, 3, :first}, meta[:language]))
+    else
+      _ -> nil
+    end
+  end
+
+  def misread(_), do: nil
+
   # The one column of a sigmoid, as the two classes there are.
   defp two(outputs) do
     if Nx.axis_size(outputs, 1) == 1,

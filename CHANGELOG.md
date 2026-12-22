@@ -44,10 +44,22 @@
     `new/1`, with no model and no data, and `Tycho.Kino.Examples.new/1` takes its examples
     from the same predictions when the training does not send any;
   * the rows are sent once, as tables, images or texts, so that a click shows them and Slices
-    finds where the model fails;
+    finds where the model fails. The callbacks send them when asked, with `inputs=True`: the texts
+    or the images of the validation set;
   * `Tycho.Predictions` sends the same from a loop in Elixir, and reads them back from a
     recording. The report and the runs table open these panels for a run that has them, and the
     report's diagnosis has what they find.
+* **Images whose channels were read in the wrong order are told**: a reshape where it takes a
+  transpose scrambles every picture, and nothing fails (a small ResNet still got 58% of CIFAR-10
+  right, and 80% once they were read as they are). `Tycho.Data.check/3` and `Tycho.Kino.Data` say it, and so does the diagnosis of a
+  training in Python that sends its images. In 800 batches of CIFAR-10 and DermaMNIST read wrong,
+  either way, it was told every time, and never in the same 800 read right.
+* The very large updates of a first epoch are no longer an alert of `Tycho.Health`: many steps
+  from small random weights change them by half, and there is no loss before it to compare with.
+* The long names of a transformer's layers ran over their charts in `Tycho.Kino.Histograms`.
+* `Tycho.Kino.Examples` says, of rows sent to be evaluated on, that most of its suspect labels
+  are mistakes of the model: it did not train on them.
+* Python: `trainer.evaluate()` after `trainer.train()` warned that Tycho's run was over.
 * `Tycho.Kino.Examples` named the epochs left out for a NaN counting from 0, and a page opened
   right after an epoch lacked its categories for a moment.
 * The labels under the curves of `Tycho.Kino.Threshold` overlapped near 0 and 1.

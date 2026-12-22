@@ -129,6 +129,81 @@ defmodule Tycho.Image do
     end
   end
 
+  # Numbers read to tell a layout, in 4 to 16 of the images.
+  @read 100_000
+
+  @doc false
+  # What is wrong with the way images in color were read, as a finding of a diagnosis, or nil:
+  # the numbers of a file with the channels last given a shape with them first (or the other
+  # way), with a reshape, where it takes a transpose. Pixels next to each other are alike in a
+  # picture: the same numbers in the other order are then much smoother. Of photos read right,
+  # the other order is rougher (2.1 to 2.3 times in sixteen of CIFAR-10, and never under 1.5 in
+  # one alone); read wrong, 0.33 to 0.41 times. Noise has no order: 1.
+  def misread(x, layout, language \\ nil)
+
+  def misread(x, {h, w, 3, order}, language) when min(h, w) >= 8 do
+    n = Nx.axis_size(x, 0)
+    count = (@read / (h * w * 3)) |> floor() |> max(4) |> min(16) |> min(n)
+    at = for i <- 0..(count - 1)//1, do: div(i * (n - 1), max(count - 1, 1))
+    rows = x |> Nx.take(Nx.tensor(at)) |> Nx.as_type(:f32) |> finite()
+    first = rows |> Nx.reshape({count, 3, h, w}) |> roughness(2)
+    last = rows |> Nx.reshape({count, h, w, 3}) |> roughness(1)
+    {given, other} = if order == :first, do: {first, last}, else: {last, first}
+
+    if count >= 4 and other < 0.7 * given, do: channels({h, w}, order, given / other, language)
+  end
+
+  def misread(_x, _layout, _language), do: nil
+
+  # How much a pixel differs from the next one, down (`axis`) and to the right.
+  defp roughness(x, axis) do
+    for a <- [axis, axis + 1], reduce: 0.0 do
+      sum ->
+        size = Nx.axis_size(x, a)
+
+        sum +
+          (Nx.slice_along_axis(x, 1, size - 1, axis: a)
+           |> Nx.subtract(Nx.slice_along_axis(x, 0, size - 1, axis: a))
+           |> Nx.abs()
+           |> Nx.mean()
+           |> Nx.to_number())
+    end
+  end
+
+  defp channels({h, w}, order, times, language) do
+    {is, was} = if order == :first, do: {"first", "last"}, else: {"last", "first"}
+
+    fix =
+      case {language, order} do
+        # h and w: Python makes large images smaller before it sends them.
+        {"python", :first} ->
+          "x.reshape(-1, h, w, 3), and then .transpose(0, 3, 1, 2) of an array, or " <>
+            ".permute(0, 3, 1, 2) of a tensor"
+
+        {"python", :last} ->
+          "x.reshape(-1, 3, h, w), and then .transpose(0, 2, 3, 1) of an array, or " <>
+            ".permute(0, 2, 3, 1) of a tensor"
+
+        {_, :first} ->
+          "x |> Nx.reshape({:auto, #{h}, #{w}, 3}) |> Nx.transpose(axes: [0, 3, 1, 2])"
+
+        {_, :last} ->
+          "x |> Nx.reshape({:auto, 3, #{h}, #{w}}) |> Nx.transpose(axes: [0, 2, 3, 1])"
+      end
+
+    %{
+      id: "channels",
+      level: "critical",
+      title: "The images are scrambled: their channels are read in the wrong order",
+      detail:
+        "The shape says that the channels come #{is}, and the numbers are in the order of images " <>
+          "with the channels #{was}: read so, a pixel is #{Float.round(times, 1)} times closer to " <>
+          "the ones next to it. The network sees stripes and not pictures, and still learns " <>
+          "something, so nothing fails.",
+      hint: "A reshape does not move the channels: #{fix}. Look at a few images afterwards."
+    }
+  end
+
   @doc false
   # The `:image` option of a widget: nil (images when x looks like images: one axis or
   # more besides the batch and the guess works), false (none), true (guess, or raise) or

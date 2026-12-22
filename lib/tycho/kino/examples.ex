@@ -82,7 +82,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         features: [],
         images: nil,
         texts: nil,
-        linked: false
+        linked: false,
+        evaluated: false
       }
 
       widget =
@@ -150,7 +151,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         features: features(x, opts[:features]),
         images: Tycho.Image.option(x, opts[:image]),
         texts: Text.for_client(text),
-        linked: link != nil
+        linked: link != nil,
+        evaluated: false
       }
 
       widget =
@@ -256,6 +258,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          # Whether the examples followed are those of :examples events, which go before those
          # of the predictions.
          own: false,
+         about: %{},
          observations: [],
          pending: [],
          stats: nil,
@@ -373,6 +376,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp given(ctx, labels, indices, about) do
       a = ctx.assigns
+      # The same ones, and what they are came later than the first of the epochs, or than the
+      # names of their classes: those stay.
+      same = a.labels == labels and a.indices == indices
+
+      about =
+        if same, do: Map.merge(a.about, about, fn _, old, new -> new || old end), else: about
+
+      observations = if same, do: a.observations, else: []
       x = about[:inputs]
       images = x && Tycho.Image.option(x, nil)
       table = if x != nil and images == nil and Nx.rank(x) == 2, do: x
@@ -381,6 +392,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       client = %{
         a.client
         | n: length(labels),
+          evaluated: about != %{},
           labels: labels,
           indices: indices,
           texts: texts,
@@ -394,10 +406,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       assign(ctx,
         client: client,
+        about: about,
         labels: labels,
         indices: indices,
-        observations: [],
-        pending: [],
+        observations: observations,
+        # The page starts over: it is sent all of them again.
+        pending: observations,
         stats: nil
       )
     end

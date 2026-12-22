@@ -107,6 +107,28 @@ defmodule Tycho.ReportTest do
     assert File.exists?(path)
   end
 
+  # A report has them all in one page, where the style of one would reach the others.
+  test "its widgets share no CSS class of their own" do
+    {:ok, source} = File.read("lib/tycho/report.ex")
+    kinds = Regex.scan(~r/^    (\w+): \{Tycho\.Kino\./m, source, capture: :all_but_first)
+    assert length(kinds) >= 13
+
+    classes =
+      for [kind] <- kinds,
+          js = File.read!("lib/tycho/kino/#{kind}.js"),
+          [class] <- Regex.scan(~r/\.(t[a-z]-[\w-]+)/, js, capture: :all_but_first),
+          not String.starts_with?(class, "tv-"),
+          uniq: true,
+          do: {class, kind}
+
+    shared =
+      classes
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.filter(&match?({_, [_, _ | _]}, &1))
+
+    assert length(classes) > 50 and shared == []
+  end
+
   test "the layers from the input side to the output, as the recorded model has them", %{
     tmp_dir: dir
   } do

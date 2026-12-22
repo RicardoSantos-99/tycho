@@ -25,6 +25,7 @@ class Predictions:
 
     def __init__(self):
         self.known, self.rows, self.given, self.warned = None, None, None, False
+        self.shown = False
 
     def of(self, labels, probs=None, logits=None, values=None, index=None, inputs=None,
            samples=None, classes=None, features=None):
@@ -83,11 +84,15 @@ class Predictions:
                 warnings.warn("Tycho: the rows of these predictions are not those of the epoch "
                               "before (a loader that shuffles?): give the same ones, in the same "
                               "order, for the epochs to be compared", RuntimeWarning, stacklevel=3)
-            self.given = sent
+            self.given, self.shown = sent, False
             names = _names(classes)
             if names and kind != "values":
                 found["classes"] = names
+        if inputs is not None and not self.shown:
+            if callable(inputs):
+                inputs, n, rows = inputs(list(rows)), len(rows), range(len(rows))
             if inputs is not None:
+                self.shown = True
                 found.update(_inputs(inputs, n, rows, features))
         return found, accuracy, baseline
 
@@ -288,7 +293,7 @@ def _inputs(x, n, rows, features):
         return {"texts": [_text(x[i])[:_TEXT] for i in rows]}
     if not isinstance(x, list) and getattr(getattr(x, "dtype", None), "kind", "") in ("O", "U", "S"):
         return {"texts": [_text(v)[:_TEXT] for v in _take(x, rows)]}
-    x = _take_rows(x, rows)
+    x = _take_rows(x, list(rows))
     shape = _shape(x)
     if len(shape) == 1:
         shape = shape + [1]

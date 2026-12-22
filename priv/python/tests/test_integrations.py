@@ -12,6 +12,7 @@ import importlib.util
 import tempfile
 import time
 import unittest
+import warnings
 
 from tycho import Atom
 from tycho.etf import decode, frame, read_frames
@@ -211,14 +212,14 @@ class LightningTest(unittest.TestCase):
         y = (x[:, 0] > 0.9).long()
         load = torch.utils.data.DataLoader
 
-        def fit(returns, y, out):
+        def fit(returns, y, out, **options):
             with tempfile.TemporaryDirectory() as d:
                 path, model = os.path.join(d, "lm.tycho"), Model(returns, out)
                 rows = torch.utils.data.TensorDataset(x, y)
                 L.Trainer(
                     max_epochs=2, logger=False, enable_checkpointing=False, accelerator="cpu",
                     enable_progress_bar=False, enable_model_summary=False,
-                    callbacks=[TychoCallback("lm", path=path, git=False)],
+                    callbacks=[TychoCallback("lm", path=path, git=False, **options)],
                 ).fit(model, load(rows, batch_size=16), load(rows, batch_size=20))
                 sent = [meta["predictions"] for _, meta in events(path, "predictions")]
                 return sent, events(path, "epoch"), model.net(x).detach()
@@ -231,6 +232,19 @@ class LightningTest(unittest.TestCase):
             self.assertAlmostEqual(a, b, 5)
         right = float((logits.argmax(1) == y).float().mean())
         self.assertAlmostEqual(epochs[1][0]["validation_accuracy"], right, 6)
+        self.assertFalse({"inputs", "classes"} & (set(sent[0]) | set(sent[1])))
+
+        # The rows only when asked for, once, and what validation_step gives itself.
+        logits = lambda out, _: {"logits": out}  # noqa: E731
+        sent, _, _ = fit(logits, y, 2, inputs=True, classes=["low", "high"], features=list("abcd"))
+        self.assertEqual(sent[0]["inputs"]["shape"], [64, 4])
+        self.assertEqual(sent[0]["inputs"]["data"], x.numpy().astype("<f4").tobytes())
+        self.assertEqual((sent[0]["classes"], sent[0]["features"]), (["low", "high"], list("abcd")))
+        self.assertNotIn("inputs", sent[1])
+        sent, _, _ = fit(lambda out, _: {"logits": out, "inputs": ["one"] * len(out)}, y, 2)
+        self.assertEqual(sent[0]["texts"], ["one"] * 64)
+        with self.assertRaisesRegex(ValueError, "inputs: True"):
+            TychoCallback("lm", inputs=x)
 
         sent, _, out = fit(lambda out, y: {"preds": out, "targets": y}, numbers, 1)
         self.assertEqual((sent[1]["task"], sent[1]["rows"]), ("regression", 64))
@@ -557,7 +571,23 @@ class HuggingFaceTest(unittest.TestCase):
                 return len(self.x)
 
             def __getitem__(self, i):
-                return {"x": self.x[i], "labels": self.y[i]}
+                return {"x": self.x[i], "labels": self.y[i], **self.more(i)}
+
+            def more(self, i):
+                return {}
+
+        class Texts(Rows):
+            def more(self, i):
+                return {"text": "row %d" % i}
+
+        class Turned(Rows):  # asked for the second time, by the callback, it gives another row
+            def __init__(self, x, y):
+                super().__init__(x, y)
+                self.times = [0] * len(x)
+
+            def __getitem__(self, i):
+                self.times[i] += 1
+                return super().__getitem__(63 - i if self.times[i] == 2 else i)
 
         class Config:
             problem_type, id2label = None, {0: "low", 1: "high"}
@@ -578,7 +608,7 @@ class HuggingFaceTest(unittest.TestCase):
 
         x, numbers = data(64)
 
-        def train(y, out, config=None):
+        def train(y, out, config=None, of=Rows, **options):
             with tempfile.TemporaryDirectory() as d:
                 path, model = os.path.join(d, "hf.tycho"), Model(out)
                 if config is not None:
@@ -588,10 +618,15 @@ class HuggingFaceTest(unittest.TestCase):
                     eval_strategy="epoch", save_strategy="no", report_to=[], use_cpu=True,
                     disable_tqdm=True)
                 trainer = Trainer(
-                    model=model, args=args, train_dataset=Rows(x, y), eval_dataset=Rows(x, y),
+                    model=model, args=args, train_dataset=Rows(x, y), eval_dataset=of(x, y),
+                    data_collator=lambda items: {k: torch.stack([i[k] for i in items])
+                                                 for k in ("x", "labels")},
                     compute_metrics=lambda p: {"rows": len(p.label_ids)},
-                    callbacks=[TychoCallback("hf", path=path, git=False)])
+                    callbacks=[TychoCallback("hf", path=path, git=False, **options)])
                 trainer.train()
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    trainer.evaluate()  # after the training: not of any epoch of it
                 sent = [meta["predictions"] for _, meta in events(path, "predictions")]
                 return sent, events(path, "epoch"), model.net(x).detach()
 
@@ -599,10 +634,21 @@ class HuggingFaceTest(unittest.TestCase):
         sent, epochs, logits = train(y, 2, Config())
         self.assertEqual([p["shape"] for p in sent], [[64, 2]] * 2)
         self.assertEqual(sent[0]["classes"], ["low", "high"])
+        self.assertNotIn("inputs", sent[0])
         for a, b in zip(array.array("f", sent[1]["outputs"]), logits.softmax(1).flatten().tolist()):
             self.assertAlmostEqual(a, b, 5)
         right = float((logits.argmax(1) == y).float().mean())
         self.assertAlmostEqual(epochs[1][0]["validation_accuracy"], right, 6)
+
+        # The rows of the dataset, when asked for, once; not when the labels say it is another.
+        sent, _, _ = train(y, 2, inputs=True)
+        self.assertEqual(sent[0]["inputs"]["data"], x.numpy().astype("<f4").tobytes())
+        self.assertNotIn("inputs", sent[1])
+        sent, _, _ = train(y, 2, of=Texts, inputs=True)
+        self.assertEqual(sent[0]["texts"], ["row %d" % i for i in range(64)])
+        with self.assertWarnsRegex(RuntimeWarning, "in another order"):
+            sent, _, _ = train(y, 2, of=Turned, inputs=True)
+        self.assertEqual((len(sent), "inputs" in sent[0]), (2, False))
 
         sent, _, out = train(numbers, 1)
         self.assertEqual((sent[1]["task"], sent[1]["rows"]), ("regression", 64))

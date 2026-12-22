@@ -9,7 +9,8 @@ defmodule Tycho.Diagnosis do
 
     * computed here from the training's own events: `Tycho.Health` (from the loss,
       the metrics, the weights and the gradients) and `Tycho.Performance` (from
-      their timing);
+      their timing); and, when the training sends the images it was evaluated on
+      (`Tycho.Predictions`), whether their channels are in the right order;
     * reported by the analyses that need the model and data to look at, as `:findings`
       events: `Tycho.Calibration`, `Tycho.Regression`, `Tycho.Slices` and their widgets
       report theirs at every epoch, under the run of the epoch they looked at. Being
@@ -44,6 +45,7 @@ defmodule Tycho.Diagnosis do
     "regression" => Tycho.Kino.Regression,
     "slices" => Tycho.Kino.Slices,
     "data" => Tycho.Kino.Data,
+    "inputs" => Tycho.Kino.Examples,
     "what_if" => Tycho.Kino.WhatIf
   }
 
@@ -89,6 +91,17 @@ defmodule Tycho.Diagnosis do
         }
 
         %{state | reported: Map.put(state.reported, key, entry), order: state.order + 1}
+
+      %{type: :predictions, predictions: %{inputs: %{}}} ->
+        found = Tycho.Predictions.misread(meta)
+        epoch = Map.get(meta, :epoch) || 0
+        entry = %{source: "inputs", epoch: epoch, findings: List.wrap(found), order: state.order}
+
+        %{
+          state
+          | reported: Map.put(state.reported, {"inputs", nil}, entry),
+            order: state.order + 1
+        }
 
       %{type: type} when type in [:step, :epoch] ->
         %{

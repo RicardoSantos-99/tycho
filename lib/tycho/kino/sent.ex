@@ -14,6 +14,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     alias Tycho.Kino.{Assets, Follow, Relay}
     alias Tycho.{Diagnosis, Predictions}
 
+    # What a training sends once, and maybe not all of it at the same epoch.
+    @once [:inputs, :texts, :classes, :features]
+
+    # The epochs kept until the rows themselves come: the callbacks in Python send those of a
+    # large validation set at the second one.
+    @early 3
+
     defmacro __using__(_) do
       quote do
         @before_compile Tycho.Kino.Sent
@@ -99,7 +106,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Diagnosis.report_to(to)
 
       Kino.JS.Live.Context.assign(ctx,
-        sent: %{task: task, opts: opts, waiting: true, shows: nil, times: 0, text: nil},
+        sent: %{
+          task: task,
+          opts: opts,
+          waiting: true,
+          shows: nil,
+          brought: %{},
+          early: [],
+          times: 0,
+          text: nil
+        },
         follow: Follow.new(),
         left: nil
       )
@@ -171,14 +187,34 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp given(module, ctx, follow, meta, pid, event) do
       given = Predictions.from_event!(event)
       s = ctx.assigns.sent
+      shows = shows(given)
+      message = {:event, meta, pid, given.outputs}
 
-      ctx =
-        if s.waiting or shows(given) != Map.delete(s.shows, :brought) or
-             (brought?(given) and not s.shows.brought),
-           do: restart(module, ctx, given),
-           else: ctx
+      cond do
+        s.waiting or shows != s.shows ->
+          ctx
+          |> restart(module, given, %{s | shows: shows, brought: brought(given), early: []})
+          |> early(given, message)
+          |> then(&pass(module, &1, message))
 
-      pass(module, ctx, {:event, meta, pid, given.outputs})
+        # The same rows, and now what they are, or the names of the classes: with what was
+        # known of them, and the epochs there were.
+        Map.keys(brought(given)) -- Map.keys(s.brought) != [] ->
+          brought = Map.merge(s.brought, brought(given))
+
+          before =
+            for {_, _, _, outputs} = m when outputs != nil <- earlier(s.early, message), do: m
+
+          ctx
+          |> restart(module, Map.merge(given, brought), %{s | brought: brought, early: before})
+          |> early(Map.merge(given, brought), message)
+          |> then(
+            &Enum.reduce(Enum.reverse([message | before]), &1, fn m, c -> pass(module, c, m) end)
+          )
+
+        true ->
+          ctx |> early(s.brought, message) |> then(&pass(module, &1, message))
+      end
     rescue
       e ->
         text = "Epoch #{(meta[:epoch] || 0) + 1}: #{Exception.message(e)}"
@@ -198,18 +234,40 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp columns(given), do: Nx.axis_size(given.outputs, 1)
 
-    defp brought?(given),
-      do: given.inputs != nil or given.texts != nil or given.classes != nil
+    defp brought(given), do: for(k <- @once, given[k] != nil, into: %{}, do: {k, given[k]})
 
-    defp restart(module, ctx, given) do
+    # The first epochs of the training that `message` is of, the latest first, for the widget
+    # that starts again when the rows come. Past @early of them none are kept, only the last
+    # one's own message without its outputs: some of the epochs would pass for all.
+    defp early(ctx, brought, {:event, meta, pid, _} = message) do
+      s = ctx.assigns.sent
+
+      early =
+        cond do
+          brought[:inputs] != nil or brought[:texts] != nil -> []
+          match?([{_, _, _, nil}], earlier(s.early, message)) -> [{:event, meta, pid, nil}]
+          length(earlier(s.early, message)) == @early -> [{:event, meta, pid, nil}]
+          true -> [message | earlier(s.early, message)]
+        end
+
+      assign(ctx, sent: %{s | early: early})
+    end
+
+    defp earlier(early, {:event, meta, pid, _}) do
+      Enum.filter(early, fn {:event, m, p, _} ->
+        p == pid and m[:run] == meta[:run] and is_integer(m[:epoch]) and
+          is_integer(meta[:epoch]) and m[:epoch] < meta[:epoch]
+      end)
+    end
+
+    defp restart(ctx, module, given, sent) do
       %{sent: s, follow: follow, left: left} = ctx.assigns
       fits!(module, s.task, given.task)
       model = %Predictions.Sent{task: given.task, outputs: columns(given)}
       {x, opts} = data(given, s.opts)
       setup = module.setup(model, x, given.y, opts)
       {:ok, ctx} = module.init(setup, ctx)
-      sent = %{s | shows: Map.put(shows(given), :brought, brought?(given)), text: nil}
-      ctx = ctx |> assign(sent: sent, follow: follow, left: left) |> again(false)
+      ctx = ctx |> assign(sent: %{sent | text: nil}, follow: follow, left: left) |> again(false)
       {:ok, payload, ctx} = module.handle_connect(ctx)
       Assets.broadcast_event(ctx, "restart", payload)
       ctx

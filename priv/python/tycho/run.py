@@ -465,7 +465,9 @@ class Run:
 
         `inputs`, the rows themselves, let the widgets show each one and tell in which of them
         the model fails: rows of numbers (with the names of their columns in `features`, or a
-        table of pandas), images, or texts. `classes` are the names of the classes.
+        table of pandas), images, or texts; or a function that is given which rows are sent, a
+        list of positions, and returns those (of data too large to be at hand). `classes` are the
+        names of the classes.
 
         About 2000 rows are sent, evenly spaced (fewer of hundreds of classes, more when one of
         two classes is rare), or as many as `samples` says; the inputs only once. `index` are the

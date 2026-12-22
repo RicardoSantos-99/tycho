@@ -20,6 +20,14 @@ its `"preds"` (numbers predicted), they are sent as `Run.predictions` does, for 
 that look at predictions. Its `"labels"` (or `"targets"`) are the labels, or else those of the
 batch. The validation loader has to give the rows in the same order at every epoch.
 
+With `TychoCallback(..., inputs=True)` the rows themselves go with them, once: the first of the
+batch's tensors, its `"pixel_values"`, `"image"`, `"x"`..., its texts, or its `"input_ids"` read
+back by the `tokenizer` of the module or of its data module; or what `validation_step` returns as
+`"inputs"`, which is sent without asking. A click in those widgets then shows what the model got
+wrong. The recording, and a report made of it, then hold those rows: about 2000 of them.
+`classes=` are the names of the classes, unless the module, its data module or the validation
+dataset has them as `classes` (as those of torchvision do); `features=` those of the columns.
+
 Tycho can ask the fit what if (the What if widget, a breakpoint of
 Tycho.Diagnosis): at the end of an epoch, each branch is a Trainer of its own, on a
 copy of the module, resumed from a checkpoint of the fit taken there (the module, the
@@ -47,6 +55,7 @@ except ImportError:  # the older package name
 
 from . import flight as _flight
 from .labels import Labels
+from .rows import Kept, asked, of_batch, tokenizer
 from .run import Run, _numbers, _set_variant
 from .state import seed_all
 
@@ -56,8 +65,9 @@ _LOGGERS = ("lightning.pytorch", "lightning.fabric", "pytorch_lightning", "light
 
 
 class TychoCallback(Callback):
-    def __init__(self, name, flight=None, **options):
+    def __init__(self, name, flight=None, inputs=False, classes=None, features=None, **options):
         super().__init__()
+        self.inputs, self.classes, self.features = asked(inputs), classes, features
         self.run = Run(name, **options)
         _flight.options(_with_module(flight, object()))  # now rather than when it trains
         self.flight = flight
@@ -73,7 +83,7 @@ class TychoCallback(Callback):
         # Its processes may be this many batches apart (they meet at each optimizer step).
         self.run._lag = max(1, int(trainer.accumulate_grad_batches))
         self.run._clock.outside = True
-        self._labels, self._said = Labels(), _Said()
+        self._labels, self._said = Labels(), self._saying(trainer, pl_module)
         self.run.start(
             epochs=(epochs - trainer.current_epoch
                     if epochs and epochs > trainer.current_epoch else None),
@@ -85,6 +95,17 @@ class TychoCallback(Callback):
             model=pl_module,
             flight=_with_module(self.flight, pl_module),
         )
+
+    def _saying(self, trainer, pl_module):
+        module, data = pl_module, getattr(trainer, "datamodule", None)
+        classes = self.classes
+        if classes is None:
+            loaders = trainer.val_dataloaders
+            first = loaders[0] if isinstance(loaders, (list, tuple)) and loaders else loaders
+            of = (module, data, getattr(first, "dataset", None))
+            classes = next((c for c in (getattr(o, "classes", None) for o in of)
+                            if _are_names(c)), None)
+        return _Said(self.inputs, classes, self.features, tokenizer(module, data))
 
     def _branch_from(self, trainer, pl_module, optimizers, schedulers):
         self.run._branches = lambda: _Branches(trainer, pl_module)
@@ -162,6 +183,7 @@ class _Branch(TychoCallback):
     def __init__(self, run, variant):
         Callback.__init__(self)
         self.run, self.variant, self.flight = run, variant, None
+        self.inputs, self.classes, self.features = False, None, None
         self._batch, self._stepped, self._labels, self._said = None, True, None, None
         self.history = []
 
@@ -256,9 +278,11 @@ class _Said:
              "predictions": "values"}
     MOST = 20_000_000
 
-    def __init__(self):
+    def __init__(self, inputs=False, classes=None, features=None, tokenizer=None):
         self.off, self.kind, self.last = False, None, None
         self.parts, self.size = [], 0
+        self.inputs, self.classes, self.features = inputs, classes, features
+        self.tokenizer, self.kept = tokenizer, Kept()
 
     def add(self, outputs, batch):
         if self.off or not isinstance(outputs, dict):
@@ -278,9 +302,14 @@ class _Said:
             return
         self.kind = self.KINDS[key]
         self.parts.append((said.float().cpu(), y.cpu()))
+        if outputs.get("inputs") is not None:
+            self.kept.add(outputs["inputs"], len(y))
+        elif self.inputs:
+            self.kept.add(lambda: of_batch(batch, self.tokenizer), len(y))
 
     def end(self):
         self.last, self.parts, self.size = self.parts, [], 0
+        self.kept.end()
 
     def send(self, run):
         parts, self.last = self.last, None
@@ -288,13 +317,28 @@ class _Said:
             return
         import torch
 
+        labels = torch.cat([y for _, y in parts])
+        given = {self.kind: torch.cat([said for said, _ in parts])}
+        if self.kind != "values" and _fits(self.classes, given[self.kind]):
+            given["classes"] = self.classes
         try:
-            run.predictions(torch.cat([y for _, y in parts]),
-                            **{self.kind: torch.cat([said for said, _ in parts])})
+            run.predictions(labels, inputs=self.kept.rows, features=self.features, **given)
         except (ValueError, TypeError, RuntimeError) as error:
             self.off = True
             warnings.warn("Tycho: the predictions of validation_step are not sent: %s" % error,
                           RuntimeWarning, stacklevel=2)
+
+
+def _are_names(classes):
+    return (isinstance(classes, (list, tuple, dict)) and len(classes) > 0
+            and all(isinstance(c, str)
+                    for c in (classes.values() if isinstance(classes, dict) else classes)))
+
+
+def _fits(classes, said):
+    """Names for each class: those found by themselves may be of something else."""
+    columns = said.shape[1] if said.ndim > 1 else 1
+    return classes is not None and len(classes) == max(columns, 2)
 
 
 def _targets(batch):

@@ -162,6 +162,23 @@ class OfTest(unittest.TestCase):
         self.assertEqual(of([0, 1], probs=[0.1, 0.2], inputs=x["name"])["texts"], ["a", "b"])
 
 
+    def test_a_function_gives_the_rows_asked(self):
+        p, asked = Predictions(), []
+
+        def give(rows):
+            asked.append(rows)
+            return None if len(asked) == 1 else ["row %d" % i for i in rows]
+
+        y, probs = [0, 1] * 50, [0.2, 0.8] * 50
+        first, again, last = (p.of(y, probs=probs, inputs=give, samples=3)[0] for _ in range(3))
+        self.assertEqual(asked, [[0, 50, 99]] * 2)  # until it gives them
+        self.assertNotIn("texts", first)
+        self.assertEqual(again["texts"], ["row 0", "row 50", "row 99"])
+        self.assertNotIn("texts", last)
+        with self.assertRaisesRegex(ValueError, "2 rows for 3"):
+            Predictions().of(y, probs=probs, inputs=lambda rows: ["a", "b"], samples=3)
+
+
 class RunTest(unittest.TestCase):
     def test_the_accuracy_of_the_epoch(self):
         with tempfile.TemporaryDirectory() as d:

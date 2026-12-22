@@ -251,7 +251,8 @@ Tycho.Kino.Examples.new(run: "resnet")
   shows its rows, and Slices searches for where the model fails ("the errors concentrate where
   age ≥ 63"). Rows of numbers, with the names of the columns in `features=` (a table of
   pandas has them), images, or a list of texts. They are sent once, and take 8 MB at most:
-  large images are sent smaller.
+  large images are sent smaller. Of data too large to be at hand, `inputs=` can be a function:
+  it is given the positions of the rows that are sent, and returns those.
 
 Give the same rows in the same order every time (a loader that does not shuffle). About 2000
 of them are sent, evenly spaced: fewer of hundreds of classes, more when one of two classes is
@@ -263,6 +264,25 @@ Lists, NumPy arrays and tensors on any device do.
 Lightning's, when `validation_step` returns a dict with the `"logits"`, the `"probs"`, or the
 `"preds"` of a regression (`"labels"` or `"targets"` in it, or else those of the batch).
 Neither sends an answer for each token or pixel.
+
+They leave the rows themselves out unless `inputs=True` says otherwise, since a recording, and a
+report made of it, then hold some 2000 rows of your data:
+
+```python
+TychoCallback("bert", path="runs/bert.tycho", inputs=True)
+```
+
+With the Trainer, they are the texts of the evaluation dataset (its column of text, or its tokens
+read back by the tokenizer given as `processing_class` or to the collator) or its `pixel_values`.
+With Lightning, the batch's inputs (`(inputs, labels)`, or a dict's `"x"`, `"image"`...; tokens
+need a `tokenizer` in the module or its data module), or what `validation_step` returns as
+`"inputs"`; and the names of the classes come from `classes=`, or from a `classes` of the module,
+its data module or the validation dataset, as torchvision's have.
+
+**Images show a common mistake at once.** A file of images with the channels last, given to PyTorch
+with a `reshape(-1, 3, h, w)` where it takes a `permute`, trains without an error, on stripes. A
+small ResNet got 58% of CIFAR-10 right that way, and 80% with the images read right. With the images sent, the diagnosis says "The
+images are scrambled", and the confusion matrix shows them.
 
 A recording keeps the predictions, its report draws these panels, and `Tycho.Predictions.read/2`
 gives them back as tensors, for `Tycho.Calibration`, `Tycho.Threshold` and your own code. A loop
@@ -444,7 +464,7 @@ those sent (Embeddings, Decision, Landscape) need an Axon model or a
 `Tycho.Topology`. Sending tensors to Nx would cost a copy per epoch and Python's lock
 while it is made; it may come later. The gradients and the changes of the weights cross as
 two numbers a layer, and how they are distributed as the 101 percentiles of each (some 600
-bytes a layer and epoch). The validation rows cross once, when `run.predictions` is given them, and
+bytes a layer and epoch). The validation rows cross once, when `run.predictions` is given them (or a callback `inputs=True`), and
 the model's answers to them at each epoch; the examples of `run.examples` as their
 predictions only, the
 experiments of `run.what_if` as their branches' metrics, and the loss spikes as their

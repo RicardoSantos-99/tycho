@@ -735,7 +735,10 @@ defmodule Tycho.HealthTest do
 
     assert %{"nan_weights" => %{detail: "In a."}} = seen.([{1.0, [layer.("a", nil, :nan, :nan)]}])
 
-    assert %{"big_updates" => _} = seen.([{1.0, [layer.("a", 0.1, 1.0, 0.8)]}])
+    moved = [layer.("a", 0.1, 1.0, 0.8)]
+    assert %{"big_updates" => _} = seen.([{1.0, moved}, {1.0, moved}])
+    # The many steps of a first epoch, from small random weights, with no loss to compare.
+    refute "big_updates" in Map.keys(seen.([{1.0, moved}]))
     # It moves a lot and learns.
     refute "big_updates" in Map.keys(seen.([{1.0, [ok]}, {0.5, [layer.("a", 0.1, 1.0, 0.8)]}]))
 
