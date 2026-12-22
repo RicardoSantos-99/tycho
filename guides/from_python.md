@@ -63,6 +63,7 @@ it like any other.
 ```elixir
 Tycho.Kino.Performance.new(run: "adam")
 Tycho.Kino.GradientFlow.new(run: "adam")
+Tycho.Kino.Histograms.new(run: "adam")
 Tycho.Kino.Health.new(run: "adam")
 ```
 
@@ -76,7 +77,8 @@ Tycho.Kino.Health.new(run: "adam")
 * **The layers.** `run.start(model=model)` has each epoch say, for every layer with weights,
   the norm of its gradient (as the optimizer takes it: after the clipping, and without the
   scale of mixed precision) and how much its weights changed over their size.
-  `Tycho.Kino.GradientFlow` draws them, and `Tycho.Health` warns of gradients that vanish or
+  `Tycho.Kino.GradientFlow` draws them, `Tycho.Kino.Histograms` how the weights and the
+  gradients of each layer are distributed, from epoch to epoch, and `Tycho.Health` warns of gradients that vanish or
   explode, layers that stopped changing, steps too large and weights that are NaN. A layer
   with `requires_grad=False` is shown as frozen. The gradients are read at the first step of
   an epoch and every `every` steps: on an Apple GPU, a step of a ResNet-18 went from 39.0 to
@@ -438,10 +440,11 @@ epoch that showed the finding.
 ## What does not cross
 
 The weights stay in Python: the widgets that look inside a model or predict other rows than
-those sent (Histograms, Embeddings, Decision, Landscape) need an Axon model or a
+those sent (Embeddings, Decision, Landscape) need an Axon model or a
 `Tycho.Topology`. Sending tensors to Nx would cost a copy per epoch and Python's lock
 while it is made; it may come later. The gradients and the changes of the weights cross as
-two numbers a layer. The validation rows cross once, when `run.predictions` is given them, and
+two numbers a layer, and how they are distributed as the 101 percentiles of each (some 600
+bytes a layer and epoch). The validation rows cross once, when `run.predictions` is given them, and
 the model's answers to them at each epoch; the examples of `run.examples` as their
 predictions only, the
 experiments of `run.what_if` as their branches' metrics, and the loss spikes as their

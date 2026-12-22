@@ -137,6 +137,7 @@ defmodule Tycho.Run do
       Map.has_key?(meta, :gradients) && :gradients,
       # Measured where it trains, in Python.
       match?(%{layers: [_ | _]}, meta) && :layers,
+      match?(%{layers: [%{weights: _} | _]}, meta) && :weights,
       Map.has_key?(meta, :timing) && :timing,
       type == :findings && :findings,
       type == :checkpoint && :checkpoints,
@@ -313,7 +314,7 @@ defmodule Tycho.Run do
       {:curves, MapSet.member?(has, :steps) or MapSet.member?(has, :epochs)},
       {:diagnosis, MapSet.member?(has, :epochs) or MapSet.member?(has, :findings)},
       {:health, MapSet.member?(has, :epochs)},
-      {:histograms, MapSet.member?(has, :params)},
+      {:histograms, MapSet.member?(has, :params) or MapSet.member?(has, :weights)},
       {:gradient_flow, MapSet.member?(has, :gradients) or MapSet.member?(has, :layers)},
       {:performance, MapSet.member?(has, :timing)},
       {:confusion, MapSet.member?(has, :classes)},

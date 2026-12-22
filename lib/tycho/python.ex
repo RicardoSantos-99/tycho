@@ -55,8 +55,8 @@ defmodule Tycho.Python do
   `tycho.lightning.TychoCallback` and `tycho.hf.TychoCallback` do it for
   Lightning and the Hugging Face Trainer; see `guides/from_python.md`.
 
-  The weights stay in Python (the widgets that predict or look inside a model need an
-  Axon model).
+  The weights stay in Python (the widgets that predict other rows or look inside a model
+  need an Axon model).
   """
 
   use GenServer
@@ -77,7 +77,7 @@ defmodule Tycho.Python do
             modes min max held language timing steps compute data overhead first_step seconds rest
             params validation memory memory_of first_loss validation_parts baseline rows
             accuracy positions gradient weight update frozen predictions task shape outputs y
-            inputs texts data classes features)a
+            inputs texts data classes features weights gradients mean sd low high percentiles)a
 
   @advice [
     {"clip the gradients (Polaris.Updates.clip_by_global_norm)",

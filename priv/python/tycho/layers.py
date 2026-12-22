@@ -1,8 +1,9 @@
 """What each layer of a PyTorch model gets and how much it moves, a few numbers a layer: the
-norm of its gradient and of its weights, and how much of them an epoch changed. The weights
-and the gradients stay where they are."""
+norm of its gradient and of its weights, how much of them an epoch changed, and how both are
+distributed. The weights and the gradients stay where they are."""
 
 import math
+import struct
 import warnings
 
 __all__ = ["Layers", "check_model"]
@@ -11,6 +12,9 @@ __all__ = ["Layers", "check_model"]
 # a large model would not fit next to it.
 _SAMPLE = 65536
 
+# And its percentiles are of this many: sorting takes longer than all the rest.
+_SORTED = 16384
+
 
 class Layers:
     """The layers of `model` with a weight of two dimensions or more (linear, convolution,
@@ -18,12 +22,13 @@ class Layers:
 
     The gradients are read as the optimizers took them, right after their step (clipped, if
     they are; a trainer computes them inside the step), at the first step of an epoch and
-    every `every` steps from there: the root mean square of the norms."""
+    every `every` steps from there: the root mean square of the norms. How they are
+    distributed is that of the first one."""
 
     def __init__(self, model, optimizers, every, clock=None):
         self.model, self.every, self.clock = model, every, clock
         self.paused = False
-        self.squares, self.counts = {}, {}
+        self.squares, self.counts, self.spreads = {}, {}, {}
         self.before, self.places = {}, {}
         self.hooks = []
         self._safely(self._keep, self._layers())
@@ -40,7 +45,7 @@ class Layers:
 
     def forget(self):
         """Starts the epoch's gradients over."""
-        self.squares, self.counts = {}, {}
+        self.squares, self.counts, self.spreads = {}, {}, {}
 
     def take(self):
         """The layers at the end of an epoch, and the names of those that are frozen; `None`
@@ -106,21 +111,28 @@ class Layers:
                         continue
                     g = p.grad.coalesce().values() if p.grad.is_sparse else p.grad
                     total, times = self.squares.get(id(p), (0.0, 0))
-                    self.squares[id(p)] = (total + _norm(g) ** 2, times + 1)
+                    square = _norm(g) ** 2
+                    self.squares[id(p)] = (total + square, times + 1)
+                    if times == 0:
+                        self.spreads[id(p)] = self._spread(g, square)
 
     def _take(self):
         import torch
 
         layers = self._layers()
         with torch.no_grad():
-            numbers, places = [], []
+            numbers, places, spreads = [], [], []
             for name, params in layers:
                 for p in params:
                     places.append((name, p))
                     numbers.append(self.squares.get(id(p), (None, 0))[0])
-                    numbers.append(_norm(p) ** 2)
+                    square = _norm(p) ** 2
+                    numbers.append(square)
                     numbers.extend(self._change(p))
+                    spreads.append((name, "weights", self._spread(p, square)))
+                    spreads.append((name, "gradients", self.spreads.get(id(p))))
             numbers = _floats(numbers)
+            spreads = _spreads(spreads)
         rows, i = {}, 0
         for name, p in places:
             gradient, weight, change, size = numbers[i:i + 4]
@@ -141,6 +153,7 @@ class Layers:
                 "gradient": _root(row["gradient"]),
                 "weight": _root(row["weight"]),
                 "update": _ratio(row["change"], row["size"]),
+                **spreads.get(name, {}),
             }
             for name, row in rows.items()
         ]
@@ -163,19 +176,37 @@ class Layers:
             self.before = {id(p): (p.shape, self._some(p).clone())
                            for _, params in layers for p in params}
 
-    def _some(self, p):
+    def _some(self, p, most=_SAMPLE):
         import torch
 
         flat = p.detach().reshape(-1)
         n = flat.numel()
-        if n <= _SAMPLE:
+        if n <= most:
             return flat
-        key = (n, flat.device)
+        key = (n, most, flat.device)
         if key not in self.places:
             # A generator of its own: the training's random numbers are the same with it.
             own = torch.Generator().manual_seed(17)
-            self.places[key] = torch.randint(n, (_SAMPLE,), generator=own).to(flat.device)
+            self.places[key] = torch.randint(n, (most,), generator=own).to(flat.device)
         return flat[self.places[key]]
+
+    def _spread(self, t, square):
+        """`(how many, their mean, the mean of their squares, the smallest, the largest and
+        the percentiles, from 0 to 100)`, the last ones in one tensor."""
+        import torch
+
+        n = t.numel()
+        if n == 0:
+            return None
+        low, high = torch.aminmax(t.detach())
+        ordered = self._some(t, _SORTED).to(torch.float32).sort().values
+        key = (ordered.numel(), ordered.device)
+        if key not in self.places:
+            at = [round(i * (key[0] - 1) / 100) for i in range(101)]
+            self.places[key] = torch.tensor(at, device=key[1])
+        ends = [t.detach().mean(dtype=torch.float32), square / n, low, high]
+        ends = torch.stack([x.to(torch.float32) for x in ends])
+        return n, torch.cat([ends, ordered[self.places[key]]])
 
 
 def check_model(model):
@@ -220,6 +251,64 @@ def _floats(xs):
         for i, v in zip(places, values):
             out[i] = v
     return out
+
+
+def _spreads(found):
+    """`{layer: {"weights": ..., "gradients": ...}}`, of `[(layer, kind, spread)]`."""
+    import torch
+
+    found, devices = [f for f in found if f[2] is not None], {}
+    for i, (_, _, (_, t)) in enumerate(found):
+        devices.setdefault(t.device, []).append(i)
+    rows = [None] * len(found)
+    for places in devices.values():
+        values = torch.stack([found[i][2][1] for i in places]).tolist()
+        for i, v in zip(places, values):
+            rows[i] = v
+    parts, out = {}, {}
+    for (name, kind, (n, _)), row in zip(found, rows):
+        parts.setdefault((name, kind), []).append((n, row))
+    for (name, kind), of in parts.items():
+        out.setdefault(name, {})[kind] = _distribution(of)
+    return out
+
+
+def _distribution(parts):
+    """How the values of a layer are distributed, given `(how many, [mean, mean of the
+    squares, smallest, largest, percentiles...])` of each of its tensors. The percentiles are
+    101 numbers of two bytes, as parts of the largest absolute value.
+
+    >>> d = _distribution([(4, [0.5, 1.25, -1.0, 2.0] + [i / 50 - 0.5 for i in range(101)])])
+    >>> d["mean"], d["sd"], struct.unpack("<101e", d["percentiles"])[50::50]
+    (0.5, 1.0, (0.25, 1.0))
+    """
+    n = sum(m for m, _ in parts)
+    mean = sum(m * row[0] for m, row in parts) / n
+    square = sum(m * row[1] for m, row in parts) / n
+    low, high = min(row[2] for _, row in parts), max(row[3] for _, row in parts)
+    most = max(abs(low), abs(high))
+    if not all(math.isfinite(x) for _, row in parts for x in row):
+        # A comparison with a NaN is always false: which one min and max give is chance.
+        low = high = most = mean = square = math.nan
+    of = parts[0][1][4:]
+    if len(parts) > 1:
+        of, passed = [], 0.0
+        points = sorted((x, m / 101) for m, row in parts for x in row[4:])
+        for x, m in points:
+            passed += m
+            while len(of) < 101 and passed >= n * len(of) / 100 - 1e-6 * n:
+                of.append(x)
+        of += [high] * (101 - len(of))
+    of = [low] + of[1:-1] + [high]  # those of all the values, not of the ones sorted
+    return {
+        "n": n,
+        "mean": mean,
+        "sd": math.sqrt(max(square - mean * mean, 0.0)) if square == square else math.nan,
+        "low": low,
+        "high": high,
+        "percentiles": struct.pack("<101e", *(x / most if most > 0 else 0.0 for x in of))
+        if most == most else None,
+    }
 
 
 def _root(x):

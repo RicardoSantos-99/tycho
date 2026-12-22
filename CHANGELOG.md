@@ -30,7 +30,8 @@
     when the device had nothing left to do;
   * `run.start(model=model)`: the norm of the gradient of each layer and how much its weights
     changed, in `Tycho.Kino.GradientFlow` and in the alerts of `Tycho.Health` (vanishing,
-    exploding, stopped layers, NaN). `optimizer=` takes a list, for a GAN;
+    exploding, stopped layers, NaN). `optimizer=` takes a list, for a GAN. And how the weights
+    and gradients of each layer are distributed, in `Tycho.Kino.Histograms`;
   * `run.start(validation_labels=y)`: Health says when a classifier is hardly better than
     always giving the most common class;
   * `run.epoch(validation_loss=losses)` takes the loss of each row, and draws their mean;

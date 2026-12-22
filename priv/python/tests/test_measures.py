@@ -224,6 +224,61 @@ class LayersTest(Files):
             total = math.sqrt(sum(layer["gradient"] ** 2 for layer in meta["layers"]))
             self.assertLessEqual(total, 0.5001)
 
+    def test_how_weights_and_gradients_are_distributed(self):
+        import struct
+
+        import torch
+
+        model = torch.nn.Sequential(torch.nn.Linear(200, 150), torch.nn.Tanh(),
+                                    torch.nn.Linear(150, 1))
+        grads = []
+
+        def each(i):
+            grads.append(model[0].weight.grad.clone())
+
+        sgd = torch.optim.SGD(model.parameters(), lr=0.1)
+        meta, = self.train(model, sgd, torch.randn(64, 200), torch.randn(64, 1), epochs=1,
+                           each=each)
+
+        def close(found, t):
+            most = float(t.abs().max())
+            self.assertEqual(found["n"], t.numel())
+            self.assertAlmostEqual(found["mean"], float(t.mean()), places=5)
+            self.assertAlmostEqual(found["sd"], float(t.std(unbiased=False)), places=4)
+            self.assertAlmostEqual(found["low"], float(t.min()), places=6)
+            self.assertAlmostEqual(found["high"], float(t.max()), places=6)
+            curve = [p * most for p in struct.unpack("<101e", found["percentiles"])]
+            for i in (0, 10, 50, 90, 100):
+                exact = float(torch.quantile(t.flatten(), i / 100))
+                self.assertLess(abs(curve[i] - exact), 0.05 * float(t.std()))
+
+        # Of 30,000 weights, the percentiles are those of a sample, and the rest is exact.
+        close(meta["layers"][0]["weights"], model[0].weight.detach())
+        close(meta["layers"][1]["weights"], model[2].weight.detach())
+        # The gradient of the first step of the epoch.
+        close(meta["layers"][0]["gradients"], grads[0])
+
+    def test_two_tensors_of_a_layer_are_one_distribution(self):
+        import struct
+
+        import torch
+
+        from tycho.layers import Layers
+
+        lstm = torch.nn.ModuleDict({"lstm": torch.nn.LSTM(40, 20)})
+        with torch.no_grad():
+            lstm["lstm"].weight_hh_l0.fill_(5.0)
+        (layer,), _ = Layers(lstm, [], 1).take()
+        both = torch.cat([lstm["lstm"].weight_ih_l0.flatten(), lstm["lstm"].weight_hh_l0.flatten()])
+        found = layer["weights"]
+        self.assertEqual((found["n"], found["high"]), (4800, 5.0))
+        self.assertAlmostEqual(found["mean"], float(both.mean()), places=4)
+        self.assertAlmostEqual(found["sd"], float(both.std(unbiased=False)), places=4)
+        curve = [5 * p for p in struct.unpack("<101e", found["percentiles"])]
+        # Two thirds of them are small, and one third is 5.
+        self.assertLess(curve[65], 0.23)
+        self.assertEqual(set(curve[68:]), {5.0})
+
     def test_a_frozen_layer_and_one_with_no_use(self):
         import torch
 
@@ -239,6 +294,8 @@ class LayersTest(Files):
         self.assertIsNone(by_name["0 (Linear)"]["gradient"])
         self.assertEqual(by_name["0 (Linear)"]["update"], 0.0)
         self.assertIsNone(by_name["spare"]["gradient"])
+        self.assertNotIn("gradients", by_name["spare"])
+        self.assertIn("weights", by_name["spare"])
         self.assertGreater(by_name["2 (Linear)"]["gradient"], 0)
 
     def test_the_training_is_the_same_with_it(self):
@@ -276,6 +333,8 @@ class LayersTest(Files):
         self.assertEqual(first["layers"][0]["weight"], "nan")
         self.assertEqual(first["layers"][0]["gradient"], "nan")
         self.assertEqual(first["layers"][0]["update"], "nan")
+        self.assertIsNone(first["layers"][0]["weights"]["percentiles"])
+        self.assertEqual(first["layers"][0]["weights"]["mean"], "nan")
 
     def test_tied_recurrent_and_wrapped(self):
         import torch

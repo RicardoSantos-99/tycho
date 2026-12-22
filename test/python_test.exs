@@ -102,8 +102,10 @@ defmodule Tycho.PythonTest do
 
   class Layers:
       def take(self):
-          return [{"name": "0 (Linear)", "gradient": 1e-9, "weight": 2.0, "update": 0.1},
-                  {"name": "2 (Linear)", "gradient": 1.0, "weight": 1.0, "update": None}], ["1 (Linear)"]
+          from tycho.layers import _distribution
+          of = _distribution([(4, [0.0, 0.25, -1.0, 1.0] + [i / 50 - 1 for i in range(101)])])
+          return [{"name": "0 (Linear)", "gradient": 1e-9, "weight": 2.0, "update": 0.1, "weights": of},
+                  {"name": "2 (Linear)", "gradient": 1.0, "weight": 1.0, "update": None, "weights": of}], ["1 (Linear)"]
       def close(self):
           pass
 
@@ -133,7 +135,7 @@ defmodule Tycho.PythonTest do
 
     [run] = Tycho.Runs.list(dir)
     analyses = Tycho.Run.analyses(run)
-    assert :performance in analyses and :gradient_flow in analyses
+    assert :performance in analyses and :gradient_flow in analyses and :histograms in analyses
 
     events = Tycho.Recorder.read(path)
 
@@ -154,7 +156,7 @@ defmodule Tycho.PythonTest do
     assert hint =~ "num_workers"
 
     html = Tycho.Report.html(path)
-    assert html =~ "Gradient flow" and html =~ "Performance"
+    assert html =~ "Gradient flow" and html =~ "Performance" and html =~ "Distributions"
   end
 
   # A model of two classes that is wrong where the second column is above 1, and one of numbers.

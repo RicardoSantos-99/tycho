@@ -163,8 +163,8 @@ class Run:
         list, as in a GAN, those of the first one).
 
         `model` (a PyTorch module) has each epoch say what every layer got: the norm of its
-        gradient, as the optimizers take it, and how much of its weights changed, for
-        `Tycho.Kino.GradientFlow` and the alerts of `Tycho.Health` (gradients that vanish or
+        gradient, as the optimizers take it, how much of its weights changed, and how both
+        are distributed, for `Tycho.Kino.GradientFlow`, `Tycho.Kino.Histograms` and the alerts of `Tycho.Health` (gradients that vanish or
         explode, layers that stopped, weights that are NaN). A few numbers a layer cross,
         and no weights.
 
@@ -490,8 +490,6 @@ class Run:
         self._accuracy = accuracy
         if baseline is not None:
             self._baseline = baseline
-        if "inputs" in found:
-            found["inputs"] = _atoms(found["inputs"])
         meta = self._meta("predictions")
         meta[_A("predictions")] = _atoms(found)
         self._emit({}, meta)
@@ -1369,7 +1367,7 @@ def _size(batch):
 
 
 def _atoms(d):
-    return {_A(k): v for k, v in d.items()}
+    return {_A(k): _atoms(v) if isinstance(v, dict) else v for k, v in d.items()}
 
 
 def _device(optimizer, model=None):

@@ -285,4 +285,100 @@ defmodule Tycho.Kino.HistogramsTest do
     assert Enum.map(connect(w).history, & &1.epoch) == [0, 1, 2]
     Tycho.stop(:test_hist_two)
   end
+
+  describe "weights measured where they are, in Python" do
+    # Values evenly spread between two ends, as the Python package sends them.
+    defp measured(low, high, n) do
+      most = max(abs(low), abs(high))
+      curve = for i <- 0..100, do: (low + (high - low) * i / 100) / most
+
+      %{
+        n: n,
+        mean: (low + high) / 2,
+        sd: (high - low) / :math.sqrt(12),
+        low: low,
+        high: high,
+        percentiles: for(x <- curve, into: <<>>, do: <<x::float-16-little>>)
+      }
+    end
+
+    defp layer(name, weights, gradient) do
+      norm = :math.sqrt(weights.n * (weights.sd ** 2 + weights.mean ** 2))
+      grads = gradient && measured(-gradient, gradient, weights.n)
+      gradient = gradient && gradient * :math.sqrt(weights.n / 3)
+      base = %{name: name, weight: norm, update: 0.1, gradient: gradient, weights: weights}
+      if grads, do: Map.put(base, :gradients, grads), else: base
+    end
+
+    test "have their histograms, statistics and warnings" do
+      w = Histograms.new(id: :test_hist_measured, run: "py")
+
+      layers = [
+        layer("a", measured(-1.0, 3.0, 5000), 1.0e-9),
+        layer("b", measured(-2.0, 2.0, 300), 1.0)
+      ]
+
+      Tycho.emit(%{}, %{type: :start, run: "py"})
+      Tycho.emit(%{}, %{type: :epoch, epoch: 0, run: "py", layers: layers})
+      Process.sleep(200)
+      shown = connect(w)
+      Tycho.stop(:test_hist_measured)
+
+      assert [%{epoch: 0, layers: [a, b]}] = shown.history
+      assert %{name: "a", members: 1, vanishing: true} = a
+      assert %{name: "b", vanishing: false, gradients: %{absmax: 1.0}} = b
+      assert %{n: 5000, mean: 1.0, absmax: 3.0, change: change} = a.weights
+      assert_in_delta change, 0.1, 1.0e-9
+      assert_in_delta a.weights.sd, 4 / :math.sqrt(12), 1.0e-9
+      assert length(a.weights.sample) == 400
+      # As even as what was measured: a fourth of them in each fourth of the way.
+      for i <- -1..2,
+          do: assert(Enum.count(a.weights.sample, &(&1 >= i and &1 < i + 1)) in 98..102)
+
+      for {p, want} <-
+            Enum.zip(a.weights.pct, [-1.0, -0.72, -0.36, 0.24, 1.0, 1.76, 2.36, 2.72, 3.0]),
+          do: assert_in_delta(p, want, 2.0e-3)
+    end
+
+    test "of a deep model, a panel for each block, of the weights of its layers together" do
+      small = for i <- 0..9, do: layer("blocks.#{i}.a", measured(-1.0, 1.0, 100), 0.1)
+      large = for i <- 0..9, do: layer("blocks.#{i}.b", measured(9.0, 11.0, 300), 0.1)
+      layers = small |> Enum.zip(large) |> Enum.flat_map(&Tuple.to_list/1)
+      snap = Histograms.measured(3, layers, %{group: :auto})
+      assert length(snap.layers) == 10
+      assert %{members: 2, weights: w, gradients: %{norm: norm}} = hd(snap.layers)
+      assert w.n == 400 and w.absmax == 11.0
+      assert_in_delta w.mean, 7.5, 1.0e-9
+      assert_in_delta w.sd, :math.sqrt(1 / 3 + 0.75 * 100 - 7.5 ** 2), 1.0e-6
+      assert Enum.count(w.sample, &(&1 < 5)) == 100 and length(w.sample) == 400
+      assert List.first(w.pct) == -1.0 and List.last(w.pct) == 11.0
+      assert_in_delta norm, 0.1 * :math.sqrt(400 / 3), 1.0e-9
+    end
+
+    test "that are NaN, or whose layer got no gradient" do
+      nan = %{n: 9, mean: :nan, sd: :nan, low: :nan, high: :nan, percentiles: nil}
+
+      broken = %{
+        name: "a",
+        weight: :nan,
+        update: :nan,
+        gradient: :nan,
+        weights: nan,
+        gradients: nan
+      }
+
+      layers = [broken, layer("b", measured(-1.0, 1.0, 9), nil)]
+      %{layers: [a, b]} = Histograms.measured(0, layers, %{})
+      assert %{mean: :nan, sample: [], change: nil} = a.weights
+      assert b.gradients == nil and b.weights.absmax == 1.0
+    end
+
+    test "all the same" do
+      zeros = %{measured(-1.0, 1.0, 9) | mean: 0.0, sd: 0.0, low: 0.0, high: 0.0}
+      zeros = %{zeros | percentiles: :binary.copy(<<0, 0>>, 101)}
+      l = %{name: "a", weight: 0.0, update: nil, gradient: 0.0, weights: zeros, gradients: zeros}
+      assert %{layers: [%{weights: w}]} = Histograms.measured(0, [l], %{})
+      assert w.absmax == 0.0 and Enum.uniq(w.sample) == [0.0]
+    end
+  end
 end

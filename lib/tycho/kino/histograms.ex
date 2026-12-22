@@ -44,6 +44,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     It follows one training at a time, as `Tycho.Kino.Curves` does: one that starts while
     another trains is left out, and a line under the panels says so (`run:` picks which).
 
+    A training in Python sends how the weights and the gradients of each layer are distributed
+    (`run.start(model=model)`, with `Tycho.Python`), and not the weights: they show here with
+    `new(run: "name")`. The gradients are then those of the first step of each epoch.
+
     Without a model (`new(opts)`), it shows only weights and gradients, layers in name order;
     with one, whatever its shape, from the input side to the output.
     """
@@ -122,10 +126,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         id,
         fn
           _measurements, %{type: :epoch, params: params} = meta ->
-            weights = {params, Map.get(meta, :gradients)}
-            # A key per run: those of one do not take the place of another's.
-            key = {:epoch, Map.get(meta, :run), self()}
-            Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), weights}, key)
+            weights(relay, meta, {params, Map.get(meta, :gradients)})
+
+          # Measured where it trains, in Python.
+          _measurements, %{type: :epoch, layers: [%{weights: _} | _] = layers} = meta ->
+            weights(relay, meta, {:measured, layers})
 
           _measurements, %{type: type} = meta when type in [:start, :done] ->
             Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
@@ -137,6 +142,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       )
 
       widget
+    end
+
+    # A key per run: the weights of one do not take the place of another's.
+    defp weights(relay, meta, weights) do
+      key = {:epoch, Map.get(meta, :run), self()}
+      Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), weights}, key)
     end
 
     defp brief(meta), do: Map.take(meta, [:type, :run, :epoch, :frozen])
@@ -303,6 +314,134 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       {%{epoch: epoch, layers: layers, failed: failed}, current}
     end
 
+    ## Weights that stay where they are, in Python: how they are distributed comes measured
+
+    @points 400
+
+    @doc false
+    def measured(epoch, layers, assigns) do
+      names = Enum.map(layers, &to_string(&1.name))
+      by_name = names |> Enum.zip(layers) |> Map.new()
+      frozen = assigns |> Map.get(:frozen) |> List.wrap() |> Enum.map(&to_string/1)
+
+      vanishing =
+        Tycho.Kino.GradientFlow.vanishing(
+          for name <- names,
+              name not in frozen,
+              g = by_name[name][:gradient],
+              do: {name, g}
+        )
+
+      layers =
+        for {label, members} <- Tycho.Blocks.group(names, Map.get(assigns, :group, :auto)) do
+          of = Enum.map(members, &by_name[&1])
+
+          %{
+            name: label,
+            members: length(members),
+            activation: nil,
+            weights: of |> spread_of(:weights, :weight) |> Map.put(:change, change(of)),
+            gradients:
+              if(Enum.all?(of, &(&1[:gradients] && &1[:gradient])),
+                do: spread_of(of, :gradients, :gradient)
+              ),
+            vanishing: Enum.any?(members, &(&1 in vanishing)),
+            activations: nil
+          }
+        end
+
+      %{epoch: epoch, layers: layers, failed: nil}
+    end
+
+    # ‖ΔW‖ / ‖W‖ of the layers together, from that of each one.
+    defp change(layers) do
+      with true <- Enum.all?(layers, &(is_number(&1[:update]) and is_number(&1.weight))) do
+        total = layers |> Enum.map(&(&1.weight * &1.weight)) |> Enum.sum()
+        moved = layers |> Enum.map(&((&1.update * &1.weight) ** 2)) |> Enum.sum()
+        :math.sqrt(moved / max(total, 1.0e-24))
+      else
+        _ -> nil
+      end
+    end
+
+    defp spread_of(layers, key, norm) do
+      parts = Enum.map(layers, & &1[key])
+      n = parts |> Enum.map(& &1.n) |> Enum.sum()
+      norms = Enum.map(layers, & &1[norm])
+
+      if Enum.all?(parts, &is_binary(&1.percentiles)) and Enum.all?(norms, &is_number/1) do
+        mean = weighted(parts, n, & &1.mean)
+        square = weighted(parts, n, &(&1.sd * &1.sd + &1.mean * &1.mean))
+
+        {low, high} =
+          {parts |> Enum.map(& &1.low) |> Enum.min(), parts |> Enum.map(& &1.high) |> Enum.max()}
+
+        sample = Enum.flat_map(parts, &points(&1, max(1, round(@points * &1.n / n))))
+
+        %{
+          n: n,
+          mean: mean,
+          sd: :math.sqrt(max(square - mean * mean, 0.0)),
+          absmax: max(abs(low), abs(high)),
+          norm: norms |> Enum.map(&(&1 * &1)) |> Enum.sum() |> :math.sqrt(),
+          pct: percentiles(parts, sample) |> ends(low, high),
+          sample: sample,
+          measured: true
+        }
+      else
+        %{
+          n: n,
+          mean: :nan,
+          sd: :nan,
+          absmax: :nan,
+          norm: :nan,
+          pct: Enum.map(@percentiles, fn _ -> :nan end),
+          sample: [],
+          measured: true
+        }
+      end
+    end
+
+    defp weighted(parts, n, value),
+      do: (parts |> Enum.map(&(&1.n * value.(&1))) |> Enum.sum()) / n
+
+    defp percentiles([one], _sample) do
+      curve = curve(one)
+      Enum.map(@percentiles, &elem(curve, &1))
+    end
+
+    defp percentiles(_parts, sample) do
+      sorted = sample |> Enum.sort() |> List.to_tuple()
+      tuple_size(sorted) |> positions() |> Enum.map(&elem(sorted, &1))
+    end
+
+    # `m` values distributed as those measured: read off the curve of the percentiles, evenly.
+    defp points(part, m) do
+      curve = curve(part)
+
+      for i <- 0..(m - 1) do
+        at = (i + 0.5) / m * 100
+        before = trunc(at)
+        a = elem(curve, before)
+        round4(a + (elem(curve, before + 1) - a) * (at - before))
+      end
+    end
+
+    defp round4(x) when x == 0, do: 0.0
+
+    defp round4(x) do
+      digits = 3 - floor(:math.log10(abs(x)))
+      if digits in 0..15, do: Float.round(x, digits), else: x
+    end
+
+    # The 101 percentiles, sent as parts of the largest absolute value, in half precision.
+    defp curve(%{percentiles: bytes, low: low, high: high}) do
+      most = max(abs(low), abs(high))
+      curve = for <<x::float-16-little <- bytes>>, do: x * most
+      101 = length(curve)
+      List.to_tuple(curve)
+    end
+
     # The weights of another model (or of another shape) still have a histogram: only the
     # activations need the two to fit.
     defp activations(params, assigns) do
@@ -402,11 +541,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp show(ctx, _meta, nil), do: {:noreply, ctx}
 
-    defp show(ctx, meta, {params, gradients}) do
+    defp show(ctx, meta, weights) do
       epoch = meta[:epoch]
+      assigns = Map.put(ctx.assigns, :frozen, meta[:frozen])
 
       {snap, kernels} =
-        snapshot(epoch, params, gradients, Map.put(ctx.assigns, :frozen, meta[:frozen]))
+        case weights do
+          {:measured, layers} -> {measured(epoch, layers, assigns), nil}
+          {params, gradients} -> snapshot(epoch, params, gradients, assigns)
+        end
 
       broadcast_event(ctx, "snapshot", snap)
 

@@ -85,6 +85,10 @@ Tycho.Kino.Performance.new(run: "adam")
 Tycho.Kino.GradientFlow.new(run: "adam")
 ```
 
+```elixir
+Tycho.Kino.Histograms.new(run: "adam")
+```
+
 And what it predicts for the validation districts, sent by the training at each epoch
 (`run.predictions`, below): how far off it is, and for which districts.
 
