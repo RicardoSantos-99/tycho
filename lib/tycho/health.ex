@@ -35,7 +35,7 @@ defmodule Tycho.Health do
   ## What the events can carry
 
   Three keys of `meta`, which `Tycho.Axon.attach/2` sends (`Tycho.emit/2` from a loop of your
-  own can too), make the alerts surer:
+  own can too, and `Tycho.Loop` sends the last one), make the alerts surer:
 
     * `:first_loss` (step events): the loss of the first batch, before any update. The first
       reading is the mean of many steps, and a learning rate far too high has already blown

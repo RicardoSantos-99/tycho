@@ -4,7 +4,8 @@ defmodule Tycho.Performance do
 
   @moduledoc """
   Where the time of a training goes, from the `meta.timing` of the events of
-  `Tycho.Axon` (see "Timing" there), and what is slowing it down.
+  `Tycho.Axon` (see "Timing" there) or of `Tycho.Loop` ("Where the time goes" there), and
+  what is slowing it down.
 
       perf = Tycho.Performance.new(batch_size: 64)
       perf = Tycho.Performance.observe(perf, meta)    # for each event
@@ -17,7 +18,11 @@ defmodule Tycho.Performance do
       stream, and any other handler of the loop;
     * **Tycho**: this library's own step events;
     * **after each epoch**: copying the weights for the epoch event, the gradients and
-      the validation, when they are asked for.
+      the validation, when they are asked for; in a `Tycho.Loop`, also what its function does
+      after its last step.
+
+  A `Tycho.Loop` that does not tell its data from its steps (`Tycho.Loop.data/2`) has both in
+  **compute**, and one without steps (`Tycho.Loop.step/2`) its whole epochs: `summary/1` says so.
 
   `summary/1` looks at the last epoch (or, before the first one ends, at the steps so
   far) and names the largest of them, with what to try:
@@ -79,8 +84,9 @@ defmodule Tycho.Performance do
       epoch: meta[:epoch],
       steps: n,
       compute: t.compute,
-      data: t.data,
-      overhead: t.overhead
+      data: t.data || 0,
+      overhead: t.overhead,
+      split: t.data != nil
     }
 
     %{
@@ -92,21 +98,23 @@ defmodule Tycho.Performance do
 
   def observe(%__MODULE__{} = perf, %{type: :epoch, timing: %{} = t} = meta) do
     perf = seen(perf, meta)
-    after_epoch = (t[:params] || 0) + (t[:gradients] || 0) + (t[:validation] || 0)
+    after_epoch = after_steps(t)
 
     epoch = %{
       run: meta[:run],
       epoch: meta[:epoch],
       steps: t.steps,
       compute: t.compute,
-      data: t.data,
+      data: t.data || 0,
       overhead: t.overhead,
+      split: t.data != nil,
       seconds: t[:seconds],
+      rest: t[:rest],
       params: t[:params],
       gradients: t[:gradients],
       validation: t[:validation],
       after: after_epoch,
-      total: (t[:seconds] || t.compute + t.data + t.overhead) + after_epoch,
+      total: (t[:seconds] || t.compute + (t.data || 0) + t.overhead) + after_epoch,
       memory: t[:memory]
     }
 
@@ -114,6 +122,9 @@ defmodule Tycho.Performance do
   end
 
   def observe(perf, _meta), do: perf
+
+  defp after_steps(t),
+    do: Enum.sum(for k <- [:rest, :params, :gradients, :validation], do: t[k] || 0)
 
   defp seen(perf, meta) do
     case meta[:run] do
@@ -141,7 +152,8 @@ defmodule Tycho.Performance do
           steps: a.steps + b.steps,
           compute: a.compute + b.compute,
           data: a.data + b.data,
-          overhead: a.overhead + b.overhead
+          overhead: a.overhead + b.overhead,
+          split: a.split and b.split
         }
     end)
   end
@@ -149,8 +161,9 @@ defmodule Tycho.Performance do
   @doc """
   The current picture: `rate` (steps per second), `samples` (per second, with
   `:batch_size`), `step` (seconds per step), `shares` of the time (`compute`, `data`,
-  `overhead`, `params`, `gradients`, `validation`, adding up to 1), `seconds` of each in
-  the window, the `window` looked at (`"epoch N"` or `"the last N steps"`), `first_step`,
+  `overhead`, `rest`, `params`, `gradients`, `validation`, adding up to 1; `rest` is what the
+  function of a `Tycho.Loop` does after its last step), `seconds` of each in the window,
+  `split` (`false` when the wait for data is not known, and is in `compute`), the `window` looked at (`"epoch N"` or `"the last N steps"`), `first_step`,
   `findings`, the largest first, `run`, the run of the window (`nil` when its steps come
   from several), and `runs`, the runs seen since the last start (more than one when
   several train at once).
@@ -162,14 +175,14 @@ defmodule Tycho.Performance do
 
       {label, w} ->
         steps_time = w.compute + w.data + w.overhead
-        after_epoch = (w[:params] || 0) + (w[:gradients] || 0) + (w[:validation] || 0)
-        total = steps_time + after_epoch
-        rate = if steps_time > 0, do: w.steps / steps_time
+        total = steps_time + after_steps(w)
+        rate = if steps_time > 0 and w.steps > 0, do: w.steps / steps_time
 
         seconds = %{
           compute: w.compute,
           data: w.data,
           overhead: w.overhead,
+          rest: w[:rest] || 0,
           params: w[:params] || 0,
           gradients: w[:gradients] || 0,
           validation: w[:validation] || 0
@@ -185,6 +198,7 @@ defmodule Tycho.Performance do
           step: if(w.steps > 0, do: steps_time / w.steps),
           seconds: seconds,
           shares: shares,
+          split: w.split,
           first_step: perf.first_step,
           findings: findings(w, seconds, steps_time, total, perf),
           run: w[:run],
@@ -196,7 +210,8 @@ defmodule Tycho.Performance do
   # The last finished epoch; before one ends, the last 20 intervals.
   defp window(%{epochs: [_ | _] = epochs}) do
     e = List.last(epochs)
-    if e.steps > 0, do: {"epoch #{(e.epoch || 0) + 1}", e}
+    # (Without steps, a Tycho.Loop has the time of its function in compute.)
+    if e.steps > 0 or e.compute > 0, do: {"epoch #{(e.epoch || 0) + 1}", e}
   end
 
   defp window(%{intervals: []}), do: nil
@@ -211,16 +226,15 @@ defmodule Tycho.Performance do
       end
 
     sum =
-      Enum.reduce(last, %{run: run, steps: 0, compute: 0.0, data: 0.0, overhead: 0.0}, fn i,
-                                                                                          acc ->
+      Enum.reduce(last, %{steps: 0, compute: 0.0, data: 0.0, overhead: 0.0}, fn i, acc ->
         %{
-          run: run,
           steps: acc.steps + i.steps,
           compute: acc.compute + i.compute,
           data: acc.data + i.data,
           overhead: acc.overhead + i.overhead
         }
       end)
+      |> Map.merge(%{run: run, split: Enum.all?(last, & &1.split)})
 
     {"the last #{sum.steps} steps", sum}
   end
@@ -228,7 +242,7 @@ defmodule Tycho.Performance do
   defp findings(w, s, steps_time, total, perf) do
     data = share(s.data, steps_time)
     overhead = share(s.overhead, steps_time)
-    after_epoch = share(s.params + s.gradients + s.validation, total)
+    after_epoch = share(after_steps(s), total)
     spent = spent(perf)
 
     found =
@@ -240,7 +254,7 @@ defmodule Tycho.Performance do
              level(spent.data),
              "Waiting for data",
              "#{pct(data)} of each step is spent between steps (#{ms(s.data / w.steps)} against #{ms(s.compute / w.steps)} of computation): the next batch is slow to arrive. #{in_all(spent.data)}",
-             "Build the batches before training (Nx.to_batched/2 on tensors already in memory), move decoding and augmentation out of the stream or into a defn, or use larger batches. A slow handler of your own on :iteration_completed shows up here too."
+             "Build the batches before training (Nx.to_batched/2 on tensors already in memory), move decoding and augmentation out of the stream or into a defn, or use larger batches. With Axon.Loop, a slow handler of your own on :iteration_completed shows up here too."
            )},
         after_epoch > 0.25 && {after_epoch, after_epoch_finding(s, after_epoch, spent.after)},
         overhead > 0.1 &&
@@ -250,7 +264,7 @@ defmodule Tycho.Performance do
              level(spent.overhead),
              "Tycho's own events",
              "#{pct(overhead)} of each step goes to Tycho: its step events, the widgets listening to them and the flight recorder, if on. #{in_all(spent.overhead)}",
-             "Emit less often: a larger every: in Tycho.Axon.attach/2 (and flight: false when no loss spike is to be caught)."
+             "Emit less often: a larger every: in Tycho.Axon.attach/2 or Tycho.Loop.new/3 (and flight: false when no loss spike is to be caught)."
            )}
       ]
       |> Enum.filter(& &1)
@@ -258,21 +272,53 @@ defmodule Tycho.Performance do
       |> Enum.map(&elem(&1, 1))
 
     found =
-      if found == [] do
-        [
-          finding(
-            "compute",
-            "info",
-            "The computation is the limit",
-            "#{pct(share(s.compute, total))} of the time is the training steps themselves (#{ms(s.compute / max(w.steps, 1))} a step): nothing around them is slowing the training down.",
-            "To go faster: #{compiler_text(perf.compiler)}larger batches (more samples per step for about the same time on a parallel device), a smaller model, or a GPU."
-          )
-        ]
-      else
-        found
+      cond do
+        found != [] ->
+          found
+
+        w.steps == 0 ->
+          [
+            finding(
+              "compute",
+              "info",
+              "Only whole epochs are timed",
+              "The function of this Tycho.Loop takes #{pct(share(s.compute, total))} of the time (#{secs(s.compute)} in this epoch), and does not say when a step ends.",
+              "Call Tycho.Loop.step/2 after each step to see how long they take."
+            )
+          ]
+
+        true ->
+          [
+            compute_finding(
+              w.split,
+              "#{pct(share(s.compute, total))} of the time is the training steps",
+              "(#{ms(s.compute / w.steps)} a step)",
+              "To go faster: #{compiler_text(perf.compiler)}larger batches (more samples per step for about the same time on a parallel device), a smaller model, or a GPU."
+            )
+          ]
       end
 
     found ++ compile_finding(perf, w)
+  end
+
+  defp compute_finding(true, share, each, hint) do
+    finding(
+      "compute",
+      "info",
+      "The computation is the limit",
+      "#{share} themselves #{each}: nothing around them is slowing the training down.",
+      hint
+    )
+  end
+
+  defp compute_finding(false, share, each, hint) do
+    finding(
+      "compute",
+      "info",
+      "The steps take the time",
+      "#{share}, with the getting of their batches #{each}: Tycho.Loop.data/2 tells them apart.",
+      "If the batches are ready before the training, it is the computation. " <> hint
+    )
   end
 
   # What went to each of them since the start.
@@ -301,9 +347,11 @@ defmodule Tycho.Performance do
         {"the validation", s.validation,
          "Use a smaller validation set (a few thousand rows say as much), or run it every few epochs."},
         {"the gradients", s.gradients,
-         "Use a smaller gradients: sample in Tycho.Axon.attach/2: a few hundred rows are enough."},
+         "Use a smaller sample in gradients: (Tycho.Axon.attach/2, Tycho.Loop.new/3): a few hundred rows are enough."},
+        {"what your function does after its last step", s.rest,
+         "If it is a validation: use fewer rows (a few thousand say as much), or run it every few epochs."},
         {"copying the weights", s.params,
-         "params: false in Tycho.Axon.attach/2 if no widget needs the weights, or fewer widgets that keep them."}
+         "params: false in Tycho.Axon.attach/2 (no params: in Tycho.Loop.new/3) if no widget needs the weights, or fewer widgets that keep them."}
       ]
       |> Enum.max_by(&elem(&1, 1))
 

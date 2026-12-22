@@ -54,6 +54,14 @@ defmodule Tycho.LoopTest do
     on_exit(fn -> Tycho.stop(id) end)
   end
 
+  defp observed(health) do
+    receive do
+      {:seen, m, meta} -> health |> Tycho.Health.observe(m, meta) |> observed()
+    after
+      0 -> health
+    end
+  end
+
   defp events(run) do
     receive do
       {type, ^run, m, meta} -> [{type, m, meta} | events(run)]
@@ -153,6 +161,109 @@ defmodule Tycho.LoopTest do
       end
     end
 
+    test "gradients: goes with each epoch, by layer; what is not by layer is refused" do
+      listen(run: "g")
+      grads = fn s -> %{"dense_0" => %{"kernel" => Nx.tensor(s.w)}} end
+      state = Loop.run(loop("g", gradients: grads, epochs: 2))
+      assert [{:start, _, start}, {:epoch, _, _}, {:epoch, _, last}, _] = events("g")
+      refute Map.has_key?(start, :gradients)
+      assert last.gradients == %{"dense_0" => %{"kernel" => Nx.tensor(state.w)}}
+
+      # None to give at some epoch, as with those kept in the state by a step.
+      Loop.run(loop("g", gradients: fn s -> if s.seen > 1, do: grads.(s) end, epochs: 2))
+      assert [_, {:epoch, _, first}, {:epoch, _, second}, _] = events("g")
+      refute Map.has_key?(first, :gradients)
+      assert is_map(second.gradients)
+
+      for bad <- [Nx.tensor([1.0]), %{d: %{"kernel" => Nx.tensor([1.0])}}, 0.5] do
+        assert_raise ArgumentError, ~r/gradients: must give the gradients by layer/, fn ->
+          Loop.run(loop("g", gradients: fn _ -> bad end, epochs: 1))
+        end
+      end
+
+      assert_raise ArgumentError, ~r/gradients: must be fn state/, fn ->
+        loop("g", gradients: {1, 2})
+      end
+    end
+
+    test "Health finds vanishing gradients in them" do
+      t = &Nx.broadcast(&1, {2, 2})
+      grads = %{"dense_0" => %{"kernel" => t.(1.0e-6)}, "dense_1" => %{"kernel" => t.(1.0)}}
+      test = self()
+      Tycho.listen(:loop_health, fn m, meta -> send(test, {:seen, m, meta}) end, run: "v")
+      Loop.run(loop("v", gradients: fn _ -> grads end))
+      Tycho.stop(:loop_health)
+
+      state = observed(Tycho.Health.new())
+      assert %{detail: detail} = Enum.find(Tycho.Health.alerts(state), &(&1.id == "vanishing"))
+      assert detail =~ "dense_0"
+    end
+
+    test "the validation loss of each row: its mean, and the ten parts Health compares" do
+      listen(run: "rows")
+      run = &Loop.run(loop("rows", train: fn s, _ -> {s, %{validation_loss: &1}} end, epochs: 1))
+
+      sent = fn losses ->
+        run.(losses)
+        [_, {:epoch, m, meta}, _] = events("rows")
+        {m["validation_loss"], meta[:validation_parts]}
+      end
+
+      # 57 rows: the last 7 are in the mean and in no part, as with Tycho.Axon.
+      losses = Enum.map(0..56, &(&1 * 1.0))
+      parts = for i <- 0..9, do: i + 20.0
+      assert sent.(losses) == {28.0, parts}
+      assert sent.(Nx.tensor(losses)) == {28.0, parts}
+      assert sent.(Nx.tensor(losses) |> Nx.reshape({57, 1})) == {28.0, parts}
+
+      # Too few rows to say anything, one number, and a loss that broke.
+      assert sent.(Enum.take(losses, 49)) == {24.0, nil}
+      assert sent.(0.25) == {0.25, nil}
+      assert sent.(Nx.tensor([0.25])) == {0.25, nil}
+      assert sent.([:nan | losses]) == {:nan, nil}
+      assert sent.([:infinity | losses]) == {:infinity, nil}
+
+      for {bad, message} <- [
+            {Nx.iota({6, 4}),
+             ~r/"validation_loss".*one number, or the loss of each row.*\{6, 4\}/},
+            {[], ~r/"validation_loss"/},
+            {[1.0, :oops], ~r/"validation_loss"/}
+          ] do
+        assert_raise ArgumentError, message, fn -> run.(bad) end
+      end
+    end
+
+    test "a rise by chance is told from overfitting, with the rows" do
+      # Better on average at epoch 2 than at 6, but in no more parts than chance gives.
+      health = fn rows ->
+        train = fn s, run ->
+          noise = fn i ->
+            if rem(i, 10) < 5, do: 1.0 + 0.2 * run.epoch, else: 1.03 - 0.19 * run.epoch
+          end
+
+          losses = for i <- 0..99, do: if(run.epoch == 0, do: 1.0, else: noise.(i))
+          mean = Enum.sum(losses) / 100
+
+          {s,
+           %{
+             "loss" => 1.0 / (run.epoch + 1),
+             "validation_loss" => if(rows, do: losses, else: mean)
+           }}
+        end
+
+        test = self()
+        Tycho.listen(:loop_health, fn m, meta -> send(test, {:seen, m, meta}) end, run: "c")
+        Loop.run(loop("c", train: train, epochs: 5))
+        Tycho.stop(:loop_health)
+        Tycho.Health.new() |> observed() |> Tycho.Health.alerts() |> Enum.map(& &1.id)
+      end
+
+      assert "overfitting" in health.(false)
+      ids = health.(true)
+      assert "validation_up" in ids
+      refute "overfitting" in ids
+    end
+
     test "a training that fails says so, and the error goes on" do
       listen(run: "f")
 
@@ -229,6 +340,149 @@ defmodule Tycho.LoopTest do
       Loop.run(loop("n", train: stepping(), every: 4, epochs: 2))
       steps = for {:step, m, meta} <- events("n"), do: {meta.epoch, meta.step, m["loss"]}
       assert steps == [{0, 4, 4}, {0, 8, 8}, {1, 12, 2}, {1, 16, 6}, {1, 20, 10}]
+    end
+
+    # 6 steps of 20 ms, each after 10 ms for its batch, and 40 ms at the end of the epoch.
+    defp timed(run, opts) do
+      train = fn state, run ->
+        slow = Stream.map(1..6, fn i -> Process.sleep(10) && i end)
+        batches = if opts[:data], do: Loop.data(run, slow), else: slow
+
+        Enum.each(batches, fn i ->
+          Process.sleep(20)
+          if opts[:steps] != false, do: Loop.step(run, %{"loss" => i})
+        end)
+
+        Process.sleep(40)
+        {state, %{"loss" => 1.0}}
+      end
+
+      weights = fn s -> %{"dense_0" => %{"kernel" => Nx.tensor(s.w)}} end
+      Loop.run(loop(run, train: train, every: 2, epochs: 2, params: weights, gradients: weights))
+    end
+
+    test "its time: the steps with their batches, and what comes after them" do
+      listen(run: "time")
+      timed("time", [])
+      all = events("time")
+      steps = for {:step, _, %{timing: t}} <- all, do: t
+      # The first step is apart: it compiles.
+      assert Enum.map(steps, & &1.steps) == [1, 2, 2, 2, 2, 2]
+      assert Enum.all?(steps, &(&1.data == nil))
+      assert [a, b] = for({:epoch, _, %{timing: t}} <- all, do: t)
+      assert {a.steps, b.steps} == {5, 6}
+      assert a.first_step == b.first_step and a.first_step >= 0.03
+
+      assert b.data == nil and b.validation == nil
+      assert_in_delta b.compute, 0.18, 0.05
+      assert_in_delta b.rest, 0.04, 0.02
+      assert_in_delta b.seconds, b.compute + b.overhead, 0.005
+      assert b.params >= 0 and b.gradients >= 0 and b.memory > 0
+    end
+
+    test "with data/2, the wait for the batches apart from the steps" do
+      listen(run: "data")
+      timed("data", data: true)
+      all = events("data")
+      b = for({:epoch, _, %{timing: t}} <- all, do: t) |> List.last()
+      assert_in_delta b.data, 0.06, 0.03
+      assert_in_delta b.compute, 0.12, 0.04
+      assert for({:step, _, %{timing: t}} <- all, do: t) |> Enum.all?(&(&1.data > 0.005))
+    end
+
+    test "without step/2, whole epochs" do
+      listen(run: "whole")
+      timed("whole", steps: false)
+      b = for({:epoch, _, %{timing: t}} <- events("whole"), do: t) |> List.last()
+      assert b.steps == 0 and b.first_step == nil and b.rest == nil
+      assert_in_delta b.seconds, 0.22, 0.05
+      assert b.compute == b.seconds
+    end
+
+    test "data/2 gives what it is given, and stops where the loop does" do
+      listen(run: "pull")
+      test = self()
+
+      train = fn state, run ->
+        assert Loop.data(run, fn -> :made end) == :made
+        assert run |> Loop.data([1, 2, 3]) |> Enum.to_list() == [1, 2, 3]
+        assert run |> Loop.data(1..9) |> Enum.take(2) == [1, 2]
+        assert run |> Loop.data(%{a: 1}) |> Enum.to_list() == [a: 1]
+
+        closed = Stream.resource(fn -> 0 end, &{[&1], &1 + 1}, fn _ -> send(test, :closed) end)
+
+        stop_at_4 = fn i, _ -> if i < 4, do: {:cont, i}, else: {:halt, i} end
+        found = run |> Loop.data(closed) |> Enum.reduce_while(0, stop_at_4)
+        assert found == 4
+        # Pulled one at a time by another: the time of the one who reads is not the data's.
+        slow = Stream.map(1..5, fn i -> Process.sleep(10) && i end)
+        for {1, _} <- Stream.zip(Loop.data(run, 1..5), slow), do: :ok
+        Loop.step(run)
+        Loop.step(run)
+        {state, %{}}
+      end
+
+      Loop.run(loop("pull", train: train, epochs: 1))
+      assert_received :closed
+
+      assert_raise ArgumentError, ~r/Tycho.Loop.data\/2: the first argument is the run/, fn ->
+        Loop.data([1], [2])
+      end
+    end
+
+    test "the reader of a zipped stream is not the wait for its data" do
+      listen(run: "zip")
+
+      train = fn state, run ->
+        slow = Stream.map(1..5, fn i -> Process.sleep(10) && i end)
+
+        for {_, _} <- Stream.zip(Loop.data(run, 1..5), slow) do
+          Process.sleep(10)
+          Loop.step(run)
+        end
+
+        {state, %{}}
+      end
+
+      Loop.run(loop("zip", train: train, epochs: 2))
+      b = for({:epoch, _, %{timing: t}} <- events("zip"), do: t) |> List.last()
+      assert b.data < 0.01 and b.compute > 0.09
+    end
+
+    test "what is read after the last step, as a validation, is not a wait of the steps" do
+      listen(run: "val")
+
+      train = fn state, run ->
+        for _ <- Loop.data(run, 1..3), do: Process.sleep(10) && Loop.step(run)
+        for _ <- Loop.data(run, Stream.map(1..3, fn _ -> Process.sleep(20) end)), do: :ok
+        {state, %{}}
+      end
+
+      Loop.run(loop("val", train: train, epochs: 2, every: 1))
+      all = events("val")
+      b = for({:epoch, _, %{timing: t}} <- all, do: t) |> List.last()
+      assert b.data < 0.005 and b.rest >= 0.06
+      assert for({:step, _, %{timing: t}} <- all, do: t.data) |> Enum.all?(&(&1 < 0.005))
+    end
+
+    test "a pause is not time of a step" do
+      listen(run: "held")
+
+      spawn_link(fn ->
+        Process.sleep(60)
+        Control.request("held", :pause)
+        Process.sleep(400)
+        Control.request("held", :resume)
+      end)
+
+      train = fn state, run ->
+        for _ <- 1..10, do: Process.sleep(10) && Loop.step(run)
+        {state, %{}}
+      end
+
+      Loop.run(loop("held", train: train, epochs: 1))
+      [t] = for({:epoch, _, %{timing: t}} <- events("held"), do: t)
+      assert t.seconds < 0.3 and t.compute < 0.25
     end
 
     test "a Stop ends it at once, and the epoch cut short is not reported" do

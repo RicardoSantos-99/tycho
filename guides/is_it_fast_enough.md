@@ -35,6 +35,11 @@ The steps of a small network take a tenth of a millisecond, and most of the time
 around them. That is worth a note, not a warning: each finding says how much time it took in
 all, and it is a warning from 5 seconds on.
 
+A loop of your own is timed too, if it is a `Tycho.Loop` that calls `Tycho.Loop.step/2` after
+each step. The time of a step then has in it the getting of its batch, and the widget says so;
+`Tycho.Loop.data/2` around the batches tells them apart. What the function does after its last
+step (its validation, say) has a part of its own. See [Without Axon](without_axon.md).
+
 `Tycho.Performance` is the same without Kino: feed it the events' `meta` and ask for
 `summary/1`.
 

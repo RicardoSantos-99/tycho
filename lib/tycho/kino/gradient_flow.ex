@@ -24,7 +24,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     Two measures:
       * **gradient**: `‖∂loss/∂W‖` of each layer's kernel, on the fixed sample the
-        adapter's `gradients:` option gives (without it, this view stays empty);
+        `gradients:` option of `Tycho.Axon.attach/2` gives, or what that of `Tycho.Loop.new/3`
+        returns (without it, this view stays empty);
       * **update**: `‖W_now − W_before‖ / ‖W_now‖`, how much each layer's weights changed
         in the epoch, relative to their size: what the optimizer did with the gradients
         (divided by the epochs in between when the widget skipped some to keep up).
@@ -189,7 +190,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
               "its \"kernel\", as Axon keeps them), so there is no row to draw.",
           else:
             "This training sends no weights and no gradients, so there is nothing to draw: " <>
-              "see params: and gradients: of Tycho.Axon.attach/2, or params: of Tycho.Loop."
+              "see params: and gradients: of Tycho.Axon.attach/2 or Tycho.Loop.new/3."
 
       if ctx.assigns.nothing != text, do: broadcast_event(ctx, "nothing", text)
       {:noreply, assign(ctx, nothing: text)}

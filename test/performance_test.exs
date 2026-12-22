@@ -84,6 +84,46 @@ defmodule Tycho.PerformanceTest do
     refute hd(Performance.summary(p).findings).hint =~ "EXLA"
   end
 
+  test "a loop that does not tell its data from its steps, or has no steps" do
+    # As Tycho.Loop sends them: data: nil is not known, rest: what comes after the last step.
+    p = Performance.new(batch_size: 10)
+    p = Performance.observe(p, step(10, 0.4, nil))
+    assert %{split: false, rate: 25.0, shares: %{compute: 1.0}} = Performance.summary(p)
+
+    p = Performance.observe(p, epoch(0, %{data: nil, seconds: 1.01, rest: 0.0}))
+    s = Performance.summary(p)
+    assert [%{id: "compute", level: "info", title: title, detail: detail} | _] = s.findings
+    assert title == "The steps take the time"
+    assert detail =~ "with the getting of their batches" and detail =~ "Tycho.Loop.data/2"
+
+    # Told apart, it is as with Axon.
+    p = Performance.observe(p, epoch(1, %{data: 0.0, seconds: 1.01, rest: 0.0}))
+
+    assert %{split: true, findings: [%{title: "The computation is the limit"} | _]} =
+             Performance.summary(p)
+
+    p = Performance.observe(p, epoch(2, %{data: nil, seconds: 1.01, rest: 3.0}))
+    s = Performance.summary(p)
+    assert_in_delta s.shares.rest, 3 / 4.011, 1.0e-6
+    assert_in_delta s.shares |> Map.values() |> Enum.sum(), 1.0, 1.0e-9
+    assert [%{id: "after_epoch", detail: detail} | _] = s.findings
+    assert detail =~ "what your function does after its last step (3.0 s)"
+
+    # No step/2: whole epochs, and no rate.
+    whole = %{steps: 0, compute: 2.0, data: nil, overhead: 0, seconds: 2.0, rest: nil}
+    p = Performance.new() |> Performance.observe(%{type: :start})
+    s = p |> Performance.observe(epoch(0, whole)) |> Performance.summary()
+    assert %{rate: nil, step: nil, window: "epoch 1", split: false} = s
+    assert [%{title: "Only whole epochs are timed", hint: hint}] = s.findings
+    assert hint =~ "Tycho.Loop.step/2"
+
+    # An epoch of Axon with the first step only has nothing timed yet.
+    one = %{steps: 0, compute: 0.0, data: 0.0, overhead: 0.0, seconds: 3.0}
+    s = Performance.new() |> Performance.observe(epoch(0, one)) |> Performance.summary()
+    assert %{rate: nil, findings: []} = s
+    refute Map.has_key?(s, :shares)
+  end
+
   test "says what it cannot use" do
     for bad <- ["64", 0, -1, 2.5] do
       assert_raise ArgumentError, ~r/:batch_size must be a whole number above 0/, fn ->

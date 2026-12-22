@@ -8,8 +8,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
         Tycho.Kino.Health.new(model: model, inputs: x, halt_on: [:nan, :diverging])
 
-    Gradient checks need `gradients:` in `Tycho.Axon.attach/2`; overfitting needs
-    `validation:`; dead neurons need `:model` and `:inputs` here.
+    Gradient checks need `gradients:` in `Tycho.Axon.attach/2` or `Tycho.Loop.new/3`;
+    overfitting needs `validation:`, or a `"validation_loss"` from the function of the loop; dead neurons need `:model` and `:inputs` here.
 
     Options:
       * `:model`, `:inputs`: a model and an `{n, features}` tensor of inputs, to check

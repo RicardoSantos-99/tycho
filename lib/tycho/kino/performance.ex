@@ -8,7 +8,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
         Tycho.Kino.Performance.new(batch_size: 64)
 
-    Needs the timing of `Tycho.Axon.attach/2` (on by default). A new run (`:start` event)
+    Needs the timing of `Tycho.Axon.attach/2` (on by default) or of `Tycho.Loop` (which times
+    its steps with `Tycho.Loop.step/2`, and the wait for data apart with `data/2`). A new run (`:start` event)
     starts over. It follows one training at a time, and says which one it leaves out: give
     it `run:` to pick one when several train at once (`Tycho.Fork`).
 
@@ -89,8 +90,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp observe(ctx, meta) do
       status = if meta.type == :done, do: "done", else: "running"
 
-      # Steps that carry no timing: Tycho.Axon.attach/2 given timing: false, a Tycho.Loop,
-      # the Python package, events of one's own.
+      # Steps that carry no timing: Tycho.Axon.attach/2 given timing: false, the Python
+      # package, events of one's own.
       untimed =
         case meta.type do
           :start -> false

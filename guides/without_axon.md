@@ -102,6 +102,62 @@ and the learning rate of `Tycho.Kino.Progress` work between two epochs (within o
 
 See [What if I had changed it at epoch 30?](what_if.md) for what the answer says.
 
+### Its time, its gradients and its validation
+
+Three things more, each optional, give the widgets what they have of a training of Axon:
+
+```elixir
+defmodule Measure do
+  import Nx.Defn
+
+  # the loss of each row, and the gradients on a few rows
+  defn losses(p, x, y), do: Nx.mean(Nx.pow(Net.predict(p, x) - y, 2), axes: [-1])
+  defn gradients(p, x, y), do: grad(p, &Net.loss(&1, x, y))
+end
+
+by_layer = fn p ->
+  %{
+    "dense_0" => %{"kernel" => p.w1, "bias" => p.b1},
+    "dense_1" => %{"kernel" => p.w2, "bias" => p.b2}
+  }
+end
+
+train = fn p, run ->
+  lr = run.hyperparams.learning_rate
+
+  {p, losses} =
+    run
+    |> Tycho.Loop.data(Enum.shuffle(batches))
+    |> Enum.reduce({p, []}, fn {x, y}, {p, losses} ->
+      {p, loss} = Net.step(p, x, y, lr)
+      loss = Nx.to_number(loss)
+      Tycho.Loop.step(run, %{"loss" => loss})
+      {p, [loss | losses]}
+    end)
+
+  loss = Enum.sum(losses) / length(losses)
+  {p, %{"loss" => loss, "validation_loss" => Measure.losses(p, x_val, y_val)}}
+end
+
+loop =
+  Tycho.Loop.new(train, weights,
+    run: "mine",
+    epochs: 30,
+    hyperparams: [learning_rate: 0.02],
+    params: by_layer,
+    gradients: fn p -> by_layer.(Measure.gradients(p, x_sample, y_sample)) end
+  )
+```
+
+  * **Time**: `Tycho.Loop.step/2` after each step tells `Tycho.Kino.Performance` how long they
+    take, and `Tycho.Loop.data/2` around the batches how much of it was waiting for them.
+    Without the second, the two are shown together; without the first, only whole epochs are.
+  * **Gradients**: `gradients:` is called at the end of each epoch. `Tycho.Kino.GradientFlow`
+    draws them, and `Tycho.Health` says when they vanish or explode. A few hundred rows, always
+    the same, are enough.
+  * **The validation loss of each row**, in place of its mean (which is what is drawn): with 50
+    rows or more, `Tycho.Health` tells overfitting from a rise that a few rows explain.
+
 ## Two networks, as in a GAN
 
 A generator and a discriminator are two sets of weights and two losses, in one loop. Give the
@@ -123,7 +179,12 @@ loop =
     epochs: 30,
     hyperparams: [g_lr: 2.0e-4, d_lr: 2.0e-4],
     modes: [quality: :max],
-    params: fn s -> Map.merge(prefixed.(s.g, "g_"), prefixed.(s.d, "d_")) end
+    params: fn s -> Map.merge(prefixed.(s.g, "g_"), prefixed.(s.d, "d_")) end,
+    # of each network by its own loss, on the same noise and pictures at every epoch
+    gradients: fn s ->
+      {g, d} = gradients(s.g, s.d, noise, pictures)
+      Map.merge(prefixed.(g, "g_"), prefixed.(d, "d_"))
+    end
   )
 
 Tycho.Kino.Samples.new(fn s ->
@@ -135,7 +196,10 @@ end)
 
 Neither loss says how it goes: each one rises when the other network gets better. So
 `Tycho.Health` checks them for NaN only, and says so; named as the loss (`loss: "g_loss"`),
-that of a healthy GAN would be reported as stuck. What says it is the pictures, and a score of
+that of a healthy GAN would be reported as stuck. With `gradients:`, it does say when one of
+the networks no longer learns: in our tests on handwritten digits, a generator that had come to
+draw a single picture was reported (vanishing gradients), and three healthy GANs were not. What
+says how good it is are the pictures, and a score of
 them (`quality` here): how sure a classifier of real pictures is of them, and how many of the
 classes they cover. That is also the metric to give the widgets that compare:
 `Tycho.Kino.WhatIf.new(fork, metric: "quality")`, `Tycho.Seeds.run(..., metric: "quality")` and

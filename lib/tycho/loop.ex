@@ -93,6 +93,27 @@ defmodule Tycho.Loop do
         end
       end)
 
+  ## Where the time goes
+
+  `Tycho.Kino.Performance` times what is between two calls of `step/2`: the getting of a batch
+  and the step on it, together. `data/2` around the batches tells them apart:
+
+      Enum.reduce_while(Tycho.Loop.data(run, batches), state, fn batch, state -> ... end)
+
+  What the function does after its last step (a validation, a mean) is a part of its own, and
+  so are the `:params` and `:gradients` of the event. The first step, which compiles, is left
+  out of the others, with what comes before it. Without `step/2`, only whole epochs are timed.
+
+  ## The validation loss, row by row
+
+  A validation loss that goes up may be overfitting, or a few rows of the validation set.
+  `Tycho.Health` tells one from the other with the loss of each row, 50 of them at least. Give
+  it (a tensor `{rows}` or a list of numbers, the rows always in the same order) in place of
+  the mean, which is what goes out as `"validation_loss"`:
+
+      losses = Axon.Losses.categorical_cross_entropy(y_val, predict(params, x_val), reduction: :none)
+      {state, %{"loss" => loss, "validation_loss" => losses}}
+
   ## Changes
 
   Between two epochs it takes what is asked with `Tycho.Control.change/2` (from
@@ -105,11 +126,9 @@ defmodule Tycho.Loop do
 
   ## What it does not send
 
-  Its events carry the metrics the function returns, and the weights with `:params`. Not
-  timings (`Tycho.Kino.Performance` stays empty), gradients (`Tycho.Kino.GradientFlow` has
-  the updates of the weights only, and `Tycho.Health` says nothing of vanishing or
-  exploding gradients) or the validation loss by parts of its rows (the overfitting check
-  of `Tycho.Health` goes without telling a real rise from the luck of the rows).
+  Next to `Tycho.Axon.attach/2`, its events lack how often the most common class is right on
+  the validation rows (`Tycho.Health` does not say that a classifier is no better than that),
+  and the batches of a loss spike (`Tycho.Flight`).
 
   ## Branches
 
@@ -120,6 +139,16 @@ defmodule Tycho.Loop do
 
   alias Tycho.{Checkpoint, Control}
 
+  # The places of the counters, after the three of Run.
+  @last_end 4
+  @epoch_start 5
+  @first 6
+  @split 7
+  @interval 8
+  @whole 12
+  @waited 16
+  @counters 16
+
   @enforce_keys [:train, :state, :run, :epochs]
   defstruct [
     :train,
@@ -127,6 +156,7 @@ defmodule Tycho.Loop do
     :run,
     :epochs,
     :params,
+    :gradients,
     :on_change,
     :seed,
     :record,
@@ -137,8 +167,9 @@ defmodule Tycho.Loop do
 
   defmodule Run do
     @moduledoc false
-    # What the function of a Tycho.Loop is given. `counter`: the steps done, and whether the
-    # epoch was cut short (and, for the end of a training that failed, its epoch).
+    # What the function of a Tycho.Loop is given. `counter`: the steps done, whether the
+    # epoch was cut short (and, for the end of a training that failed, its epoch), and the
+    # times (see "Timing").
     defstruct [:name, :epoch, :epochs, :hyperparams, :seed, :key, :about, :every, :counter]
   end
 
@@ -155,6 +186,12 @@ defmodule Tycho.Loop do
       `%{"dense_0" => %{"kernel" => t, "bias" => t}}`; in any other shape they stay out of the
       events, and only the function given to `examples/6` in place of a model gets them.
       Without this option that function gets the state;
+    * `:gradients`: `fn state -> gradients end`, by layer as the weights of `:params`, for
+      `Tycho.Kino.GradientFlow` and the checks of vanishing and exploding gradients of
+      `Tycho.Health`. It is called at the end of each epoch: compute there the gradients of
+      the loss on a fixed sample, a few hundred rows, or return those of the last step if the
+      state keeps them (`nil` when it has none yet). Leave out the layers you do not train:
+      theirs would look vanished. The guide [Without Axon](without_axon.md) has one;
     * `:on_change`: `fn state, change -> state end`, see "What lives in the state";
     * `:modes`: which way a metric is better, when its name does not say (`[regret: :min]`);
     * `:every`: `step/2` emits one of every so many (default 10);
@@ -165,12 +202,13 @@ defmodule Tycho.Loop do
   def new(train, state, opts) do
     Tycho.Args.options!(
       opts,
-      ~w(run epochs hyperparams params on_change modes every seed record)a,
+      ~w(run epochs hyperparams params gradients on_change modes every seed record)a,
       "Tycho.Loop.new/3"
     )
 
     function!(train, 2, "the first argument must be", "fn state, run -> {state, metrics} end")
     function!(opts[:params], 1, "params: must be", "fn state -> weights end")
+    function!(opts[:gradients], 1, "gradients: must be", "fn state -> gradients end")
     function!(opts[:on_change], 2, "on_change: must be", "fn state, change -> state end")
 
     if train == nil, do: raise(ArgumentError, "Tycho.Loop.new/3 needs a function")
@@ -202,6 +240,7 @@ defmodule Tycho.Loop do
       epochs: opts[:epochs],
       hyperparams: Map.new(Keyword.get(opts, :hyperparams, %{})),
       params: opts[:params],
+      gradients: opts[:gradients],
       on_change: opts[:on_change],
       modes: Tycho.Metric.modes!(opts[:modes], "Tycho.Loop.new/3"),
       every: every,
@@ -346,23 +385,87 @@ defmodule Tycho.Loop do
   """
   def step(run, metrics \\ %{})
 
-  def step(%Run{} = run, metrics) do
-    :counters.add(run.counter, 1, 1)
-    step = :counters.get(run.counter, 1)
+  def step(%Run{counter: c} = run, metrics) do
+    :counters.add(c, 1, 1)
+    step = :counters.get(c, 1)
 
     if rem(step, run.every) == 0 do
       metrics = if is_function(metrics, 0), do: metrics.(), else: metrics
+      # Reading a loss may be waiting for the step to be computed: it is time of the step.
+      numbers = numbers!(metrics, "Tycho.Loop.step/2")
+      ended = step_ended(c)
       meta = %{type: :step, epoch: run.epoch, step: step, run: run.name}
-      Tycho.emit(numbers!(metrics, "Tycho.Loop.step/2"), Map.merge(run.about, meta))
+      meta = Map.put(meta, :timing, timing(c, @interval))
+      for i <- 0..3, do: :counters.put(c, @interval + i, 0)
+      Tycho.emit(numbers, Map.merge(run.about, meta))
+      add(c, 2, now() - ended)
+    else
+      step_ended(c)
     end
 
-    with :stop <- Control.check(run.name) do
-      :counters.put(run.counter, 2, 1)
-      :stop
-    end
+    asked = now()
+    answer = Control.check(run.name)
+    go_on = now()
+    # A pause is time of nothing.
+    :counters.add(c, @epoch_start, go_on - asked)
+    :counters.put(c, @last_end, go_on)
+    if answer == :stop, do: :counters.put(c, 2, 1)
+    answer
   end
 
   def step(other, _metrics), do: not_a_run!("step/2", other)
+
+  @doc """
+  Times the getting of the data, for `Tycho.Kino.Performance` to show it apart from the steps
+  (see "Where the time goes"). `source` is what gives the batches, a list or a stream, and
+  what comes back gives the same ones; or a function without arguments that makes something (a
+  shuffle, a batch), called at once, and what it returns comes back.
+
+      for batch <- Tycho.Loop.data(run, batches), do: ...
+
+      batch = Tycho.Loop.data(run, fn -> read_batch(i) end)
+  """
+  def data(%Run{counter: c}, make) when is_function(make, 0) do
+    :counters.put(c, @split, 1)
+    began = now()
+    made = make.()
+    :counters.add(c, @waited, now() - began)
+    made
+  end
+
+  def data(%Run{counter: c}, source) do
+    :counters.put(c, @split, 1)
+    # A function of an accumulator and a reducer is an enumerable. The time is that between
+    # the end of the work on an element and the coming of the next.
+    fn acc, reducer ->
+      Process.put({__MODULE__, c}, now())
+
+      source
+      |> Enumerable.reduce(acc, fn element, acc ->
+        :counters.add(c, @waited, now() - Process.get({__MODULE__, c}))
+        reduced = reducer.(element, acc)
+        Process.put({__MODULE__, c}, now())
+        reduced
+      end)
+      |> resumed(c)
+    end
+  end
+
+  def data(other, _source), do: not_a_run!("data/2", other)
+
+  # Stream.zip/2 and such take one element at a time: what they do in between is not a wait.
+  defp resumed({:suspended, acc, next}, c) do
+    {:suspended, acc,
+     fn command ->
+       Process.put({__MODULE__, c}, now())
+       command |> next.() |> resumed(c)
+     end}
+  end
+
+  defp resumed(done, c) do
+    Process.delete({__MODULE__, c})
+    done
+  end
 
   defp not_a_run!(fun, other),
     do:
@@ -372,12 +475,85 @@ defmodule Tycho.Loop do
           "given (fn state, run -> ...), got: #{inspect(other, limit: 3)}"
       )
 
+  ## Timing
+
+  # In the counters, in native units. For the steps since the last step event, and for those
+  # of the epoch: how many, the time between them, Tycho's own part, and the wait for data.
+  defp add(c, what, n) do
+    :counters.add(c, @interval + what, n)
+    :counters.add(c, @whole + what, n)
+  end
+
+  # The end of a step, told apart if it is the first. Gives when.
+  defp step_ended(c) do
+    t = now()
+    took = t - :counters.get(c, @last_end)
+
+    if :counters.get(c, @first) == 0 do
+      # At least 1: 0 is none yet.
+      :counters.put(c, @first, max(took, 1))
+    else
+      add(c, 0, 1)
+      add(c, 1, took)
+      add(c, 3, min(:counters.get(c, @waited), took))
+    end
+
+    :counters.put(c, @waited, 0)
+    t
+  end
+
+  defp timing(c, from) do
+    [steps, took, overhead, data] = for i <- 0..3, do: :counters.get(c, from + i)
+    first = :counters.get(c, @first)
+
+    %{
+      steps: steps,
+      compute: seconds(took - data),
+      # Not told apart, it is in the time of the steps.
+      data: if(:counters.get(c, @split) == 1, do: seconds(data)),
+      overhead: seconds(overhead),
+      first_step: if(first > 0, do: seconds(first))
+    }
+  end
+
+  defp epoch_began(c) do
+    t = now()
+    for i <- 0..3, do: :counters.put(c, @whole + i, 0)
+    # What was waited for after the last step, as the rows of a validation, is of no step.
+    :counters.put(c, @waited, 0)
+    :counters.put(c, @epoch_start, t)
+    :counters.put(c, @last_end, t)
+  end
+
+  # `steps`: how many the training had done when the epoch began.
+  defp epoch_timing(c, steps) do
+    ended = now()
+    [from, last] = for i <- [@epoch_start, @last_end], do: :counters.get(c, i)
+
+    if :counters.get(c, 1) == steps do
+      # Nothing is known but the whole of it.
+      whole = seconds(ended - from)
+      Map.merge(timing(c, @whole), %{compute: whole, data: nil, seconds: whole, rest: nil})
+    else
+      Map.merge(timing(c, @whole), %{seconds: seconds(last - from), rest: seconds(ended - last)})
+    end
+  end
+
+  defp timed(fun) do
+    began = now()
+    made = fun.()
+    {seconds(now() - began), made}
+  end
+
+  defp now, do: System.monotonic_time()
+  defp seconds(native), do: System.convert_time_unit(native, :native, :nanosecond) / 1.0e9
+
   ## Training
 
   # `from`: where it starts (an epoch, its steps, the state of :rand) and, for a branch, its
   # seed and what it comes from.
   defp go(loop, state, from) do
-    counter = :counters.new(3, [])
+    counter = :counters.new(@counters, [])
     :counters.put(counter, 1, Map.get(from, :steps, 0))
     seed = Map.get(from, :seed)
 
@@ -404,7 +580,8 @@ defmodule Tycho.Loop do
       true -> :ok
     end
 
-    start = %{epochs: loop.epochs, iterations: nil}
+    compiler = inspect(Nx.Defn.default_options()[:compiler])
+    start = %{epochs: loop.epochs, iterations: nil, compiler: compiler}
     start = if from[:forked_from], do: Map.put(start, :forked_from, from.forked_from), else: start
     start = with_params(Map.merge(start, learning_rate(c)), c, state)
     if loop.record, do: Tycho.Recorder.begin(loop.record, loop.run, said)
@@ -432,6 +609,8 @@ defmodule Tycho.Loop do
     if seeded?(c), do: :rand.seed(:exsss, {c.loop.seed || 0, c.seed || 0, epoch})
     :counters.put(c.counter, 2, 0)
     :counters.put(c.counter, 3, epoch)
+    steps = :counters.get(c.counter, 1)
+    epoch_began(c.counter)
 
     {state, metrics} =
       case c.loop.train.(state, for_epoch(c, epoch)) do
@@ -447,8 +626,21 @@ defmodule Tycho.Loop do
     if :counters.get(c.counter, 2) == 1 do
       done(c, state, epoch, :halted)
     else
+      {metrics, parts} = by_rows(metrics)
       numbers = numbers!(metrics, "the function of Tycho.Loop")
-      emit(c, :epoch, epoch, with_params(%{}, c, state), numbers)
+      timing = epoch_timing(c.counter, steps)
+      {t_params, meta} = timed(fn -> with_params(%{}, c, state) end)
+      {t_gradients, meta} = timed(fn -> with_gradients(meta, c, state) end)
+      meta = if parts, do: Map.put(meta, :validation_parts, parts), else: meta
+
+      after_steps = %{
+        params: c.loop.params && t_params,
+        gradients: c.loop.gradients && t_gradients,
+        validation: nil,
+        memory: :erlang.memory(:total)
+      }
+
+      emit(c, :epoch, epoch, Map.put(meta, :timing, Map.merge(timing, after_steps)), numbers)
 
       case control(c, state, epoch) do
         {:continue, c, state} -> epoch(c, state, epoch + 1)
@@ -487,6 +679,25 @@ defmodule Tycho.Loop do
     end
   end
 
+  defp with_gradients(meta, %{loop: %{gradients: nil}}, _state), do: meta
+
+  defp with_gradients(meta, %{loop: loop}, state) do
+    case loop.gradients.(state) do
+      nil ->
+        meta
+
+      given ->
+        gradients =
+          by_layer(given) ||
+            raise ArgumentError,
+                  "gradients: must give the gradients by layer, as Axon names them " <>
+                    "(%{\"dense_0\" => %{\"kernel\" => t, \"bias\" => t}}), got: " <>
+                    inspect(given, limit: 5)
+
+        Map.put(meta, :gradients, Checkpoint.copy(gradients))
+    end
+  end
+
   # The widgets read the weights of each layer by name: what is in another shape is left out
   # of the events (and is still what the examples of an experiment are computed with).
   defp by_layer(%{__struct__: Axon.ModelState, data: data}), do: data
@@ -501,6 +712,74 @@ defmodule Tycho.Loop do
   defp emit(c, type, epoch, meta, measurements \\ %{}) do
     about = %{type: type, epoch: epoch, step: :counters.get(c.counter, 1), run: c.loop.run}
     Tycho.emit(measurements, c.about |> Map.merge(about) |> Map.merge(meta))
+  end
+
+  # The validation loss given row by row: its mean, and that of ten parts of the rows (the
+  # first, the eleventh, the twenty-first... make one), as Tycho.Axon sends them.
+  @parts 10
+  @rows_of_parts 50
+
+  defp by_rows(metrics) do
+    given =
+      Enum.find(metrics, fn
+        {k, v} when is_atom(k) or is_binary(k) -> to_string(k) == "validation_loss" and rows?(v)
+        _ -> false
+      end)
+
+    case given do
+      nil ->
+        {metrics, nil}
+
+      {k, v} ->
+        losses = losses!(v)
+        loss = mean(losses)
+        rows = length(losses)
+
+        parts =
+          if rows >= @rows_of_parts and is_number(loss) do
+            losses
+            |> Enum.take(rows - rem(rows, @parts))
+            |> Enum.chunk_every(@parts)
+            |> Enum.zip_with(&mean/1)
+          end
+
+        {Enum.map(metrics, fn {name, x} -> {name, if(name == k, do: loss, else: x)} end), parts}
+    end
+  end
+
+  defp rows?(%Nx.Tensor{} = t), do: Nx.size(t) > 1
+  defp rows?(v), do: is_list(v)
+
+  defp losses!(%Nx.Tensor{} = t) do
+    case Nx.shape(t) do
+      {_} -> Nx.to_flat_list(t)
+      {_, 1} -> Nx.to_flat_list(t)
+      shape -> not_rows!(shape)
+    end
+  end
+
+  defp losses!([_ | _] = v) do
+    if Enum.all?(v, &(is_number(&1) or &1 in [:nan, :infinity, :neg_infinity])),
+      do: v,
+      else: not_rows!(v)
+  end
+
+  defp losses!(v), do: not_rows!(v)
+
+  defp not_rows!(got),
+    do:
+      raise(
+        ArgumentError,
+        "the function of Tycho.Loop: \"validation_loss\" is one number, or the loss of each " <>
+          "row (a tensor {rows} or a list of numbers), got: #{inspect(got, limit: 5)}"
+      )
+
+  defp mean(losses) do
+    case losses |> Enum.reject(&is_number/1) |> Enum.uniq() do
+      [] -> Enum.sum(losses) / length(losses)
+      [infinite] -> infinite
+      _ -> :nan
+    end
   end
 
   defp numbers!(metrics, who) when is_map(metrics) or is_list(metrics) do
