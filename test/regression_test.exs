@@ -248,6 +248,56 @@ defmodule Tycho.RegressionTest do
                Regression.find(Nx.tensor([:nan, 1.0]), [1.0, 2.0]).findings
     end
 
+    test "of several outputs, which one is told, and how the others do" do
+      n = 400
+      {p, key} = Nx.Random.normal(Nx.Random.key(1), 0.0, 1.0, shape: {n, 3})
+      {e, _} = Nx.Random.normal(key, 0.0, 1.0, shape: {n, 3})
+      y = Nx.add(p, Nx.multiply(e, Nx.tensor([0.3, 0.6, 0.9])))
+
+      result = Regression.find(p, y)
+      [%{r2_by_output: r2}] = result.metrics
+
+      for j <- 0..2 do
+        alone = Regression.find(p[[.., j]], y[[.., j]])
+        assert_in_delta Enum.at(r2, j), hd(alone.metrics).r2, 1.0e-9
+        refute Map.has_key?(hd(alone.metrics), :r2_by_output)
+        refute Enum.any?(alone.findings, &(&1.id == "one_output" or &1.title =~ "Output"))
+      end
+
+      one = Enum.find(result.findings, &(&1.id == "one_output"))
+      assert one.level == "info"
+      assert one.title == "This is one of 3 outputs"
+      assert one.detail =~ "of output 0, the first"
+      assert one.detail =~ ~r/The best is output 0 .* the worst output 2/
+      assert Enum.all?(result.findings -- [one], &String.starts_with?(&1.title, "Output 0: "))
+
+      # Asked for: nothing to warn of, and still named.
+      asked = Regression.find(p, y, nil, output: 2)
+      assert hd(asked.metrics).r2 == Enum.at(r2, 2)
+      refute Enum.any?(asked.findings, &(&1.id == "one_output"))
+      assert Enum.all?(asked.findings, &String.starts_with?(&1.title, "Output 2: "))
+
+      # The first is fine, and another is no use.
+      lost = Nx.concatenate([p[[.., 0..1]], Nx.reverse(p[[.., 2..2]], axes: [0])], axis: 1)
+      warned = Regression.find(lost, y).findings |> hd()
+      assert %{id: "one_output", level: "warning"} = warned
+      assert warned.title == "1 of the 3 outputs is hardly better than always saying the average"
+
+      # Each in its own units, by an inverse that is of the rows.
+      base = Nx.iota({n}, type: :f32)
+      moved = Regression.find(p, y, nil, inverse: &Nx.add(&1, base))
+      [m] = moved.metrics
+      own = Regression.metrics(list(Nx.add(p[[.., 1]], base)), list(Nx.add(y[[.., 1]], base)))
+      assert_in_delta Enum.at(m.r2_by_output, 1), own.r2, 1.0e-9
+
+      # Another output without a number does not stop it.
+      hole = Nx.put_slice(y, [0, 2], Nx.tensor([[:nan]], type: :f32))
+      assert %{metrics: [%{r2_by_output: [a, b, nil]}]} = Regression.find(p, hole)
+      assert is_number(a) and is_number(b)
+    end
+
+    defp list(t), do: Nx.to_flat_list(t)
+
     test "few rows do not tell whether it beats the average, and many tell that it hardly does" do
       # The best there is to say: it explains 4% of the variance.
       {says, is} = {&(50 + 2 * &1.other), &(50 + 2 * &1.other + 2 * &1.noise)}
@@ -389,6 +439,10 @@ defmodule Tycho.RegressionTest do
         Regression.metrics([1.0, 2.0], [1.0, 2.0, 3.0])
       end
 
+      assert_raise ArgumentError, ~r/takes two lists .* a tensor of shape \{3\}/, fn ->
+        Regression.metrics(y, y)
+      end
+
       assert_raise ArgumentError, ~r/^inverse: must give back a value for each value/, fn ->
         Regression.find(y, y, nil, inverse: &Nx.sum/1)
       end
@@ -522,6 +576,25 @@ defmodule Tycho.Kino.RegressionTest do
     assert_broadcast_event(widget, "select", %{row: 7}, 1000)
 
     Tycho.stop(:regression_widget)
+  end
+
+  test "of several numbers a row, says which the charts are of" do
+    x = Nx.iota({60, 2}, type: :f32) |> Nx.divide(60)
+    y = Nx.multiply(x[[.., 0..0]], Nx.tensor([[1.0, 2.0, 3.0]]))
+    model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(3)
+    opts = [output: 1, samples: 40, id: :regression_several]
+    widget = Tycho.Kino.Regression.new(model, x, y, opts)
+    assert %{output: %{index: 1, of: 3}, n: 40} = connect(widget)
+
+    params = Axon.build(model, mode: :inference) |> elem(0) |> then(& &1.(x, %{}))
+    Tycho.emit(%{}, %{type: :epoch, run: "several", epoch: 0, params: params})
+    assert_broadcast_event(widget, "update", %{epochs: [%{metrics: m}]}, 2000)
+    assert m.r2 == Enum.at(m.r2_by_output, 1) and length(m.r2_by_output) == 3
+    Tycho.stop(:regression_several)
+
+    one = Tycho.Kino.Regression.new(model, x, y[[.., 0]], id: :regression_several)
+    assert %{output: nil} = connect(one)
+    Tycho.stop(:regression_several)
   end
 
   test "the findings of the last epoch are in the recording, which closes with the run" do

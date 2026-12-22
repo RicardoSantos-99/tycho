@@ -34,6 +34,7 @@ defmodule Tycho.Validation do
       do: raise(ArgumentError, "#{@who}: samples: is how many, got: #{inspect(samples)}")
 
     task = task!(model, x, y, opts[:task])
+    if not Predict.positions?(model, x), do: one_answer!(y)
     kind = Predict.output_kind(model)
     once = once!(x, opts)
 
@@ -58,6 +59,19 @@ defmodule Tycho.Validation do
         ArgumentError,
         "#{@who}: task: is :classification or :regression, got: #{inspect(other)}"
       )
+
+  # A label or a number for each row: not several.
+  defp one_answer!(y) do
+    if not Args.positions?(Nx.shape(y)) and Args.targets(y) == :columns,
+      do:
+        raise(
+          ArgumentError,
+          "#{@who}: sends one answer for each row, and the targets have " <>
+            "#{div(Nx.size(y), Nx.axis_size(y, 0))} columns that are not one-hot: several " <>
+            "numbers a row, or several labels. The widgets that take the model and the data " <>
+            "read them (Tycho.Kino.Regression.new(model, x, y, output: 2))"
+        )
+  end
 
   # What is sent with the first epoch: the names, and the rows when asked.
   defp once!(x, opts) do

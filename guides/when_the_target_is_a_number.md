@@ -121,7 +121,44 @@ is nearer the middle of the possible values than their average, and a long tail 
 below. The widget measures both, and when only the inverse is off it says so, with the
 factor that puts the average right.
 
-With several outputs, `output:` picks the column.
+### Several numbers a row: a forecast
+
+A model that says the next 24 hours has 24 outputs, and `y` a column for each. The widget
+looks at one of them in detail, `output:` (the first, 0, when it is not given), and names it in
+its title and in each finding. "R² by output" draws how well each is predicted, so that a good
+first hour does not hide a bad last one, and a finding warns when some of them are no better
+than always saying the average. For the last hour in detail:
+
+```elixir
+Tycho.Kino.Regression.new(model, x_val, y_val, output: 23, target: "24 h ahead", id: :last_hour)
+```
+
+`Tycho.Kino.Slices` also takes `output:`. To find where the whole forecast fails, give it one
+error per row, the mean over the hours:
+
+```elixir
+errors = predictions |> Nx.subtract(y_val) |> Nx.abs() |> Nx.mean(axes: [1])
+Tycho.Slices.from_errors(errors, x_val, by: [{"starts at", hours}], metric: "mean absolute error")
+```
+
+An R² compares with always saying the average, which is easy to beat with a series. The
+answers to beat are the value of the hour before, of the same hour yesterday, and of the same
+hour last week. `Tycho.Versus` tells whether the model wins, and where, from the errors of
+each on the same rows. Windows that overlap, and days that follow each other, are not
+independent, so say which go together:
+
+```elixir
+error = fn p -> p |> Nx.subtract(y_val) |> Nx.abs() |> Nx.mean(axes: [1]) end
+
+Tycho.Versus.compare([last_week: error.(last_week), model: error.(predictions)],
+  x: x_val,
+  group: weeks
+)
+```
+
+It matters: a network that said the bikes rented in the next 24 hours won over the same hour of
+the week before by a clear margin with each of 1105 windows counted alone, and by one that
+chance could explain with the 21 weeks they are of.
 
 ## Without a notebook
 

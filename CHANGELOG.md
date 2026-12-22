@@ -207,6 +207,18 @@
 * Health tells an overfitting from batch norms that never update their averages
   (`stuck_averages`): Axon 0.8.1 and 0.9.0 lose them in a model with a connection that skips
   layers, when the branch is given before it, and the validation loss goes up for that alone.
+* Models that predict several numbers a row (the next 24 hours of a forecast):
+  * `Tycho.Kino.Regression`, `Tycho.Regression.find/4` and `Tycho.Regression.track/4` measured the
+    first of them alone and showed its result as that of the model. They say which one they are of,
+    and how the others do: a chart with the R² of each, `r2_by_output` in the metrics, and a warning
+    when some are hardly better than always saying the average. `output:` picks another;
+  * `Tycho.Kino.Slices` and `Tycho.Kino.Embeddings` say which one theirs is;
+  * `Tycho.Kino.Attribution` took them for classes. With their targets as `y:` it explains the
+    number that `output:` picks, and names it;
+  * `predictions:` in `Tycho.Axon.attach/2` refuses them in words and says what to use;
+  * the guide "When the target is a number" has a forecast: the error by group, and the comparison with
+    last week's values.
+* `Tycho.Regression.metrics/2` says what it takes when it is given tensors.
 
 ## 0.4.0 (2026-12-21)
 

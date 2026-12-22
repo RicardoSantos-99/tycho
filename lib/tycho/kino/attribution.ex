@@ -25,7 +25,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     A model that predicts a number has no classes: its prediction is explained, in the units it
     is trained on. One output without a sigmoid is read so, unless `:y` holds only 0 and 1 or
-    `:classes` are given; `:task` says it otherwise.
+    `:classes` are given; `:task` says it otherwise. Of a model of several numbers (the next
+    24 hours), `:output` picks the one explained, the first when it is not given: with their
+    targets as `:y` it is known for one, and without them say `task: :regression`, or its
+    outputs are taken for classes.
 
     When `x` holds ids looked up in an embedding there is no gradient: each one is taken out
     in turn (`:occlusion` in `Tycho.Attribution`), and with `:text` the words of the sentence
@@ -142,9 +145,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       baseline = Keyword.get(opts, :baseline, usual)
       task = task!(opts, model, all.x, y_all)
+      output = if is_integer(opts[:output]), do: opts[:output], else: 0
 
       if task == :classification and y do
-        labels = truth(y_all, task)
+        labels = truth(y_all, task, output)
         Predict.check_classes!(labels, outputs, @who)
         Predict.check_columns!(y, outputs, @who)
       end
@@ -174,7 +178,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         number: task == :regression,
         texts: all.text && Enum.map(indices, &said(all, &1)),
         indices: indices,
-        labels: if(y, do: truth(y, task)),
+        labels: if(y, do: truth(y, task, output)),
+        of: if(task == :regression and outputs > 1, do: %{index: output, of: outputs}),
         classes: classes,
         images: images,
         features: features,
@@ -201,6 +206,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           link: link,
           all: all,
           task: task,
+          output: output,
           image: image
         })
 
@@ -229,9 +235,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp task!(opts, model, x, y) do
       case Keyword.get(opts, :task, :auto) do
         :auto ->
-          if is_integer(opts[:output]) or (opts[:classes] == nil and Predict.number?(model, x, y)),
-            do: :regression,
-            else: :classification
+          if is_integer(opts[:output]) or
+               (opts[:classes] == nil and (Predict.number?(model, x, y) or numbers?(y))),
+             do: :regression,
+             else: :classification
 
         task when task in [:classification, :regression] ->
           task
@@ -242,12 +249,26 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       end
     end
 
-    defp truth(y, :classification),
+    # Several numbers a row (0 and 1 alone would be several labels).
+    defp numbers?(nil), do: false
+
+    defp numbers?(y) do
+      Tycho.Args.targets(y) == :columns and
+        y |> Nx.multiply(Nx.subtract(y, 1)) |> Nx.not_equal(0) |> Nx.any() |> Nx.to_number() == 1
+    end
+
+    defp truth(y, :classification, _output),
       do: Tycho.Examples.labels!(y, "Tycho.Kino.Attribution")
 
-    # With several numbers per row, there is not one to show.
-    defp truth(y, :regression) do
-      if Nx.size(y) == Nx.axis_size(y, 0), do: Nx.to_flat_list(y)
+    # Of several numbers a row, the one that is explained.
+    defp truth(y, :regression, output) do
+      n = Nx.axis_size(y, 0)
+
+      cond do
+        Nx.size(y) == n -> Nx.to_flat_list(y)
+        output < div(Nx.size(y), n) -> Nx.to_flat_list(Nx.reshape(y, {n, :auto})[[.., output]])
+        true -> nil
+      end
     end
 
     defp text(nil, _x), do: nil
@@ -350,6 +371,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          link: opts.link,
          all: opts.all,
          task: opts.task,
+         output: opts.output,
          image: opts.image,
          map: opts.map,
          snapshots: [],
@@ -524,7 +546,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp add(ctx, row) do
       a = ctx.assigns
       xr = a.all.x[row..row]
-      label = if y = a.client.labels && a.all.y, do: y[row..row] |> truth(a.task) |> hd()
+
+      label =
+        if y = a.client.labels && a.all.y, do: y[row..row] |> truth(a.task, a.output) |> hd()
+
       image = if a.client.images, do: xr |> Image.option(a.image) |> Map.fetch!(:data) |> hd()
       values = if a.client.values, do: xr |> Nx.flatten() |> Nx.to_list()
       text = if a.client.texts, do: said(a.all, row)

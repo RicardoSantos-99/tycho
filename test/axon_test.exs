@@ -41,6 +41,15 @@ defmodule Tycho.AxonTest do
   end
 
   describe "predictions:" do
+    test "several numbers a row are refused in words" do
+      model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(3)
+      x = Nx.iota({8, 2}, type: :f32)
+
+      assert_raise ArgumentError, ~r/the targets have 3 columns .* several numbers a row/, fn ->
+        fit(model, :mean_squared_error, {x, Nx.iota({8, 3}, type: :f32)}, [])
+      end
+    end
+
     defp fit(model, loss, {x, y}, opts, epochs \\ 2) do
       model
       |> Axon.Loop.trainer(loss, :adam, log: 0, seed: 0)

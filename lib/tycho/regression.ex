@@ -48,9 +48,14 @@ defmodule Tycho.Regression do
     * `below_zero`: negative predictions for a target that never is;
     * `error_rose`: the RMSE was clearly lower at an earlier epoch (as `info`, when a few
       examples make the rise and chance could do as much with this many);
+    * `one_output`: the model gives several numbers a row and nobody said which to look at
+      (`:output`): which one this is, and how well the others are predicted (a `warning` when
+      one of them is no better than always saying the average and the one looked at is);
     * `no_better`: an R² under 0.05: always saying the average would do as well, or almost (as
       `info`, when it is better by more than chance or there are too few examples to tell);
     * `sound`: none of these, or (as `info`) too few examples, under 50, to look for patterns.
+
+  Of a model with several outputs, each finding starts with the one it is about ("Output 5: ...").
 
   `bias`, the patterns and `funnel` also have to be more than chance would do with this many
   examples. While it trains, they are reported to `Tycho.Diagnosis` from the third epoch on:
@@ -77,7 +82,9 @@ defmodule Tycho.Regression do
     * `:samples`: how many rows of `x` are followed (default 1000), evenly spaced (not of
       `find/4`, which takes them all);
     * `:output`: which column of the model's output (and of `y`) is the target, when
-      there are several (default 0);
+      there are several (default 0, the first). One is looked at in detail, and the R² of each
+      is in the metrics, as `:r2_by_output`: of a forecast of the next 24 hours, one for each
+      hour ahead;
     * `:inverse`: a function applied to the predictions and the targets before
       anything is measured, to undo a transformation of the target
       (`&Nx.exp/1` for a log, `&Nx.add(Nx.multiply(&1, sd), mean)` for a standardized
@@ -111,14 +118,64 @@ defmodule Tycho.Regression do
     end
   end
 
+  # Of several numbers a row, what they all are: the R² of each is told with the one looked at.
+  defp several(%Nx.Tensor{} = y, opts) do
+    {n, size} = {Nx.axis_size(y, 0), Nx.size(y)}
+
+    if size > n and not Tycho.Args.positions?(Nx.shape(y)) do
+      own = y |> Nx.as_type(:f32) |> Nx.reshape({n, :auto})
+
+      %{
+        index: Keyword.get(opts, :output, 0),
+        of: Nx.axis_size(own, 1),
+        asked?: opts[:output] != nil,
+        targets: columns(own, opts[:inverse])
+      }
+    end
+  end
+
+  # Each by itself: an inverse may be of the rows (what was taken from each).
+  defp columns(t, inverse) do
+    for j <- 0..(Nx.axis_size(t, 1) - 1),
+        do: t[[.., j]] |> transform(inverse) |> Nx.to_flat_list()
+  end
+
+  # `out` may have another number of columns than y (its first ones are then the answers).
+  defp by_output(_out, %{several: nil}, _inverse), do: %{}
+
+  defp by_output(out, %{several: %{of: k, targets: targets}}, inverse) do
+    out = Nx.as_type(out, :f32)
+    out = Nx.reshape(out, {Nx.axis_size(out, 0), :auto})
+
+    if Nx.axis_size(out, 1) == k do
+      %{r2_by_output: out |> columns(inverse) |> Enum.zip_with(targets, &r2/2)}
+    else
+      %{}
+    end
+  end
+
+  # (The targets looked at are all numbers; those of another output may not be.)
+  defp r2(predictions, targets),
+    do: if(Enum.all?(targets, &is_number/1), do: metrics(predictions, targets).r2)
+
   @doc false
   # `fn params, x -> observation end`: the predictions, also in the units the model is
   # trained on when `:inverse` undoes them, and the metrics.
   def observer(model, setup, opts, rows) do
-    inverse = Keyword.get(opts, :inverse)
-    raw = predictor(model, Keyword.delete(opts, :inverse), rows)
+    run = Tycho.Predict.run(model, rows)
+    fn params, x -> params |> run.(x) |> observed(setup, opts, "the model's output") end
+  end
 
-    fn params, x -> params |> raw.(x) |> observation(setup, inverse) end
+  defp observed(out, setup, opts, what) do
+    inverse = opts[:inverse]
+
+    seen =
+      out
+      |> column(Keyword.get(opts, :output, 0), what)
+      |> Nx.to_flat_list()
+      |> observation(setup, inverse)
+
+    Map.update!(seen, :metrics, &Map.merge(&1, by_output(out, setup, inverse)))
   end
 
   defp observation(raw, setup, nil), do: observe(raw, setup.targets)
@@ -210,6 +267,15 @@ defmodule Tycho.Regression do
   `:nan` and make every metric `nil`.
   """
   def metrics(predictions, targets) do
+    for {given, what} <- [{predictions, "predictions"}, {targets, "targets"}],
+        not is_list(given),
+        do:
+          raise(
+            ArgumentError,
+            "Tycho.Regression.metrics/2 takes two lists of numbers, and the #{what} are " <>
+              "#{if is_struct(given, Nx.Tensor), do: "a tensor of shape #{inspect(Nx.shape(given))} (Nx.to_flat_list/1 gives the list; find/4 takes tensors)", else: inspect(given, limit: 5)}"
+          )
+
     n = length(targets)
 
     if length(predictions) != n,
@@ -471,7 +537,8 @@ defmodule Tycho.Regression do
       features: if(x, do: Tycho.Args.features(opts[:features], x), else: opts[:features]),
       categories: opts[:categories],
       indices: indices,
-      raw_targets: if(opts[:inverse], do: targets!(y, Keyword.delete(opts, :inverse)))
+      raw_targets: if(opts[:inverse], do: targets!(y, Keyword.delete(opts, :inverse))),
+      several: several(y, opts)
     )
   end
 
@@ -526,12 +593,7 @@ defmodule Tycho.Regression do
     indices = Enum.to_list(0..(Nx.axis_size(y, 0) - 1)//1)
     setup = setup(y, x, opts, indices)
 
-    observation =
-      predictions
-      |> column(Keyword.get(opts, :output, 0), "the predictions")
-      |> Nx.to_flat_list()
-      |> observation(setup, opts[:inverse])
-
+    observation = observed(predictions, setup, opts, "the predictions")
     analyze([observation], setup.targets, indices, setup: setup)
   end
 

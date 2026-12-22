@@ -20,6 +20,8 @@ defmodule Tycho.Residuals do
   @funnel 2.5
   @few 0.4
   @capped 0.1
+  # R² under which an output is no better than its average.
+  @useless 0.05
 
   @levels %{"critical" => 0, "warning" => 1, "info" => 2, "good" => 3}
 
@@ -37,6 +39,7 @@ defmodule Tycho.Residuals do
       positive?: mean > 0 and Enum.min(targets) >= 0,
       capped: Tycho.Data.capped(targets),
       raw_targets: opts[:raw_targets],
+      several: opts[:several],
       indices: opts[:indices] || Enum.to_list(0..(length(targets) - 1)//1),
       columns: columns(opts[:x], opts[:features], opts[:categories], length(targets))
     }
@@ -138,12 +141,62 @@ defmodule Tycho.Residuals do
   def findings(observations, setup) do
     last = List.last(observations)
 
-    cond do
-      setup.targets == [] -> []
-      last.metrics.rmse == nil -> [not_finite(last, setup)]
-      true -> observations |> told(last, setup) |> Enum.sort_by(&@levels[&1.level])
+    found =
+      cond do
+        setup.targets == [] -> []
+        last.metrics.rmse == nil -> [not_finite(last, setup)]
+        true -> told(observations, last, setup) ++ List.wrap(one_output(last, setup))
+      end
+
+    found
+    |> Enum.map(&of_output(&1, setup))
+    |> Enum.sort_by(&@levels[&1.level])
+  end
+
+  ## Several numbers a row, and one of them looked at
+
+  defp of_output(%{id: "one_output"} = finding, _setup), do: finding
+
+  defp of_output(finding, %{several: %{index: i}}),
+    do: Map.update!(finding, :title, &"Output #{i}: #{&1}")
+
+  defp of_output(finding, _setup), do: finding
+
+  defp one_output(%{metrics: %{r2_by_output: r2}}, %{several: %{asked?: false} = several} = s) do
+    known = for {v, i} <- Enum.with_index(r2), is_number(v), do: {v, i}
+    here = Enum.at(r2, several.index)
+
+    with [_, _ | _] <- known do
+      {{low, worst}, {high, best}} = Enum.min_max(known)
+      useless = Enum.count(known, fn {v, _} -> v < @useless end)
+
+      warn? =
+        length(s.targets) >= @enough and is_number(here) and here >= @useless and useless > 0
+
+      finding(
+        "one_output",
+        if(warn?, do: "warning", else: "info"),
+        if(warn?,
+          do:
+            "#{useless} of the #{several.of} outputs #{if useless == 1, do: "is", else: "are"} " <>
+              "hardly better than always saying the average",
+          else: "This is one of #{several.of} outputs"
+        ),
+        "The rest of what is said here is of output #{several.index}, the first (R² " <>
+          "#{r2_text(here)}). The best is output #{best} (R² #{r2_text(high)}) and the worst " <>
+          "output #{worst} (#{r2_text(low)}); the mean over all is " <>
+          "#{r2_text(mean(Enum.map(known, &elem(&1, 0))))}.",
+        "output: #{worst} looks at the worst one."
+      )
+    else
+      _ -> nil
     end
   end
+
+  defp one_output(_, _), do: nil
+
+  defp r2_text(nil), do: "unknown"
+  defp r2_text(v), do: num(Float.round(v * 1.0, 3))
 
   defp not_finite(last, setup) do
     k = Enum.count(last.predictions, &(not is_number(&1)))

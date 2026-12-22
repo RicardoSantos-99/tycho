@@ -90,7 +90,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         layers: Enum.map(layers, &Map.take(&1, [:name, :units, :op])),
         default: default_layer(layers),
         methods: methods,
-        labels: %{kind: elem(labels, 0), values: elem(labels, 1)},
+        labels: %{kind: elem(labels, 0), values: elem(labels, 1), first_of: first_of(y)},
         classes: class_names(labels, Keyword.get(opts, :classes)),
         inputs: inputs(x),
         input_width: x |> Nx.shape() |> Tuple.delete_at(0) |> Tuple.product(),
@@ -179,6 +179,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
                   "the layers are #{Enum.map_join(known, ", ", &inspect/1)}"
       end
     end
+
+    # The points are colored by one number: the first, of several a row.
+    defp first_of(y),
+      do: if(Tycho.Args.targets(y) == :columns, do: div(Nx.size(y), Nx.axis_size(y, 0)))
 
     # A name too few, or one for a label it is not of, would be read as that of another class.
     defp names!(nil, _y), do: :ok

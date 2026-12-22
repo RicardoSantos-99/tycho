@@ -14,6 +14,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     * **Histogram of the residuals**, with a normal curve of the same spread: long tails
       and a shifted center show here.
     * **Metrics** at the epoch (R², RMSE, MAE, bias, largest error) and RMSE by epoch.
+    * **R² by output**, when the model gives several numbers a row (the next 24 hours, say):
+      the other charts are of one of them (`:output`, the first when it is not given), and this
+      one tells how well each is predicted.
     * **What stands out**, in words: too much or too little on average, errors that follow
       the prediction or a feature, a few examples that hold most of the error (the findings
       of `Tycho.Regression`). They are also reported to `Tycho.Diagnosis`.
@@ -120,6 +123,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         indices: indices,
         targets: Enum.map(targets, &round_sig/1),
         target: to_string(Keyword.get(opts, :target, "target")),
+        output: setup.several && Map.take(setup.several, [:index, :of]),
         features: if(text, do: ["words"], else: features(xs, opts[:features])),
         inputs: if(text, do: [Enum.map(text, &words/1)], else: inputs(xs, opts)),
         texts: Text.for_client(text),

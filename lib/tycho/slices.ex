@@ -247,6 +247,7 @@ defmodule Tycho.Slices do
     %{
       task: task,
       metric: metric!(opts[:metric], task, rate?, error) <> output_text(y, task, opts),
+      output: output_text(y, task, opts),
       error: error,
       rate?: rate?,
       n: n,
@@ -331,7 +332,7 @@ defmodule Tycho.Slices do
   # Of a target with several columns, one is measured: which.
   defp output_text(%Nx.Tensor{} = y, :regression, opts) do
     if opts[:metric] == nil and Nx.size(y) > Nx.axis_size(y, 0),
-      do: " (output #{Keyword.get(opts, :output, 0)})",
+      do: " (output #{Keyword.get(opts, :output, 0)} of #{div(Nx.size(y), Nx.axis_size(y, 0))})",
       else: ""
   end
 
@@ -1663,7 +1664,7 @@ defmodule Tycho.Slices do
           Enum.map_join(Enum.take(top, 3), "; ", fn h ->
             "#{h.label}: #{value(setup, h.error)} (#{h.count} examples#{units_text(h, setup, setup.units)})"
           end) <>
-            " against #{value(setup, overall)} overall" <>
+            " against #{value(setup, overall)} overall#{setup[:output]}" <>
             if(length(top) > 3, do: ", and #{length(top) - 3} more.", else: ".")
       }
     end

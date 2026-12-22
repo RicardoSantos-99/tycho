@@ -57,11 +57,20 @@ defmodule Tycho.TargetsTest do
     {x, _} = Nx.Random.normal(Nx.Random.key(1), shape: {60, 3})
     off = Nx.add(x, Nx.tensor([1.0, 2.0, 3.0]))
 
-    assert %{task: :regression, metric: "mean absolute error (output 0)", error: one} =
+    assert %{task: :regression, metric: "mean absolute error (output 0 of 3)", error: one} =
              Slices.find(off, x, x)
 
-    assert %{metric: "mean absolute error (output 2)", error: three} =
+    assert %{metric: "mean absolute error (output 2 of 3)", error: three} =
              Slices.find(off, x, x, output: 2)
+
+    # So does the finding, which the diagnosis shows without the metric.
+    worse = Nx.add(x, Nx.reshape(Nx.greater_equal(Nx.iota({60}), 40), {60, 1}))
+    half = {"half", for(i <- 0..59, do: if(i < 40, do: "a", else: "b"))}
+
+    assert %{findings: [%{id: "served_worst", detail: detail} | _]} =
+             Slices.find(worse, x, x, by: half)
+
+    assert detail =~ "overall (output 0 of 3)."
 
     assert_in_delta one, 1.0, 1.0e-5
     assert_in_delta three, 3.0, 1.0e-5
@@ -78,5 +87,42 @@ defmodule Tycho.TargetsTest do
 
     observed = Calibration.observe(Axon.predict(one, state, x), y[[.., 1]])
     assert observed.n == 60
+  end
+
+  test "of several numbers a row, attribution and embeddings say which they show" do
+    x = Nx.iota({20, 4}, type: :f32) |> Nx.divide(80)
+    y = Nx.multiply(x[[.., 0..0]], Nx.tensor([[1.0, 20.0, 300.0]]))
+    model = Axon.input("x", shape: {nil, 4}) |> Axon.dense(5, name: "h") |> Axon.dense(3)
+    payload = fn widget -> Kino.Test.connect(widget) end
+
+    first = Tycho.Kino.Attribution.new(model, x, y: y, id: :several_attribution) |> payload.()
+    assert %{number: true, of: %{index: 0, of: 3}, labels: labels} = first
+    assert Enum.all?(labels, &(&1 <= 1))
+
+    last = Tycho.Kino.Attribution.new(model, x, y: y, output: 2, id: :several_attribution)
+    assert %{of: %{index: 2, of: 3}, labels: labels} = payload.(last)
+    assert Enum.max(labels) > 100
+
+    # Without targets nothing tells them from classes, unless it is said.
+    assert %{number: false} =
+             Tycho.Kino.Attribution.new(model, x, id: :several_attribution) |> payload.()
+
+    assert %{number: true, of: %{index: 0}} =
+             Tycho.Kino.Attribution.new(model, x, task: :regression, id: :several_attribution)
+             |> payload.()
+
+    # Several labels are not numbers: refused as before.
+    many = Nx.tensor(for i <- 0..19, do: [1, rem(i, 2), 1])
+
+    assert_raise ArgumentError, ~r/one class per row/, fn ->
+      Tycho.Kino.Attribution.new(model, x, y: many)
+    end
+
+    colored = Tycho.Kino.Embeddings.new(model, x, y, id: :several_embeddings) |> payload.()
+    assert %{kind: :values, first_of: 3} = colored.labels
+    alone = Tycho.Kino.Embeddings.new(model, x, y[[.., 1]], id: :several_embeddings)
+    assert %{first_of: nil} = payload.(alone).labels
+
+    for id <- [:several_attribution, :several_embeddings], do: Tycho.stop(id)
   end
 end
