@@ -75,6 +75,16 @@ Tycho.Kino.Progress.new(run: "adam")
 Tycho.Kino.Compare.new(metrics: ["loss"], runs: ["adam", "sgd"])
 ```
 
+Where the time goes, and what each layer gets, are measured in Python too:
+
+```elixir
+Tycho.Kino.Performance.new(run: "adam")
+```
+
+```elixir
+Tycho.Kino.GradientFlow.new(run: "adam")
+```
+
 The runs are also recorded, as any run of Tycho: the runs table and the HTML report
 read them afterwards.
 
@@ -89,7 +99,9 @@ Tycho.record(Path.join(dir, "python.tycho"), until: :stop)
 A network with two hidden layers of 64 units on standardized inputs, written as usual
 in PyTorch. Three lines are Tycho's: the `Run` (given `tv`, the Elixir process
 above), `run.step` after each batch and `run.epoch` after each epoch. `run.step`
-returns `False` once Stop is pressed, and waits while the run is paused.
+returns `False` once Stop is pressed, and waits while the run is paused. `model=` is what
+has the layers measured. (With a `DataLoader`, `for x, y in run.data(loader)` also tells the
+wait for data from the steps.)
 
 ```python
 import time
@@ -111,7 +123,8 @@ def train(name, optimizer_for, epochs=30, batch=32):
     )
     optimizer = optimizer_for(model.parameters())
     run = tycho.Run(name, pid=tv, hyperparams={"optimizer": type(optimizer).__name__})
-    run.start(epochs=epochs, steps_per_epoch=len(x) // batch, optimizer=optimizer)
+    run.start(epochs=epochs, steps_per_epoch=len(x) // batch, optimizer=optimizer,
+              model=model)
     for epoch in range(epochs):
         order = torch.randperm(len(x))
         for i in range(0, len(x) - batch + 1, batch):

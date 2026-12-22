@@ -4,8 +4,8 @@ defmodule Tycho.Performance do
 
   @moduledoc """
   Where the time of a training goes, from the `meta.timing` of the events of
-  `Tycho.Axon` (see "Timing" there) or of `Tycho.Loop` ("Where the time goes" there), and
-  what is slowing it down.
+  `Tycho.Axon` (see "Timing" there), of `Tycho.Loop` ("Where the time goes" there) or of a
+  training in Python (its guide), and what is slowing it down.
 
       perf = Tycho.Performance.new(batch_size: 64)
       perf = Tycho.Performance.observe(perf, meta)    # for each event
@@ -21,8 +21,9 @@ defmodule Tycho.Performance do
       the validation, when they are asked for; in a `Tycho.Loop`, also what its function does
       after its last step.
 
-  A `Tycho.Loop` that does not tell its data from its steps (`Tycho.Loop.data/2`) has both in
-  **compute**, and one without steps (`Tycho.Loop.step/2`) its whole epochs: `summary/1` says so.
+  A `Tycho.Loop` that does not tell its data from its steps (`Tycho.Loop.data/2`; in Python,
+  `run.data(loader)`) has both in **compute**, and one without steps (`Tycho.Loop.step/2`)
+  its whole epochs: `summary/1` says so.
 
   `summary/1` looks at the last epoch (or, before the first one ends, at the steps so
   far) and names the largest of them, with what to try:
@@ -49,6 +50,7 @@ defmodule Tycho.Performance do
             first_step: nil,
             batch_size: nil,
             compiler: nil,
+            language: nil,
             max: 600,
             runs: []
 
@@ -115,7 +117,8 @@ defmodule Tycho.Performance do
       validation: t[:validation],
       after: after_epoch,
       total: (t[:seconds] || t.compute + (t.data || 0) + t.overhead) + after_epoch,
-      memory: t[:memory]
+      memory: t[:memory],
+      memory_of: t[:memory_of]
     }
 
     %{perf | epochs: perf.epochs ++ [epoch], first_step: t[:first_step] || perf.first_step}
@@ -127,6 +130,8 @@ defmodule Tycho.Performance do
     do: Enum.sum(for k <- [:rest, :params, :gradients, :validation], do: t[k] || 0)
 
   defp seen(perf, meta) do
+    perf = %{perf | language: meta[:language]}
+
     case meta[:run] do
       nil -> perf
       run -> if run in perf.runs, do: perf, else: %{perf | runs: perf.runs ++ [run]}
@@ -244,6 +249,7 @@ defmodule Tycho.Performance do
     overhead = share(s.overhead, steps_time)
     after_epoch = share(after_steps(s), total)
     spent = spent(perf)
+    python? = perf.language == "python"
 
     found =
       [
@@ -254,9 +260,15 @@ defmodule Tycho.Performance do
              level(spent.data),
              "Waiting for data",
              "#{pct(data)} of each step is spent between steps (#{ms(s.data / w.steps)} against #{ms(s.compute / w.steps)} of computation): the next batch is slow to arrive. #{in_all(spent.data)}",
-             "Build the batches before training (Nx.to_batched/2 on tensors already in memory), move decoding and augmentation out of the stream or into a defn, or use larger batches. With Axon.Loop, a slow handler of your own on :iteration_completed shows up here too."
+             if(python?,
+               do:
+                 "Give the DataLoader workers (num_workers=, with persistent_workers=True), keep the data decoded in memory (or, when it is small, on the GPU already), move the augmentation to the GPU, or use larger batches.",
+               else:
+                 "Build the batches before training (Nx.to_batched/2 on tensors already in memory), move decoding and augmentation out of the stream or into a defn, or use larger batches. With Axon.Loop, a slow handler of your own on :iteration_completed shows up here too."
+             )
            )},
-        after_epoch > 0.25 && {after_epoch, after_epoch_finding(s, after_epoch, spent.after)},
+        after_epoch > 0.25 &&
+          {after_epoch, after_epoch_finding(s, after_epoch, spent.after, python?)},
         overhead > 0.1 &&
           {overhead,
            finding(
@@ -264,7 +276,12 @@ defmodule Tycho.Performance do
              level(spent.overhead),
              "Tycho's own events",
              "#{pct(overhead)} of each step goes to Tycho: its step events, the widgets listening to them and the flight recorder, if on. #{in_all(spent.overhead)}",
-             "Emit less often: a larger every: in Tycho.Axon.attach/2 or Tycho.Loop.new/3 (and flight: false when no loss spike is to be caught)."
+             if(python?,
+               do:
+                 "Emit less often: a larger every= in tycho.Run (and no flight= when no loss spike is to be caught).",
+               else:
+                 "Emit less often: a larger every: in Tycho.Axon.attach/2 or Tycho.Loop.new/3 (and flight: false when no loss spike is to be caught)."
+             )
            )}
       ]
       |> Enum.filter(& &1)
@@ -291,9 +308,15 @@ defmodule Tycho.Performance do
           [
             compute_finding(
               w.split,
+              python?,
               "#{pct(share(s.compute, total))} of the time is the training steps",
               "(#{ms(s.compute / w.steps)} a step)",
-              "To go faster: #{compiler_text(perf.compiler)}larger batches (more samples per step for about the same time on a parallel device), a smaller model, or a GPU."
+              if(python?,
+                do:
+                  "To go faster: torch.compile, mixed precision (torch.autocast), larger batches (more samples per step for about the same time on a GPU), or a smaller model.",
+                else:
+                  "To go faster: #{compiler_text(perf.compiler)}larger batches (more samples per step for about the same time on a parallel device), a smaller model, or a GPU."
+              )
             )
           ]
       end
@@ -301,7 +324,7 @@ defmodule Tycho.Performance do
     found ++ compile_finding(perf, w)
   end
 
-  defp compute_finding(true, share, each, hint) do
+  defp compute_finding(true, _python?, share, each, hint) do
     finding(
       "compute",
       "info",
@@ -311,12 +334,12 @@ defmodule Tycho.Performance do
     )
   end
 
-  defp compute_finding(false, share, each, hint) do
+  defp compute_finding(false, python?, share, each, hint) do
     finding(
       "compute",
       "info",
       "The steps take the time",
-      "#{share}, with the getting of their batches #{each}: Tycho.Loop.data/2 tells them apart.",
+      "#{share}, with the getting of their batches #{each}: #{if python?, do: "for batch in run.data(loader)", else: "Tycho.Loop.data/2"} tells them apart.",
       "If the batches are ready before the training, it is the computation. " <> hint
     )
   end
@@ -341,17 +364,24 @@ defmodule Tycho.Performance do
 
   defp compiler_text(_), do: ""
 
-  defp after_epoch_finding(s, share, spent) do
+  defp after_epoch_finding(s, share, spent, python?) do
     {name, seconds, hint} =
       [
         {"the validation", s.validation,
          "Use a smaller validation set (a few thousand rows say as much), or run it every few epochs."},
         {"the gradients", s.gradients,
          "Use a smaller sample in gradients: (Tycho.Axon.attach/2, Tycho.Loop.new/3): a few hundred rows are enough."},
-        {"what your function does after its last step", s.rest,
+        {if(python?,
+           do: "what the training does after its last step",
+           else: "what your function does after its last step"
+         ), s.rest,
          "If it is a validation: use fewer rows (a few thousand say as much), or run it every few epochs."},
-        {"copying the weights", s.params,
-         "params: false in Tycho.Axon.attach/2 (no params: in Tycho.Loop.new/3) if no widget needs the weights, or fewer widgets that keep them."}
+        {if(python?, do: "measuring the layers", else: "copying the weights"), s.params,
+         if(python?,
+           do: "Leave model= out of run.start if nobody looks at the gradients.",
+           else:
+             "params: false in Tycho.Axon.attach/2 (no params: in Tycho.Loop.new/3) if no widget needs the weights, or fewer widgets that keep them."
+         )}
       ]
       |> Enum.max_by(&elem(&1, 1))
 
@@ -364,17 +394,27 @@ defmodule Tycho.Performance do
     )
   end
 
-  defp compile_finding(%{first_step: first}, w) when is_number(first) and w.steps > 0 do
+  defp compile_finding(%{first_step: first} = perf, w) when is_number(first) and w.steps > 0 do
     step = (w.compute + w.data + w.overhead) / w.steps
 
     if first > 1.0 and first > 20 * step do
+      python? = perf.language == "python"
+
       [
         finding(
           "compile",
           "info",
-          "The first step compiled the model",
+          if(python?,
+            do: "The first step took much longer",
+            else: "The first step compiled the model"
+          ),
           "It took #{secs(first)}, against #{ms(step)} for the others.",
-          "Once per run (and again when an epoch's last batch is smaller: drop it with Nx.to_batched(x, n, leftover: :discard) to avoid that)."
+          if(python?,
+            do:
+              "Once per run: the GPU starts, the loader its workers, and torch.compile, if used, compiles the model (again when the last batch is smaller: drop_last=True avoids that).",
+            else:
+              "Once per run (and again when an epoch's last batch is smaller: drop it with Nx.to_batched(x, n, leftover: :discard) to avoid that)."
+          )
         )
       ]
     else

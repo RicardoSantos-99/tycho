@@ -1037,8 +1037,9 @@ class RunTest(unittest.TestCase):
             (lambda: Run("a", path=self.path, git=False).start(optimizer=3), "optimizer: a PyTorch"),
             # A loss of each example, not their mean: once dropped without a word.
             (lambda: Run("a", path=self.path, git=False).step(loss=[0.5, 0.2]), "loss: one number"),
-            (lambda: Run("a", path=self.path, git=False).epoch(val_loss=[1, 2]),
-             "val_loss: one number"),
+            (lambda: Run("a", path=self.path, git=False).epoch(val_acc=[1, 2]),
+             "val_acc: one number"),
+            (lambda: Run("a", path=self.path, git=False).start(model=3), "model: a PyTorch module"),
             (lambda: Run("a", path=self.path, git=False).examples([2.7], probs=[[0.1, 0.2, 0.7]]),
              "labels: class indices"),
             (lambda: Run("a", path=self.path, git=False).examples([0], probs=[[[0.5, 0.5]]]),

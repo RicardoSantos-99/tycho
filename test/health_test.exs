@@ -708,6 +708,64 @@ defmodule Tycho.HealthTest do
     assert "frozen" in ids(s)
   end
 
+  test "layers measured in Python raise what their weights and gradients would" do
+    layer = fn name, g, w, u -> %{name: name, gradient: g, weight: w, update: u} end
+
+    seen = fn epochs ->
+      epochs
+      |> Enum.with_index()
+      |> Enum.reduce(Health.new(), fn {{loss, layers}, e}, s ->
+        meta = %{type: :epoch, epoch: e, layers: layers, language: "python"}
+        Health.observe(s, %{"loss" => loss}, meta)
+      end)
+      |> Health.alerts()
+      |> Map.new(&{&1.id, &1})
+    end
+
+    ok = layer.("a", 0.1, 1.0, 0.1)
+    assert seen.([{1.0, [ok]}, {0.5, [ok]}, {0.3, [ok]}]) == %{}
+
+    assert %{"vanishing" => %{detail: detail}} =
+             seen.([{1.0, [layer.("b", 1.0e-9, 1.0, 0.1), ok]}])
+
+    assert detail =~ "In b the gradient norm"
+
+    assert %{"exploding" => a} = seen.([{1.0, [ok]}, {1.0, [layer.("a", 5.0e4, 1.0, 0.1)]}])
+    assert a.hint =~ "torch.nn.utils.clip_grad_norm_"
+
+    assert %{"nan_weights" => %{detail: "In a."}} = seen.([{1.0, [layer.("a", nil, :nan, :nan)]}])
+
+    assert %{"big_updates" => _} = seen.([{1.0, [layer.("a", 0.1, 1.0, 0.8)]}])
+    # It moves a lot and learns.
+    refute "big_updates" in Map.keys(seen.([{1.0, [ok]}, {0.5, [layer.("a", 0.1, 1.0, 0.8)]}]))
+
+    still = {1.0, [layer.("a", 0.1, 1.0, 0.0)]}
+    assert %{"frozen" => _} = seen.([still, still, still])
+
+    # A loss that was NaN once, with weights that are still numbers.
+    assert %{"nan" => %{detail: detail}} = seen.([{:nan, [ok]}])
+    assert detail =~ "still numbers at epoch 1"
+  end
+
+  test "what it advises a training in Python names nothing of Elixir" do
+    source = File.read!("lib/tycho/health.ex")
+    # What only Axon's own events raise.
+    only = ~r/unroll: :static|the branch with the batch norm/
+
+    hints =
+      for [_, text] <- Regex.scan(~r/"((?:[^"\\]|\\.)*)"/, source),
+          text =~ ~r/[a-z] \(?(Tycho|Axon|Polaris)\./ and text =~ ~r/^[A-Z ]/ and
+            not (text =~ only),
+          do: String.replace(text, "\\\"", "\"")
+
+    assert length(hints) > 8
+
+    for hint <- hints,
+        do: refute(Tycho.Python.advice(hint, "python") =~ ~r/(Tycho|Axon|Polaris)\.[A-Z]/, hint)
+
+    assert Tycho.Python.advice("Axon.Loop", nil) == "Axon.Loop"
+  end
+
   test "answers hardly better than always saying the most common class" do
     base = %{rows: 40_000, accuracy: 1 - 60 / 40_000}
 

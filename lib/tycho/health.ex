@@ -35,8 +35,9 @@ defmodule Tycho.Health do
 
   ## What the events can carry
 
-  Three keys of `meta`, which `Tycho.Axon.attach/2` sends (`Tycho.emit/2` from a loop of your
-  own can too, and `Tycho.Loop` sends the last one), make the alerts surer:
+  Keys of `meta`, which `Tycho.Axon.attach/2` sends (`Tycho.emit/2` from a loop of your
+  own can too, `Tycho.Loop` sends the last one, and the Python package all of them), make the
+  alerts surer:
 
     * `:first_loss` (step events): the loss of the first batch, before any update. The first
       reading is the mean of many steps, and a learning rate far too high has already blown
@@ -118,6 +119,8 @@ defmodule Tycho.Health do
       spikes: [],
       epochs: [],
       parts: %{},
+      # That of the training, of whose functions the hints speak.
+      language: nil,
       accuracy: %{},
       grad_first: %{},
       previous: %{},
@@ -155,7 +158,7 @@ defmodule Tycho.Health do
 
   @doc "Updates the state with one event."
   def observe(state, measurements, meta) do
-    state = %{state | checks: state.checks + 1}
+    state = %{state | checks: state.checks + 1, language: meta[:language]}
 
     case meta do
       %{type: :step} -> step(state, measurements, meta, where(meta))
@@ -299,18 +302,33 @@ defmodule Tycho.Health do
 
   # The weights at the end of an epoch whose loss is NaN: updates that are not finite may
   # have been left out.
-  defp survived(state, nil, _), do: state
+  defp survived(%{alerts: %{"nan" => %{active: true} = nan}} = state, meta, where) do
+    norms =
+      case meta do
+        %{layers: [_ | _] = layers} ->
+          Enum.map(layers, & &1.weight)
 
-  defp survived(%{alerts: %{"nan" => %{active: true} = nan}} = state, params, where) do
-    tensors = Tycho.Topology.tensors(params)
-    ok? = tensors != [] and Enum.all?(tensors, fn {_, t} -> finite?(norm(t)) end)
-    was = after_nan(state)
-    state = %{state | survived: if(ok?, do: where)}
-    nan = %{nan | detail: String.replace(nan.detail, was, after_nan(state))}
-    put_in(state.alerts["nan"], nan)
+        %{params: %{} = params} ->
+          for {_, t} <- Tycho.Topology.tensors(Tycho.Landscape.data(params)), do: norm(t)
+
+        _ ->
+          nil
+      end
+
+    if norms do
+      ok? = norms != [] and Enum.all?(norms, &finite?/1)
+      was = after_nan(state)
+      state = %{state | survived: if(ok?, do: where)}
+      nan = %{nan | detail: String.replace(nan.detail, was, after_nan(state))}
+      put_in(state.alerts["nan"], nan)
+    else
+      state
+    end
   end
 
-  defp survived(state, _, _), do: %{state | survived: nil}
+  defp survived(state, %{params: params}, _) when params != nil, do: %{state | survived: nil}
+  defp survived(state, %{layers: [_ | _]}, _), do: %{state | survived: nil}
+  defp survived(state, _, _), do: state
 
   # A learning rate too high makes the loss climb first; a NaN in a row of the data comes
   # out of nowhere.
@@ -608,9 +626,9 @@ defmodule Tycho.Health do
     |> stuck_averages(meta[:params], where)
     |> plateau(where)
     |> overfitting(where)
-    |> gradients(meta[:gradients], train, on_purpose(meta), where)
-    |> weights(meta[:params], on_purpose(meta), where)
-    |> survived(meta[:params], where)
+    |> gradients(gradient_norms(meta), train, on_purpose(meta), where)
+    |> weights(meta, on_purpose(meta), where)
+    |> survived(meta, where)
     |> dead(meta[:params], where)
     |> then(&one_class(&1, answers(&1, m, val), meta[:baseline], where))
   end
@@ -947,18 +965,27 @@ defmodule Tycho.Health do
   # Layers frozen on purpose get no gradient and do not change: that is the idea.
   defp on_purpose(meta), do: meta |> Map.get(:frozen, []) |> List.wrap() |> Enum.map(&to_string/1)
 
+  # `[{layer, norm of its gradient}]`, from the gradients or measured where it trains.
+  defp gradient_norms(%{layers: [_ | _] = layers}) do
+    case for %{name: name, gradient: g} when g != nil <- layers, do: {name, g} do
+      [] -> nil
+      norms -> norms
+    end
+  end
+
+  defp gradient_norms(%{gradients: grads}) when grads != nil,
+    do: for({name, p} <- Tycho.Topology.kernel_layers(grads), do: {name, norm(p["kernel"])})
+
+  defp gradient_norms(_), do: nil
+
   defp gradients(state, nil, _, _, _), do: state
   # With a NaN loss every gradient is NaN or nothing: that is said already.
   defp gradients(%{alerts: %{"nan" => %{active: true}}} = state, _, _, _, _), do: state
 
-  defp gradients(state, grads, loss, on_purpose, where) do
-    layers =
-      for {name, _} = layer <- Tycho.Topology.kernel_layers(grads),
-          name not in on_purpose,
-          do: layer
-
+  defp gradients(state, layers, loss, on_purpose, where) do
+    layers = Enum.reject(layers, fn {name, _} -> name in on_purpose end)
     names = Enum.map(layers, &elem(&1, 0))
-    norms = for {name, p} <- layers, into: %{}, do: {name, norm(p["kernel"])}
+    norms = Map.new(layers)
 
     first = Map.merge(norms, state.grad_first)
     state = %{state | grad_first: first}
@@ -1043,15 +1070,40 @@ defmodule Tycho.Health do
     end
   end
 
-  defp weights(state, nil, _, _), do: state
+  # Measured where it trains: the weights did not come.
+  defp weights(state, %{layers: [_ | _] = layers}, on_purpose, where) do
+    names = Enum.map(layers, & &1.name)
+    broken = for l <- layers, not finite?(l.weight), do: l.name
+    ratios = for l <- layers, is_number(l.update), into: %{}, do: {l.name, l.update}
+    changes(state, names, broken, ratios, on_purpose, where)
+  end
 
-  defp weights(state, params, on_purpose, where) do
+  defp weights(state, %{params: params}, on_purpose, where) when params != nil do
     layers = Tycho.Topology.kernel_layers(params)
     names = Enum.map(layers, &elem(&1, 0))
     kernels = for {n, p} <- layers, into: %{}, do: {n, p["kernel"]}
     norms = Map.new(kernels, fn {n, k} -> {n, norm(k)} end)
     broken = for n <- names, not finite?(norms[n]), do: n
 
+    ratios =
+      for {n, k} <- kernels,
+          n not in broken,
+          prev = state.previous[n],
+          prev && prev.shape == k.shape,
+          # NaN when the epoch before was the broken one: a training taken back to before it.
+          change = Tycho.Linalg.distance(k, prev),
+          is_number(change),
+          into: %{} do
+        {n, change / max(norms[n], 1.0e-12)}
+      end
+
+    changes(%{state | previous: kernels}, names, broken, ratios, on_purpose, where)
+  end
+
+  defp weights(state, _, _, _), do: state
+
+  # The layers whose weights are not numbers, and how much of each an epoch changed.
+  defp changes(state, names, broken, ratios, on_purpose, where) do
     state =
       if broken != [] do
         raise_alert(
@@ -1068,25 +1120,13 @@ defmodule Tycho.Health do
         resolve(state, "nan_weights")
       end
 
-    ratios =
-      for {n, k} <- kernels,
-          n not in broken,
-          prev = state.previous[n],
-          prev && prev.shape == k.shape,
-          # NaN when the epoch before was the broken one: a training taken back to before it.
-          change = Tycho.Linalg.distance(k, prev),
-          is_number(change),
-          into: %{} do
-        {n, change / max(norms[n], 1.0e-12)}
-      end
-
     still =
-      Map.new(kernels, fn {n, _} ->
+      Map.new(names, fn n ->
         {n,
          if(ratios[n] != nil and ratios[n] < 1.0e-6, do: Map.get(state.still, n, 0) + 1, else: 0)}
       end)
 
-    state = %{state | previous: kernels, still: still}
+    state = %{state | still: still}
     big = for n <- names, r = ratios[n], is_number(r) and r > 0.5, do: n
     frozen = for n <- names, still[n] >= 3, n not in on_purpose, do: n
 
@@ -1193,6 +1233,8 @@ defmodule Tycho.Health do
   ## Alerts
 
   defp raise_alert(state, id, level, where, title, detail, hint) do
+    hint = Tycho.Python.advice(hint, state.language)
+
     alert =
       case state.alerts[id] do
         nil ->

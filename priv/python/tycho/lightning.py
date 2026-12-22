@@ -11,6 +11,10 @@ of the first optimizer can be changed. The options are those of `tycho.Run`, and
 `flight=`, the flight recorder of `Run.start`: with `flight={"loss": F.cross_entropy}`
 the spikes are taken apart with the module's `forward` (or `"model"`, another module).
 
+It also tells where the time goes, what gradient each layer gets and how much it changes,
+and, from the labels of the validation batches, whether a classifier does better than always
+giving the most common class: a batch is `(inputs, labels)` or a dict with its `labels`.
+
 Tycho can ask the fit what if (the What if widget, a breakpoint of
 Tycho.Diagnosis): at the end of an epoch, each branch is a Trainer of its own, on a
 copy of the module, resumed from a checkpoint of the fit taken there (the module, the
@@ -37,6 +41,7 @@ except ImportError:  # the older package name
     from pytorch_lightning.callbacks import Callback
 
 from . import flight as _flight
+from .labels import Labels
 from .run import Run, _numbers, _set_variant
 from .state import seed_all
 
@@ -51,7 +56,7 @@ class TychoCallback(Callback):
         self.run = Run(name, **options)
         _flight.options(_with_module(flight, object()))  # now rather than when it trains
         self.flight = flight
-        self._batch, self._stepped = None, True
+        self._batch, self._stepped, self._labels = None, True, None
 
     def on_train_start(self, trainer, pl_module):
         hparams = dict(getattr(pl_module, "hparams", None) or {})
@@ -62,14 +67,17 @@ class TychoCallback(Callback):
         self._branch_from(trainer, pl_module, optimizers, schedulers)
         # Its processes may be this many batches apart (they meet at each optimizer step).
         self.run._lag = max(1, int(trainer.accumulate_grad_batches))
+        self.run._clock.outside = True
+        self._labels = Labels()
         self.run.start(
             epochs=(epochs - trainer.current_epoch
                     if epochs and epochs > trainer.current_epoch else None),
             steps_per_epoch=steps if math.isfinite(steps) and steps >= 1 else None,
-            optimizer=optimizers[0] if optimizers else None,
+            optimizer=optimizers,
             scheduler=schedulers,
             hyperparams=hparams,
             epoch=trainer.current_epoch,
+            model=pl_module,
             flight=_with_module(self.flight, pl_module),
         )
 
@@ -77,6 +85,9 @@ class TychoCallback(Callback):
         self.run._branches = lambda: _Branches(trainer, pl_module)
 
     def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
+        clock = self.run._clock
+        clock.split = True
+        clock.after_data()
         self._batch, self._stepped = batch, False
 
     def on_before_backward(self, trainer, pl_module, loss):
@@ -92,18 +103,35 @@ class TychoCallback(Callback):
         self._step(trainer, value)
 
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
-        if self._stepped:
-            return
-        loss = outputs.get("loss") if isinstance(outputs, dict) else outputs
-        if loss is not None and pl_module.automatic_optimization:
-            loss = loss * trainer.accumulate_grad_batches
-        self._step(trainer, loss)
+        if not self._stepped:
+            loss = outputs.get("loss") if isinstance(outputs, dict) else outputs
+            if loss is not None and pl_module.automatic_optimization:
+                loss = loss * trainer.accumulate_grad_batches
+            self._step(trainer, loss)
+        self.run._clock.step()
+        self.run._clock.before_data()
 
     def _step(self, trainer, loss):
         self._stepped = True
         batch, self._batch = self._batch, None
         if not self.run.step(loss=loss, batch=batch):
             trainer.should_stop = True
+
+    def on_train_epoch_start(self, trainer, pl_module):
+        self.run._clock.to("rest")
+
+    def on_validation_start(self, trainer, pl_module):
+        self.run._clock.to("data")
+
+    def on_validation_batch_end(self, trainer, pl_module, outputs, batch, batch_idx,
+                                dataloader_idx=0):
+        if self._labels is not None:
+            self._labels.add(_targets(batch))
+
+    def on_validation_end(self, trainer, pl_module):
+        self.run._clock.to("validation")
+        if self._labels is not None:  # the same rows every time: counted once
+            self.run._baseline, self._labels = self._labels.baseline(), None
 
     def on_train_epoch_end(self, trainer, pl_module):
         # Validation has run by now: its metrics are among the callback metrics.
@@ -123,7 +151,7 @@ class _Branch(TychoCallback):
     def __init__(self, run, variant):
         Callback.__init__(self)
         self.run, self.variant, self.flight = run, variant, None
-        self._batch, self._stepped = None, True
+        self._batch, self._stepped, self._labels = None, True, None
         self.history = []
 
     def _branch_from(self, trainer, pl_module, optimizers, schedulers):
@@ -208,6 +236,16 @@ def _with_module(flight, module):
     if isinstance(flight, dict) and flight.get("loss") is not None and flight.get("model") is None:
         return dict(flight, model=module)
     return flight
+
+
+def _targets(batch):
+    """The labels of a batch, an empty list when it does not say which they are."""
+    if isinstance(batch, dict):
+        return next((batch[k] for k in ("labels", "label", "targets", "target", "y")
+                     if hasattr(batch.get(k), "shape")), [])
+    if isinstance(batch, (list, tuple)) and len(batch) == 2 and hasattr(batch[1], "shape"):
+        return batch[1]
+    return []
 
 
 def _schedulers(trainer):

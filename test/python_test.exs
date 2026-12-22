@@ -93,6 +93,70 @@ defmodule Tycho.PythonTest do
     Control.reset("py")
   end
 
+  # What it measures: its time, its layers (PyTorch is not needed here: what they give is),
+  # and how often the most common class is right.
+  @measured """
+  import sys, time
+  sys.path.insert(0, sys.argv[1])
+  import tycho
+
+  class Layers:
+      def take(self):
+          return [{"name": "0 (Linear)", "gradient": 1e-9, "weight": 2.0, "update": 0.1},
+                  {"name": "2 (Linear)", "gradient": 1.0, "weight": 1.0, "update": None}], ["1 (Linear)"]
+      def close(self):
+          pass
+
+  def loader():
+      for i in range(5):
+          time.sleep(0.02)
+          yield [[0.0]] * 8
+
+  run = tycho.Run("measured", path=sys.argv[2], every=2, git=False)
+  run.start(epochs=3, validation_labels=[0] * 97 + [1] * 13)
+  run._layers = Layers()
+  for epoch in range(3):
+      for batch in run.data(loader()):
+          run.step(loss=1.0, batch=batch)
+      run.epoch(val_loss=[1.0] * 60, val_acc=97 / 110)
+  run.done()
+  """
+
+  test "its time, its layers and its most common class reach the panels", %{tmp_dir: dir} do
+    path = Path.join(dir, "measured.tycho")
+    script = Path.join(dir, "measured.py")
+    File.write!(script, @measured)
+    tail = Remote.tail(path, poll: 30, id: :python_measured, from: :start)
+    assert {_, 0} = python([script, Python.path(), path])
+    assert_receive {:event, _, %{type: :done, run: "measured"}}, 10_000
+    Remote.stop(tail)
+
+    [run] = Tycho.Runs.list(dir)
+    analyses = Tycho.Run.analyses(run)
+    assert :performance in analyses and :gradient_flow in analyses
+
+    events = Tycho.Recorder.read(path)
+
+    alerts =
+      events
+      |> Enum.reduce(Tycho.Health.new(), &Tycho.Health.observe(&2, &1.measurements, &1.metadata))
+      |> Tycho.Health.alerts()
+      |> Enum.map(& &1.id)
+
+    assert "one_class" in alerts and "vanishing" in alerts
+
+    perf =
+      events
+      |> Enum.reduce(Tycho.Performance.new(), &Tycho.Performance.observe(&2, &1.metadata))
+      |> Tycho.Performance.summary()
+
+    assert %{split: true, findings: [%{id: "data", hint: hint} | _]} = perf
+    assert hint =~ "num_workers"
+
+    html = Tycho.Report.html(path)
+    assert html =~ "Gradient flow" and html =~ "Performance"
+  end
+
   # The examples of a training seen from Python: 6 of them, 3 classes, 5 epochs. Example
   # 0 is learned at once; 1 late; 2 is forgotten; 3 never learned; 4 always predicted as
   # another class with confidence (a wrong label); 5 is given as logits.

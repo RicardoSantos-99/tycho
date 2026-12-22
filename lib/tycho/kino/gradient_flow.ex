@@ -32,6 +32,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         Available whenever the training sends its weights. A layer far below the others has
         stopped learning; one far above is being thrown around.
 
+    A training in Python (`model=` in `run.start`, or the callbacks for Lightning and the
+    Hugging Face Trainer) measures both where it runs: the gradient is that of its own
+    batches, as the optimizer took it, the root mean square over the steps measured in the
+    epoch.
+
     Layers with a kernel have a row (dense, convolution, recurrent, embedding);
     normalization layers have none. Those frozen on purpose say so. Beyond 16 layers the rows
     are blocks of layers (`Tycho.Blocks`), their norms combined. The epochs count from 1.
@@ -74,7 +79,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         id,
         fn
           _measurements, %{type: type} = meta when type in [:start, :epoch] ->
-            weights = {Map.get(meta, :params), Map.get(meta, :gradients)}
+            weights =
+              case meta do
+                %{layers: [_ | _] = layers} -> {:measured, layers}
+                _ -> {Map.get(meta, :params), Map.get(meta, :gradients)}
+              end
+
             # A key per run: those of one do not take the place of another's.
             key = if type == :epoch, do: {:epoch, Map.get(meta, :run), self()}
             Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), weights}, key)
@@ -91,7 +101,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       widget
     end
 
-    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch, :frozen])
+    defp brief(meta), do: Map.take(meta, [:type, :run, :epoch, :frozen, :language])
 
     @impl true
     def init(opts, ctx) do
@@ -104,6 +114,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          columns: [],
          previous: nil,
          previous_epoch: nil,
+         measured: false,
          frozen: [],
          nothing: nil,
          error: nil,
@@ -127,7 +138,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           {:noreply, assign(ctx, follow: follow, left: left)}
 
         {:clear, follow} ->
-          ctx |> assign(follow: follow, left: nil, rows: nil) |> reset([]) |> show(meta, weights)
+          ctx
+          |> assign(follow: follow, left: nil, rows: nil, measured: false)
+          |> reset([])
+          |> show(meta, weights)
 
         # The same one, from an epoch: what it had until there stays.
         {:goes_on, follow} ->
@@ -159,18 +173,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp show(ctx, _meta, nil), do: {:noreply, ctx}
 
-    # The weights it starts with: what those of its first epoch are compared with.
-    defp show(ctx, %{type: :start}, {params, _}),
-      do: {:noreply, assign(ctx, previous: params && kernels(ctx, params))}
-
-    defp show(ctx, meta, {params, gradients}) do
-      current = params && kernels(ctx, params)
-      grads = gradients && kernels(ctx, gradients)
-
-      case Enum.map(if(current in [nil, []], do: grads || [], else: current), &elem(&1, 0)) do
-        [] -> nothing(ctx, params, gradients)
-        names -> column(ctx, meta, names, current, grads)
-      end
+    defp show(ctx, meta, weights) do
+      draw(ctx, meta, weights)
     rescue
       e ->
         message = e |> Exception.message() |> String.split("\n") |> hd()
@@ -182,15 +186,58 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         {:noreply, ctx}
     end
 
-    defp nothing(ctx, params, gradients) do
+    # Norms and ratios of the layers, in their order: no weights came.
+    defp draw(ctx, meta, {:measured, layers}) do
+      a = ctx.assigns
+      rows = a.rows || Blocks.group(Enum.map(layers, & &1.name), a.group)
+      by_name = Map.new(layers, &{&1.name, &1})
+      frozen = frozen(meta)
+      grads = for %{name: name, gradient: g} when g != nil <- layers, do: {name, g}
+      low = vanishing(Enum.reject(grads, fn {name, _} -> name in frozen end))
+
+      of = fn members, key ->
+        for m <- members, layer = by_name[m], layer[key] != nil, do: value(layer[key])
+      end
+
+      column = %{
+        epoch: meta[:epoch],
+        gradient: Enum.map(rows, fn {_, members} -> sum_squares(of.(members, :gradient)) end),
+        vanishing: Enum.map(rows, fn {_, members} -> Enum.count(members, &(&1 in low)) end),
+        update: Enum.map(rows, fn {_, members} -> measured_update(members, by_name) end)
+      }
+
+      column(assign(ctx, measured: true), column, rows, frozen)
+    end
+
+    # The weights it starts with: what those of its first epoch are compared with.
+    defp draw(ctx, %{type: :start}, {params, _}),
+      do: {:noreply, assign(ctx, previous: params && kernels(ctx, params))}
+
+    defp draw(ctx, meta, {params, gradients}) do
+      current = params && kernels(ctx, params)
+      grads = gradients && kernels(ctx, gradients)
+
+      case Enum.map(if(current in [nil, []], do: grads || [], else: current), &elem(&1, 0)) do
+        [] -> nothing(ctx, meta, params, gradients)
+        names -> column(ctx, meta, names, current, grads)
+      end
+    end
+
+    defp nothing(ctx, meta, params, gradients) do
       text =
-        if params || gradients,
-          do:
+        cond do
+          params || gradients ->
             "No layer in this training's weights has a kernel (a map of layers, each with " <>
-              "its \"kernel\", as Axon keeps them), so there is no row to draw.",
-          else:
+              "its \"kernel\", as Axon keeps them), so there is no row to draw."
+
+          meta[:language] == "python" ->
+            "This training does not measure its layers, so there is nothing to draw: give " <>
+              "model=model to run.start."
+
+          true ->
             "This training sends no weights and no gradients, so there is nothing to draw: " <>
               "see params: and gradients: of Tycho.Axon.attach/2 or Tycho.Loop.new/3."
+        end
 
       if ctx.assigns.nothing != text, do: broadcast_event(ctx, "nothing", text)
       {:noreply, assign(ctx, nothing: text)}
@@ -204,7 +251,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       gap = Tycho.Kino.Relay.gap(epoch, a.previous_epoch)
       current_map = current && Map.new(current)
       grads_map = grads && Map.new(grads)
-      frozen = meta |> Map.get(:frozen, []) |> List.wrap() |> Enum.map(&to_string/1)
+      frozen = frozen(meta)
 
       column = %{
         epoch: epoch,
@@ -219,6 +266,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             end)
       }
 
+      ctx =
+        assign(ctx,
+          previous: current || a.previous,
+          previous_epoch: if(current, do: epoch, else: a.previous_epoch)
+        )
+
+      column(ctx, column, rows, frozen)
+    end
+
+    defp column(ctx, column, rows, frozen) do
+      a = ctx.assigns
       columns = Tycho.History.push(a.columns, column, @max_epochs)
 
       # The first epoch, or the history was thinned: the client starts over.
@@ -229,8 +287,6 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           rows: rows,
           columns: columns,
           frozen: frozen,
-          previous: current || a.previous,
-          previous_epoch: if(current, do: epoch, else: a.previous_epoch),
           error: nil
         )
 
@@ -239,6 +295,30 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         else: broadcast_event(ctx, "column", column)
 
       {:noreply, ctx}
+    end
+
+    defp frozen(meta),
+      do: meta |> Map.get(:frozen, []) |> List.wrap() |> Enum.map(&to_string/1)
+
+    defp value(v) when is_number(v), do: v
+    defp value(_), do: "nan"
+
+    # Of a group, from the ratio of each member: √(Σ ‖ΔW‖² / Σ ‖W‖²).
+    defp measured_update(members, by_name) do
+      layers = for m <- members, l = by_name[m], l.update != nil, do: l
+      pairs = Enum.map(layers, &{value(&1.update), value(&1.weight)})
+
+      cond do
+        pairs == [] ->
+          nil
+
+        Enum.any?(pairs, fn {u, w} -> u == "nan" or w == "nan" end) ->
+          "nan"
+
+        true ->
+          size = sum_squares(Enum.map(pairs, &elem(&1, 1)))
+          if size > 0, do: sum_squares(Enum.map(pairs, fn {u, w} -> u * w end)) / size
+      end
     end
 
     defp kernels(ctx, params) do
@@ -257,7 +337,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     # Of `[{name, gradient}]`, the names of the layers whose gradient vanishes. Next to one
     # that is not a number, a zero says nothing of the layer.
     def vanishing(gradients) do
-      norms = for {name, t} <- gradients, do: {name, Linalg.norm(t)}
+      norms =
+        for {name, g} <- gradients,
+            do: {name, if(is_struct(g, Nx.Tensor), do: Linalg.norm(g), else: g)}
 
       if Enum.all?(norms, fn {_, n} -> is_number(n) end),
         do: Tycho.Health.vanishing(norms),
@@ -311,7 +393,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           end),
         columns: Enum.reverse(a.columns),
         # Nobody knows the order of the layers: the top row need not be the input side.
-        by_name: a.order == nil,
+        by_name: a.order == nil and not a.measured,
+        # The gradients are those of the training's own batches.
+        measured: a.measured,
         nothing: a.nothing,
         error: a.error,
         left: a.left,

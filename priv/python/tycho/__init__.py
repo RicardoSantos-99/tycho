@@ -8,11 +8,16 @@ that Tycho's widgets draw: to a recording that a notebook follows
     import tycho
 
     run = tycho.Run("mlp", path="runs/mlp.tycho", hyperparams={"lr": 1e-3})
-    run.start(epochs=5, steps_per_epoch=len(loader), optimizer=optimizer)
-    ...
-    run.step(loss=loss)
-    run.epoch(validation_loss=val_loss)
+    run.start(epochs=5, steps_per_epoch=len(loader), optimizer=optimizer, model=model)
+    for epoch in range(5):
+        for x, y in run.data(loader):
+            ...
+            run.step(loss=loss)
+        run.epoch(validation_loss=val_loss)
     run.done()
+
+`model=` has every epoch say what each layer got (the norm of its gradient, how much its
+weights changed), and `run.data` tells the time waiting for batches from that of the steps.
 
 `tycho.lightning.TychoCallback` and `tycho.hf.TychoCallback` do the same
 for Lightning and the Hugging Face Trainer.

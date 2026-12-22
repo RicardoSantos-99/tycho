@@ -202,6 +202,47 @@ defmodule Tycho.Kino.GradientFlowTest do
     assert Enum.at(data.columns, 3).update == [+0.0]
   end
 
+  test "layers measured where the training runs, in Python" do
+    layers = fn values ->
+      for {name, g, w, u} <- values, do: %{name: name, gradient: g, weight: w, update: u}
+    end
+
+    widget = Tycho.Kino.GradientFlow.new(id: :flow_measured)
+
+    emit(:epoch, "py", 0,
+      layers: layers.([{"z", 1.0, 2.0, 0.5}, {"b", 1.0e-6, 1.0, 0.1}, {"a", nil, 1.0, 0.0}]),
+      frozen: ["a"],
+      language: "python"
+    )
+
+    data = shown(widget, &(&1.columns != []))
+    # In the order they came, which is that of the model.
+    assert Enum.map(data.rows, &{&1.name, &1.frozen}) == [{"z", false}, {"b", false}, {"a", true}]
+    refute data.by_name
+    assert data.measured
+
+    assert [%{gradient: [1.0, 1.0e-6, nil], update: [0.5, 0.1, +0.0], vanishing: [0, 1, 0]}] =
+             data.columns
+
+    emit(:epoch, "py", 1, layers: layers.([{"z", :nan, :nan, :nan}, {"b", 1.0, 1.0, nil}]))
+    data = shown(widget, &match?([_, _], &1.columns))
+    assert %{gradient: ["nan" | _], update: ["nan", nil | _]} = List.last(data.columns)
+    emit(:done, "py", 1)
+
+    # Without them, how to have them; and one of Axon after it is drawn as before.
+    emit(:epoch, "bare", 0, language: "python")
+    assert shown(widget, & &1.nothing).nothing =~ "model=model"
+    emit(:done, "bare", 0)
+    emit(:epoch, "ax", 0, params: %{"a" => square(1.0)})
+    refute shown(widget, &(length(&1.columns) == 1)).measured
+
+    # A block has the norms of its layers combined, and their change over their size.
+    widget = Tycho.Kino.GradientFlow.new(group: fn _ -> "all" end, id: :flow_measured_block)
+    emit(:epoch, "py", 0, layers: layers.([{"a", 3.0, 3.0, 1.0}, {"b", 4.0, 4.0, 0.0}]))
+    assert [%{gradient: [5.0], update: [u]}] = shown(widget, &(&1.columns != [])).columns
+    assert_in_delta u, 3 / 5, 1.0e-9
+  end
+
   test "with nothing to draw, it says why, to a page opened later too" do
     widget = Tycho.Kino.GradientFlow.new(id: :flow_nothing)
     emit(:epoch, "r", 0)

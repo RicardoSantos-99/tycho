@@ -28,9 +28,9 @@ variables, `tv` included:
 import torch, tycho
 
 run = tycho.Run("adam", pid=tv, hyperparams={"lr": 1e-3})
-run.start(epochs=30, steps_per_epoch=len(loader), optimizer=optimizer)
+run.start(epochs=30, steps_per_epoch=len(loader), optimizer=optimizer, model=model)
 for epoch in range(30):
-    for x, y in loader:
+    for x, y in run.data(loader):
         loss = torch.nn.functional.mse_loss(model(x), y)
         optimizer.zero_grad(); loss.backward(); optimizer.step()
         if not run.step(loss=loss):      # False once Stop is pressed
@@ -43,6 +43,8 @@ run.done()
   with the mean loss of those steps; other keyword arguments are metrics too, averaged
   the same way. Each is one number: a loss of each example (`reduction="none"`) is
   refused, rather than drawn as nothing.
+* `run.data(loader)` and `model=model` are optional: they say where the time goes and what
+  each layer gets (below).
 * `run.epoch(...)` after each epoch, with its metrics. `val_loss`, `eval_loss`,
   `val/acc` are named as Tycho names them (`validation_loss`,
   `validation_accuracy`); without `loss`, the mean of the epoch's steps.
@@ -55,6 +57,45 @@ Each event goes to Elixir with Pythonx's `send_tagged_object`, as the bytes of
 Tycho's recording format, and comes out as a Tycho event: a recording
 (`Tycho.record/2`), the terminal, the runs table, the report and the diagnosis take
 it like any other.
+
+## The time, the layers, the most common class
+
+```elixir
+Tycho.Kino.Performance.new(run: "adam")
+Tycho.Kino.GradientFlow.new(run: "adam")
+Tycho.Kino.Health.new(run: "adam")
+```
+
+* **The time.** `run.step` times the steps. `for batch in run.data(loader)` also times the
+  wait for each batch, so that `Tycho.Kino.Performance` tells a slow loader from a slow
+  model (more `num_workers`, or a faster model?); without it, the two are one number. A GPU
+  works behind Python: a wait for a batch counts as waiting for data only when the device had
+  nothing left to do. What an epoch spends after its last step (the validation) is apart, and
+  so is the first step, which compiles or warms up. The memory is the peak of the epoch on
+  CUDA, what PyTorch holds on an Apple GPU, and the peak of the process on a CPU.
+* **The layers.** `run.start(model=model)` has each epoch say, for every layer with weights,
+  the norm of its gradient (as the optimizer takes it: after the clipping, and without the
+  scale of mixed precision) and how much its weights changed over their size.
+  `Tycho.Kino.GradientFlow` draws them, and `Tycho.Health` warns of gradients that vanish or
+  explode, layers that stopped changing, steps too large and weights that are NaN. A layer
+  with `requires_grad=False` is shown as frozen. The gradients are read at the first step of
+  an epoch and every `every` steps: on an Apple GPU, a step of a ResNet-18 went from 39.0 to
+  39.5 ms, and one of a network of a few small layers from 2.13 to 2.20 ms. It needs PyTorch 2.0, and the training is the same to
+  the last bit with it and without it. Of a GAN, give a list of the optimizers:
+  `optimizer=[opt_g, opt_d]`, with `model=torch.nn.ModuleDict({"g": g, "d": d})`.
+* **The most common class.** With `run.start(validation_labels=y_val)` and a
+  `validation_accuracy` in `run.epoch`, `Tycho.Health` says when a classifier is hardly
+  better than always giving the most common class: 95% right means little when 95% of the
+  rows are of one class. Class indices, one-hot rows and masks do; -100 is left out, as
+  PyTorch's losses do.
+* **A few rows that explain a rise.** `run.epoch(validation_loss=losses)` takes the loss of
+  each row too (`reduction="none"`, 50 rows or more): their mean is drawn, and Health tells
+  overfitting from a mean that a few rows pull up.
+
+The callbacks of Lightning and the Hugging Face Trainer do all but the last by themselves,
+from the model, the loader and the validation they are given. Lightning's reads the labels of
+validation batches that are `(inputs, labels)` or a dict with `labels`; the Trainer's, those
+that `compute_metrics` gets.
 
 ## Pause, Stop, the learning rate
 
@@ -346,9 +387,10 @@ epoch that showed the finding.
 ## What does not cross
 
 The weights stay in Python: the widgets that predict or look inside a model
-(Regression, Decision, Histograms, GradientFlow, Landscape) need an Axon model or a
+(Regression, Decision, Histograms, Landscape) need an Axon model or a
 `Tycho.Topology`. Sending tensors to Nx would cost a copy per epoch and Python's lock
-while it is made; it may come later. The examples cross as their predictions only, the
+while it is made; it may come later. The gradients and the changes of the weights cross as
+two numbers a layer. The examples cross as their predictions only, the
 experiments of `run.what_if` as their branches' metrics, and the loss spikes as their
 examples' shares (see above).
 

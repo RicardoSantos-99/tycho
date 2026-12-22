@@ -124,6 +124,27 @@ defmodule Tycho.PerformanceTest do
     refute Map.has_key?(s, :shares)
   end
 
+  test "speaks to a training in Python of what it has there" do
+    summary = fn timing ->
+      meta = Map.merge(epoch(0, timing), %{language: "python"})
+      Performance.new() |> Performance.observe(meta) |> Performance.summary()
+    end
+
+    text = fn timing -> Enum.map_join(summary.(timing).findings, &(&1.detail <> &1.hint)) end
+    assert text.(%{data: 2.0}) =~ "num_workers"
+    assert text.(%{overhead: 1.0}) =~ "every= in tycho.Run"
+    assert text.(%{params: 1.0}) =~ "Leave model= out"
+    assert text.(%{rest: 1.0}) =~ "the training does after its last step"
+    assert text.(%{data: nil}) =~ "run.data(loader)"
+    assert text.(%{first_step: 5.0}) =~ "torch.compile"
+
+    for t <- [%{data: 2.0}, %{overhead: 1.0}, %{params: 1.0}, %{rest: 1.0}, %{data: nil}, %{}],
+        do: refute(text.(t) =~ ~r/Axon|Nx|Tycho\.[A-Z]/)
+
+    assert %{shares: %{rest: rest}, seconds: %{rest: 1.0}} = summary.(%{rest: 1.0})
+    assert_in_delta rest, 1.0 / 2.111, 1.0e-9
+  end
+
   test "says what it cannot use" do
     for bad <- ["64", 0, -1, 2.5] do
       assert_raise ArgumentError, ~r/:batch_size must be a whole number above 0/, fn ->

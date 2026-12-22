@@ -22,6 +22,19 @@
   during the training no longer waits for the epoch being projected: the layers go out one at a
   time, the one on the screen first. On a U-Net of 20 layers of up to 32 768 values, a page
   waited 15 s to open at the first epoch, and waits 2 s.
+* **A training in Python says as much as one in Axon** of its time, its layers and its classes
+  (the `tycho` package, and by themselves the callbacks of Lightning and the Hugging Face
+  Trainer):
+  * `Tycho.Kino.Performance` has the time of its steps, the wait for data (`for batch in
+    run.data(loader)`), the validation, and the memory. On a GPU, a wait counts as data only
+    when the device had nothing left to do;
+  * `run.start(model=model)`: the norm of the gradient of each layer and how much its weights
+    changed, in `Tycho.Kino.GradientFlow` and in the alerts of `Tycho.Health` (vanishing,
+    exploding, stopped layers, NaN). `optimizer=` takes a list, for a GAN;
+  * `run.start(validation_labels=y)`: Health says when a classifier is hardly better than
+    always giving the most common class;
+  * `run.epoch(validation_loss=losses)` takes the loss of each row, and draws their mean;
+  * what the alerts and Performance advise names PyTorch's functions, not Axon's.
 * Epochs are counted from 1 in everything a person reads: the panels and their charts
   (Runs, Report, Flight, Health, Calibration, Slices, Regression, Threshold, Examples,
   Performance, Progress, Diagnosis, Fork, What if), the alerts, the findings and the log.

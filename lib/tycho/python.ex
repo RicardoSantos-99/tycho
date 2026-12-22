@@ -10,8 +10,12 @@ defmodule Tycho.Python do
   The Python side is the `tycho` package in this library's `priv/python` (no dependencies;
   `pip install tycho-ml` elsewhere). Its `tycho.Run` emits the events of
   `Tycho.Axon.attach/2`: a start, a step event every few steps, an epoch with its metrics,
-  the end; and, with `run.examples`, how a classifier sees a fixed sample of examples each
-  epoch, for `Tycho.Kino.Examples.new/1`.
+  the end. With them come the time of the steps, and of the wait for data when the batches
+  go through `run.data` (`Tycho.Kino.Performance`); given `model=`, the gradient norm and
+  the change of the weights of each layer (`Tycho.Kino.GradientFlow` and the alerts of
+  `Tycho.Health`); given `validation_labels=`, how often the most common class is right;
+  and, with `run.examples`, how a classifier sees a fixed sample of examples each epoch, for
+  `Tycho.Kino.Examples.new/1`.
 
   ## Inside Livebook
 
@@ -24,9 +28,9 @@ defmodule Tycho.Python do
       # a Python cell
       import tycho
       run = tycho.Run("mlp", pid=tv)
-      run.start(epochs=5, steps_per_epoch=len(loader), optimizer=optimizer)
+      run.start(epochs=5, steps_per_epoch=len(loader), optimizer=optimizer, model=model)
       for epoch in range(5):
-          for x, y in loader:
+          for x, y in run.data(loader):
               ...
               if not run.step(loss=loss):
                   break
@@ -70,7 +74,30 @@ defmodule Tycho.Python do
             placebo fork variants branchable asked adopt decide spike median ratio window
             flight explained findings source key wait id level title detail hint row share
             norm target prediction input n median_loss layers name
-            modes min max held)a
+            modes min max held language timing steps compute data overhead first_step seconds rest
+            params validation memory memory_of first_loss validation_parts baseline rows
+            accuracy positions gradient weight update frozen)a
+
+  @advice [
+    {"clip the gradients (Polaris.Updates.clip_by_global_norm)",
+     "clip the gradients (torch.nn.utils.clip_grad_norm_)"},
+    {"Clip the gradients (Polaris.Updates.clip_by_global_norm)",
+     "Clip the gradients (torch.nn.utils.clip_grad_norm_)"},
+    {"Tycho.Data.check/3 counts the NaN and infinite values", "torch.isfinite(x).all()"},
+    {"(Tycho.Data.check/3 counts them)", "(torch.isfinite(x).all())"},
+    {"Stop earlier (Axon.Loop.early_stop(\"validation_loss\"))",
+     "Keep the weights of its best epoch, or stop earlier"},
+    {"stop earlier (Axon.Loop.early_stop(\"validation_loss\"))",
+     "keep the weights of its best epoch"},
+    {"next to the right ones (Tycho.Kino.Samples)", "next to the right ones"},
+    {"rare classes (Tycho.Kino.Confusion)", "rare classes (a confusion matrix)"},
+    {"enough (Tycho.Kino.Threshold)", "enough"},
+    {"fixes those (Tycho.Kino.Calibration)", "fixes those"},
+    {"says more (Tycho.Kino.Samples)", "says more"},
+    {"(Tycho.Data.check/3 with test: counts them)", "(torch.isfinite(x).all())"},
+    {"a wrong number in them (Tycho.Data.check/3)", "a wrong number in them"},
+    {"Tycho.LRFinder shows which", "try a few, 10 times apart"}
+  ]
 
   @doc false
   def atoms, do: @atoms
@@ -197,6 +224,17 @@ defmodule Tycho.Python do
         state
     end
   end
+
+  @doc false
+  # What Tycho advises names the functions of Elixir: those of a training in Python have
+  # others (`meta.language`).
+  def advice(text, "python") do
+    Enum.reduce(@advice, text, fn {elixir, python}, text ->
+      String.replace(text, elixir, python)
+    end)
+  end
+
+  def advice(text, _language), do: text
 
   defp decode(object) do
     data = if is_binary(object), do: object, else: Pythonx.decode(object)

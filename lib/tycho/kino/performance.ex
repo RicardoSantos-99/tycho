@@ -3,13 +3,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @moduledoc """
     Where the time of a training goes, live: the steps themselves, waiting for data
     between them, Tycho's own events, and the work after each epoch (validation,
-    gradients, copying the weights); steps (and samples) per second, the memory of the
-    BEAM, and what is slowing the training down. See `Tycho.Performance`.
+    gradients, copying the weights); steps (and samples) per second, the memory (of the BEAM;
+    in Python, of the GPU or the process), and what is slowing the training down. See `Tycho.Performance`.
 
         Tycho.Kino.Performance.new(batch_size: 64)
 
     Needs the timing of `Tycho.Axon.attach/2` (on by default) or of `Tycho.Loop` (which times
-    its steps with `Tycho.Loop.step/2`, and the wait for data apart with `data/2`). A new run (`:start` event)
+    its steps with `Tycho.Loop.step/2`, and the wait for data apart with `data/2`), or a
+    training in Python, whose batches `run.data(loader)` tells from its steps. A new run (`:start` event)
     starts over. It follows one training at a time, and says which one it leaves out: give
     it `run:` to pick one when several train at once (`Tycho.Fork`).
 
@@ -90,7 +91,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp observe(ctx, meta) do
       status = if meta.type == :done, do: "done", else: "running"
 
-      # Steps that carry no timing: Tycho.Axon.attach/2 given timing: false, the Python
+      # Steps that carry no timing: Tycho.Axon.attach/2 given timing: false, an older Python
       # package, events of one's own.
       untimed =
         case meta.type do
@@ -137,6 +138,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         left: assigns.left,
         untimed: assigns.untimed,
         batch_size: perf.batch_size,
+        python: perf.language == "python",
         summary: Performance.summary(perf),
         intervals:
           Enum.map(

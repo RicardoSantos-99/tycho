@@ -10,6 +10,10 @@ arguments as hyperparameters. Stop ends the training; Pause waits; the learning 
 be changed (the scheduler goes on from the new one). The options are those of
 `tycho.Run`.
 
+It also tells where the time goes, what gradient each layer gets and how much it changes,
+and, when `compute_metrics` gives an accuracy, whether it is better than that of always
+giving the most common class.
+
 Tycho can ask the training what if (the What if widget, a breakpoint of
 Tycho.Diagnosis): at the end of an epoch, each branch is a Trainer of its own (of the
 training's class, with its arguments, datasets, collator and metrics), on a copy of the
@@ -24,6 +28,7 @@ step nor its batch: the flight recorder of `Run.start` is not offered here.
 
 import copy
 import dataclasses
+import functools
 import inspect
 import math
 import os
@@ -33,6 +38,7 @@ import warnings
 
 from transformers import PrinterCallback, ProgressCallback, Trainer, TrainerCallback
 
+from .labels import Labels
 from .run import Run, _numbers, _set_variant
 
 __all__ = ["TychoCallback"]
@@ -44,12 +50,15 @@ class TychoCallback(TrainerCallback):
     def __init__(self, name, **options):
         self.run = Run(name, **options)
         self._epoch_ended = False
+        self._restore = None
 
-    def on_train_begin(self, args, state, control, optimizer=None, lr_scheduler=None, **kwargs):
+    def on_train_begin(self, args, state, control, model=None, optimizer=None, lr_scheduler=None,
+                       **kwargs):
         epochs, steps = _plan(args, state)
         trainer = _trainer()
         if trainer is not None:
             self.run._branches = lambda: _Branches(trainer)
+            self._count_labels(trainer)
         self.run.start(
             epochs=epochs,
             steps_per_epoch=steps,
@@ -64,7 +73,30 @@ class TychoCallback(TrainerCallback):
                 "scheduler": str(getattr(args.lr_scheduler_type, "value", args.lr_scheduler_type)),
                 "seed": args.seed,
             },
+            model=model,
         )
+
+    def _count_labels(self, trainer):
+        # The labels of the evaluation only go through compute_metrics.
+        measure = trainer.compute_metrics
+        if measure is None:
+            return
+        run = self.run
+
+        @functools.wraps(measure)
+        def measured(prediction, *args, **kwargs):
+            if run._baseline is None:
+                labels = getattr(prediction, "label_ids", None)
+                if hasattr(labels, "shape"):
+                    run._baseline = Labels(labels).baseline()
+            return measure(prediction, *args, **kwargs)
+
+        trainer.compute_metrics = measured
+        self._restore = functools.partial(setattr, trainer, "compute_metrics", measure)
+
+    def on_step_begin(self, args, state, control, **kwargs):
+        self.run._clock.split = True
+        self.run._clock.after_data()
 
     def on_step_end(self, args, state, control, **kwargs):
         if not self.run.step():
@@ -78,9 +110,11 @@ class TychoCallback(TrainerCallback):
 
     def on_epoch_end(self, args, state, control, **kwargs):
         # Its evaluation, if any, comes after this: the epoch goes out with it.
+        self.run._clock.to("rest")
         self._epoch_ended = True
 
     def on_evaluate(self, args, state, control, metrics=None, **kwargs):
+        self.run._clock.to("validation")
         metrics = _numbers({k: v for k, v in (metrics or {}).items() if not k.endswith(_SKIP)})
         if self._epoch_ended:
             self._end_epoch(metrics)
@@ -90,11 +124,15 @@ class TychoCallback(TrainerCallback):
     def on_epoch_begin(self, args, state, control, **kwargs):
         if self._epoch_ended:
             self._end_epoch({})
+        self.run._clock.to("rest")
 
     def on_train_end(self, args, state, control, **kwargs):
         if self._epoch_ended:
             self._end_epoch({})
         self.run.done()
+        if self._restore is not None:
+            self._restore()
+            self._restore = None
 
     def _end_epoch(self, metrics):
         # Stopped here, the next on_step_end stops the Trainer.
@@ -109,6 +147,7 @@ class _Branch(TychoCallback):
     def __init__(self, run, variant, at, epochs):
         self.run, self.variant, self.at, self.epochs = run, variant, at, epochs
         self._epoch_ended = False
+        self._restore = None
         self.ended = 0
         self.history = []
 

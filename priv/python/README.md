@@ -18,9 +18,9 @@ Pure Python, 3.9 or later, with no dependencies; the callbacks import Lightning 
 import tycho
 
 run = tycho.Run("mlp", path="runs/mlp.tycho", hyperparams={"lr": 1e-3})
-run.start(epochs=5, steps_per_epoch=len(loader), optimizer=optimizer)
+run.start(epochs=5, steps_per_epoch=len(loader), optimizer=optimizer, model=model)
 for epoch in range(5):
-    for x, y in loader:
+    for x, y in run.data(loader):        # times the wait for each batch
         loss = train_step(x, y)
         if not run.step(loss=loss):      # False once Stop is pressed
             break
@@ -29,7 +29,9 @@ run.done()
 ```
 
 In a notebook, `Tycho.Remote.tail("runs/mlp.tycho")` follows the recording as it grows, and
-every widget draws it. `tycho.lightning.TychoCallback` and `tycho.hf.TychoCallback` do the
+the widgets draw it: the curves, where the time goes (waiting for data, the steps, the rest),
+the gradient of each layer, and the alerts (gradients that vanish or explode, a NaN,
+overfitting, a classifier that always gives the same class). `tycho.lightning.TychoCallback` and `tycho.hf.TychoCallback` do the
 same for Lightning and the Hugging Face Trainer.
 
 The guide, with breakpoints, what-if experiments and loss spikes from Python:

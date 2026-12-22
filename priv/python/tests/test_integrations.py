@@ -106,6 +106,83 @@ class LightningTest(unittest.TestCase):
             self.assertEqual(done["status"], "halted")
 
 
+    def test_time_layers_and_labels(self):
+        import torch
+
+        try:
+            import lightning as L
+        except ImportError:
+            import pytorch_lightning as L
+        from tycho.lightning import TychoCallback
+
+        class Slow(torch.utils.data.Dataset):
+            def __init__(self, x, y):
+                self.x, self.y = x, y
+
+            def __len__(self):
+                return len(self.x)
+
+            def __getitem__(self, i):
+                time.sleep(0.001)
+                return self.x[i], self.y[i]
+
+        class Model(L.LightningModule):
+            def __init__(self):
+                super().__init__()
+                self.net = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.ReLU(),
+                                               torch.nn.Linear(8, 2))
+                self.taken = []
+
+            def forward(self, x):
+                return self.net(x)
+
+            def training_step(self, batch, _):
+                x, y = batch
+                return torch.nn.functional.cross_entropy(self(x), y)
+
+            def optimizer_step(self, *args, **kwargs):
+                super().optimizer_step(*args, **kwargs)
+                self.taken.append(float(self.net[0].weight.grad.norm()))
+
+            def validation_step(self, batch, _):
+                time.sleep(0.01)
+                x, y = batch
+                self.log("val_acc", (self(x).argmax(1) == y).float().mean())
+
+            def configure_optimizers(self):
+                return torch.optim.SGD(self.parameters(), lr=0.05)
+
+        x, _ = data(64)
+        y = (x[:, 0] > 0.9).long()
+        load = torch.utils.data.DataLoader
+        torch.manual_seed(0)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "lm.tycho")
+            model = Model()
+            trainer = L.Trainer(
+                max_epochs=2, logger=False, enable_checkpointing=False, accelerator="cpu",
+                enable_progress_bar=False, enable_model_summary=False, gradient_clip_val=0.1,
+                callbacks=[TychoCallback("lm", path=path, every=1, git=False)],
+            )
+            trainer.fit(model, load(Slow(x, y), batch_size=16),
+                        load(torch.utils.data.TensorDataset(x, y), batch_size=16))
+            (_, first), (_, second) = events(path, "epoch")
+        share = 1 - float(y.float().mean())
+        self.assertEqual(first["baseline"], {"rows": 64, "accuracy": share})
+        t = second["timing"]
+        self.assertEqual(t["steps"], 4)
+        self.assertGreater(t["data"], 0.05)
+        self.assertLess(t["compute"], t["data"])
+        self.assertGreater(t["validation"], 0.035)
+        self.assertLess(t["validation"], 0.2)
+        self.assertEqual([la["name"] for la in first["layers"]],
+                         ["net.0 (Linear)", "net.2 (Linear)"])
+        # As the optimizer took them, clipped, at every step of the first epoch.
+        rms = (sum(n * n for n in model.taken[:4]) / 4) ** 0.5
+        self.assertAlmostEqual(first["layers"][0]["gradient"], rms, places=5)
+        self.assertLessEqual(rms, 0.1001)
+        self.assertGreater(first["layers"][0]["update"], 0)
+
     def test_what_if(self):
         # Asked as Tycho.WhatIf.ask/3 sends it: each branch a Trainer of its own,
         # resumed from a checkpoint of the fit, which goes on as it was.
@@ -343,6 +420,66 @@ class HuggingFaceTest(unittest.TestCase):
             self.assertAlmostEqual(change["value"], change["previous"] / 2)
             self.assertAlmostEqual(trainer.lr_scheduler.base_lrs[0], 0.025)
 
+
+    def test_time_layers_and_labels(self):
+        import torch
+        from transformers import Trainer, TrainingArguments
+
+        from tycho.hf import TychoCallback
+
+        class Rows(torch.utils.data.Dataset):
+            def __init__(self, x, y, wait=0.0):
+                self.x, self.y, self.wait = x, y, wait
+
+            def __len__(self):
+                return len(self.x)
+
+            def __getitem__(self, i):
+                time.sleep(self.wait)
+                return {"x": self.x[i], "labels": self.y[i]}
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.net = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.ReLU(),
+                                               torch.nn.Linear(8, 2))
+
+            def forward(self, x, labels=None):
+                out = self.net(x)
+                return {"loss": torch.nn.functional.cross_entropy(out, labels), "logits": out}
+
+        def accuracy(prediction):
+            return {"accuracy": float((prediction.predictions.argmax(1)
+                                       == prediction.label_ids).mean())}
+
+        x, _ = data(64)
+        y = (x[:, 0] > 0.9).long()
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "hf.tycho")
+            args = TrainingArguments(
+                output_dir=d, num_train_epochs=2, per_device_train_batch_size=16,
+                eval_strategy="epoch", save_strategy="no", logging_steps=2, report_to=[],
+                use_cpu=True, disable_tqdm=True, max_grad_norm=0.1)
+            trainer = Trainer(
+                model=Model(), args=args, train_dataset=Rows(x, y, 0.001),
+                eval_dataset=Rows(x, y), compute_metrics=accuracy,
+                callbacks=[TychoCallback("hf", path=path, every=1, git=False)])
+            trainer.train()
+            self.assertIs(trainer.compute_metrics, accuracy)
+            (m, first), (_, second) = events(path, "epoch")
+        self.assertIn("validation_accuracy", m)
+        share = 1 - float(y.float().mean())
+        self.assertEqual(first["baseline"], {"rows": 64, "accuracy": share})
+        t = second["timing"]
+        self.assertEqual(t["steps"], 4)
+        self.assertGreater(t["data"], 0.05)
+        self.assertLess(t["compute"], t["data"])
+        self.assertGreater(t["validation"], 0)
+        self.assertEqual([la["name"] for la in first["layers"]],
+                         ["net.0 (Linear)", "net.2 (Linear)"])
+        total = sum(la["gradient"] ** 2 for la in first["layers"]) ** 0.5
+        self.assertGreater(total, 0)
+        self.assertLessEqual(total, 0.1001)
 
     def test_what_if(self):
         # Each branch a Trainer of its own, resumed from a checkpoint of the training,

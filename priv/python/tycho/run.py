@@ -13,7 +13,10 @@ import time
 import warnings
 
 from . import flight as _flight
+from .clock import Clock
 from .etf import Atom, decode, encode, ending, frame, read_frames
+from .labels import Labels
+from .layers import Layers, check_model
 from .state import State, check as _check_state, random_state, seed_all, set_random_state
 
 __all__ = ["Run", "metric_name"]
@@ -26,6 +29,10 @@ _CONTROL = ("tycho_control", "train_viz_control")
 # How long the end of an epoch waits for Tycho's decision on it (a breakpoint, an
 # experiment asked): Tycho.Diagnosis takes 5 s at most.
 _DECISION_WAIT = 10.0
+# The validation loss of each row is told in this many parts, with this many rows or more.
+_PARTS, _ROWS_OF_PARTS = 10, 50
+# The first loss of a training counts with batches of this many rows or more.
+_FIRST_ROWS = 8
 _STATUSES = ("completed", "halted", "failed")
 
 
@@ -123,6 +130,11 @@ class Run:
         self._epoch_step = 0
         # The events Tycho decides on before the training goes on, numbered.
         self._decisions = 0
+        # Where the time goes, what each layer gets, and how often the most common class of
+        # the validation rows is the answer.
+        self._clock, self._layers, self._baseline = Clock(), None, None
+        self._device = None
+        self._first_loss, self._rows = None, None
         # In a distributed training, how its processes agree on the step a request
         # applies at (_Sync), and how many steps apart they may be (gradient accumulation).
         self._sync, self._lag = None, 1
@@ -140,10 +152,22 @@ class Run:
     # Lifecycle
 
     def start(self, epochs=None, steps_per_epoch=None, optimizer=None, scheduler=None,
-              hyperparams=None, epoch=0, train=None, state=None, flight=None):
+              hyperparams=None, epoch=0, train=None, state=None, flight=None, model=None,
+              validation_labels=None):
         """The start of the training: how many epochs and steps per epoch (for the
         progress and the time left), the optimizer (its learning rate shows, and can be
-        changed while it trains; a scheduler's base learning rates follow the change).
+        changed while it trains; a scheduler's base learning rates follow the change; of a
+        list, as in a GAN, those of the first one).
+
+        `model` (a PyTorch module) has each epoch say what every layer got: the norm of its
+        gradient, as the optimizers take it, and how much of its weights changed, for
+        `Tycho.Kino.GradientFlow` and the alerts of `Tycho.Health` (gradients that vanish or
+        explode, layers that stopped, weights that are NaN). A few numbers a layer cross,
+        and no weights.
+
+        `validation_labels`, the labels that the validation accuracy is measured with (class
+        indices, one-hot rows, or masks), let `Tycho.Health` say that a classifier is no
+        better than always giving the most common class.
 
         `train` and `state` let Tycho ask this training what if (the What if widget, a
         breakpoint of Tycho.Diagnosis), as `what_if` does: `train(run)` trains one
@@ -155,10 +179,11 @@ class Run:
         `factor` (4) times the median of the `window` (50) steps before it, and above
         it by `factor` times their usual change from one step to the next, is a spike
         event and a finding of the diagnosis, decided before the next step (a
-        breakpoint pauses right there). With `flight={"model": model, "loss":
-        loss_fn}` and `run.step(loss=loss, batch=(x, y))`, the first `keep` (5) spikes
-        are also taken apart, example by example (PyTorch): give the step before
-        `optimizer.step()`, so that the weights are those the step started from."""
+        breakpoint pauses right there). With `flight={"loss": loss_fn}`, the `model` (or
+        another, `flight={"model": model, "loss": loss_fn}`) and
+        `run.step(loss=loss, batch=(x, y))`, the first `keep` (5) spikes are also taken
+        apart, example by example (PyTorch): give the step before `optimizer.step()`, so
+        that the weights are those the step started from."""
         if train is not None and not callable(train):
             raise TypeError("train: a function that trains one epoch of a run")
         if state is not None and not isinstance(state, dict):
@@ -170,6 +195,10 @@ class Run:
         if state is not None:
             _check_state(state)  # now rather than when asked
         self._train, self._state = train, state
+        if model is not None:
+            check_model(model)
+            if isinstance(flight, dict) and flight.get("loss") and flight.get("model") is None:
+                flight = dict(flight, model=model)
         self._flight = _flight.options(flight)
         if not _is_first_process():
             # Only the first process writes: the others would take spikes apart for nothing.
@@ -179,9 +208,11 @@ class Run:
             if n is not None and not (_integer(n) and n >= 1):
                 raise ValueError("%s: a number, 1 or more (None when it is not known), got: %r"
                                  % (what, n))
-        if optimizer is not None and not hasattr(optimizer, "param_groups"):
+        optimizers = [o for o in _as_list(optimizer) if o is not None]
+        optimizer = optimizers[0] if optimizers else None
+        if any(not hasattr(o, "param_groups") for o in optimizers):
             raise TypeError("optimizer: a PyTorch optimizer (with param_groups), whose learning "
-                            "rate shows and can be changed, got: %r" % (optimizer,))
+                            "rate shows and can be changed, got: %r" % (optimizers,))
         if hyperparams:
             self.hyperparams.update(_plain(hyperparams))
         if self._started is not None and int(epoch) == 0:
@@ -200,6 +231,15 @@ class Run:
         for sink in self._sinks:
             sink.start(self)
         self._sync = _Sync.open(self.name)
+        self._close_layers()
+        self._device = _device(optimizer, model)
+        self._clock.restart(self._device)
+        self._first_loss = None
+        if validation_labels is not None:
+            self._baseline = Labels(validation_labels).baseline()
+        if model is not None and _is_first_process():
+            self._layers = Layers(model, optimizers, self.every, self._clock)
+        self._clock.to("held")
 
         meta = self._meta("start")
         meta[_A("epochs")] = self.current_epoch + int(epochs) if epochs else None
@@ -214,7 +254,14 @@ class Run:
         # Answered, it tells the training that Tycho decides on its events.
         meta[_A("decide")] = self._next_decision()
         self._emit({}, meta)
+        self._clock.to("held")
         return self
+
+    def data(self, batches):
+        """The batches, timed: `for x, y in run.data(loader)` tells the wait for the next batch
+        from the step on it, for `Tycho.Kino.Performance`. For the training's batches, not
+        those of the validation."""
+        return _Batches(self, batches)
 
     def step(self, loss=None, batch=None, **metrics):
         """One training step. Every `every` steps, a step event with the mean loss of
@@ -225,7 +272,17 @@ class Run:
             self.start()
         self._at_epoch_end = False
         self.steps += 1
+        # On a GPU, reading the loss waits for the step to be done: it is part of it.
         value = _one(loss, "loss")
+        if self._clock.outside:
+            self._clock.to("compute")
+        else:
+            self._clock.step()
+        if batch is not None:
+            self._rows = _size(batch)
+        if self._first_loss is None and self._epoch_step == 0 and value is not None:
+            # (That of a few rows says little of where the training starts.)
+            self._first_loss = value if (self._rows or 0) >= _FIRST_ROWS else False
         if value is not None:
             self._interval.append(value)
             self._epoch_losses.append(value)
@@ -244,8 +301,20 @@ class Run:
             if self._interval:
                 m["loss"] = _mean(self._interval)
             self._interval, self._extra = [], {}
-            self._emit(m, self._meta("step"))
-        return self.check()
+            self._emit(m, self._step_meta())
+        self._clock.to("overhead")
+        go = self.check()
+        # Paused, or trying branches: it is not time of training.
+        self._clock.to("held")
+        return go
+
+    def _step_meta(self):
+        meta = self._meta("step")
+        if self._first_loss:
+            meta[_A("first_loss")] = self._first_loss
+        self._clock.to("overhead")
+        meta[_A("timing")] = _atoms(self._clock.take_interval())
+        return meta
 
     def log(self, **metrics):
         """A step event now, with these metrics (already averaged, as a trainer logs
@@ -256,20 +325,45 @@ class Run:
         if "loss" in m:
             self._epoch_losses.append(m["loss"])
         if m:
-            self._emit(m, self._meta("step"))
+            self._emit(m, self._step_meta())
+            self._clock.to("overhead")
 
     def epoch(self, **metrics):
         """The end of an epoch, with its metrics (`loss`, `validation_loss`,
         `accuracy`...; `val_` and `eval_` names become `validation_`). Without `loss`,
-        the mean of the epoch's steps. Returns False once the run is stopped."""
+        the mean of the epoch's steps. Returns False once the run is stopped.
+
+        `validation_loss` can be the loss of each row (`reduction="none"`), the rows always in
+        the same order, 50 of them at least: their mean is what is drawn, and `Tycho.Health`
+        tells with them a loss that goes up from a few rows that do."""
         if self._started is None:
             self.start()
+        self._clock.to("rest")
+        parts = None
+        for k, v in metrics.items():
+            if metric_name(k) == "validation_loss":
+                rows = _each(v)
+                if rows is not None:
+                    metrics[k], parts = _mean(rows), _parts(rows)
         m = _metrics(metrics)
         if "loss" not in m and self._epoch_losses:
             m["loss"] = _mean(self._epoch_losses)
         meta = self._meta("epoch")
         if self._held:
             meta[_A("held")], self._held = self._held, 0.0
+        if parts is not None:
+            meta[_A("validation_parts")] = parts
+        if self._baseline is not None:
+            meta[_A("baseline")] = _atoms(self._baseline)
+        measured = self._layers.take() if self._layers is not None else None
+        if measured is not None:
+            layers, frozen = measured
+            meta[_A("layers")] = [_atoms(layer) for layer in layers]
+            if frozen:
+                meta[_A("frozen")] = frozen
+            self._clock.to("params")
+        meta[_A("timing")] = _atoms(self._clock.take_epoch(self._device))
+        self._clock.take_interval()  # what is left of it is of this epoch
         meta[_A("decide")] = self._next_decision()
         self._emit(m, meta)
         self.current_epoch += 1
@@ -280,7 +374,9 @@ class Run:
         self._at_epoch_end = True
         # Tycho decides on this epoch (a breakpoint, an experiment) before the next.
         self._await_decision(meta[_A("decide")])
-        return self.check()
+        go = self.check()
+        self._clock.to("held")
+        return go
 
     def examples(self, labels, probs=None, logits=None, index=None):
         """How the model sees some examples at this epoch, for `Tycho.Kino.Examples`
@@ -409,6 +505,8 @@ class Run:
 
         generators = random_state()
         histories = {}
+        if self._layers is not None:
+            self._layers.paused = True  # the branches train with the same optimizer
         try:
             # The number Tycho gave an experiment it asked, unless this one took it.
             wanted = _asked and _asked.get("id")
@@ -451,6 +549,9 @@ class Run:
         finally:
             branches.close()
             set_random_state(generators)
+            if self._layers is not None:
+                self._layers.paused = False
+            self._clock.to("held")
         return _what_if_result(eid, label, at, epochs, seeds, histories)
 
     def done(self, status=None):
@@ -469,6 +570,13 @@ class Run:
         self._emit({}, meta)
         for sink in self._sinks:
             sink.close()
+        self._close_layers()
+        self._clock.fence = None
+
+    def _close_layers(self):
+        layers, self._layers = self._layers, None
+        if layers is not None:
+            layers.close()
 
     def __enter__(self):
         return self
@@ -707,6 +815,8 @@ class Run:
             _A("epoch"): self.current_epoch,
             _A("step"): self.steps,
             _A("hyperparams"): self.hyperparams,
+            # What Tycho advises names what this language has.
+            _A("language"): "python",
         }
         if self.modes:
             meta[_A("modes")] = {name: _A(mode) for name, mode in self.modes.items()}
@@ -723,6 +833,35 @@ class Run:
         event = (t, measurements, meta)
         for sink in self._sinks:
             sink.emit(event)
+
+
+class _Batches:
+    """The batches of `Run.data`: as many as those given, and timed."""
+
+    def __init__(self, run, batches):
+        self.run, self.batches = run, batches
+
+    def __len__(self):
+        return len(self.batches)
+
+    def __iter__(self):
+        run = self.run
+        if run._started is None:
+            run.start()
+        clock = run._clock
+        clock.split = True
+        clock.before_data("rest")  # what the training did before asking for them
+        batches = iter(self.batches)
+        while True:
+            try:
+                batch = next(batches)
+            except StopIteration:
+                clock.after_data()
+                return
+            clock.after_data()
+            run._rows = _size(batch)
+            yield batch
+            clock.before_data()
 
 
 class _Sync:
@@ -1145,6 +1284,54 @@ def _one(v, name):
     return n
 
 
+def _each(v):
+    """The numbers of a loss of each row, a column of them too; None for one number."""
+    shape = getattr(v, "shape", None)
+    if shape is not None:
+        if len(shape) == 2 and shape[1] == 1:
+            v = v.reshape(-1)
+        elif len(shape) != 1:
+            return None
+    elif not isinstance(v, (list, tuple)):
+        return None
+    rows = _rows(v)
+    if len(rows) < 2 or any(isinstance(x, (list, tuple)) for x in rows):
+        return None
+    return [float(x) for x in rows]
+
+
+def _parts(rows):
+    """The mean loss of ten parts of the rows: the first, the eleventh, the twenty-first...
+    make one. None with few rows."""
+    if len(rows) < _ROWS_OF_PARTS:
+        return None
+    size = len(rows) // _PARTS
+    return [_mean(rows[i::_PARTS][:size]) for i in range(_PARTS)]
+
+
+def _size(batch):
+    """How many rows a batch has, None when it does not say."""
+    while isinstance(batch, (list, tuple, dict)) and len(batch) > 0:
+        batch = next(iter(batch.values())) if isinstance(batch, dict) else batch[0]
+    shape = getattr(batch, "shape", None)
+    return int(shape[0]) if shape is not None and len(shape) > 0 else None
+
+
+def _atoms(d):
+    return {_A(k): v for k, v in d.items()}
+
+
+def _device(optimizer, model=None):
+    """Where the weights are, None when it cannot be told."""
+    for group in getattr(optimizer, "param_groups", None) or []:
+        for p in group.get("params", []):
+            return getattr(p, "device", None)
+    if model is not None:
+        for p in model.parameters():
+            return p.device
+    return None
+
+
 def _integer(n):
     return isinstance(n, int) and not isinstance(n, bool) or (
         isinstance(n, float) and n.is_integer())
@@ -1403,12 +1590,8 @@ def _backend(optimizer=None):
     torch = sys.modules.get("torch")
     if torch is None:
         return "python"
-    for group in getattr(optimizer, "param_groups", None) or []:
-        for p in group.get("params", []):
-            device = getattr(p, "device", None)
-            if device is not None:
-                return "torch (%s)" % getattr(device, "type", device)
-    return "torch"
+    device = _device(optimizer)
+    return "torch" if device is None else "torch (%s)" % getattr(device, "type", device)
 
 
 def _git():

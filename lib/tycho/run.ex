@@ -135,6 +135,8 @@ defmodule Tycho.Run do
       type == :start && :start,
       (is_map(Map.get(meta, :params)) and type in [:epoch, :start]) && :params,
       Map.has_key?(meta, :gradients) && :gradients,
+      # Measured where it trains, in Python.
+      match?(%{layers: [_ | _]}, meta) && :layers,
       Map.has_key?(meta, :timing) && :timing,
       type == :findings && :findings,
       type == :checkpoint && :checkpoints,
@@ -299,7 +301,7 @@ defmodule Tycho.Run do
       {:diagnosis, MapSet.member?(has, :epochs) or MapSet.member?(has, :findings)},
       {:health, MapSet.member?(has, :epochs)},
       {:histograms, MapSet.member?(has, :params)},
-      {:gradient_flow, MapSet.member?(has, :gradients)},
+      {:gradient_flow, MapSet.member?(has, :gradients) or MapSet.member?(has, :layers)},
       {:performance, MapSet.member?(has, :timing)},
       {:generations, MapSet.member?(has, :generations)},
       {:graph, (run.topology != nil or run.architecture != nil) and MapSet.member?(has, :params)}
