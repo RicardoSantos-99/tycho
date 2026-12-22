@@ -1,3 +1,5 @@
+Code.require_file("support/alone.exs", __DIR__)
+
 defmodule Tycho.LoopTest do
   use ExUnit.Case, async: false
 
@@ -420,6 +422,7 @@ defmodule Tycho.LoopTest do
     end
 
     test "the wait for a widget that runs the model, apart from both" do
+      Tycho.Alone.alone()
       listen(run: "widgets")
 
       train = fn state, run ->

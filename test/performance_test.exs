@@ -1,3 +1,5 @@
+Code.require_file("support/alone.exs", __DIR__)
+
 defmodule Tycho.PerformanceTest do
   use ExUnit.Case, async: false
 
@@ -202,6 +204,7 @@ defmodule Tycho.PerformanceTest do
 
   describe "the adapter's timing" do
     setup do
+      Tycho.Alone.alone()
       test = self()
       id = {:perf_test, make_ref()}
 
