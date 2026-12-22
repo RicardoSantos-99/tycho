@@ -27,6 +27,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     Options: `:samples`, `:output`, `:inverse` (see `Tycho.Regression`), and:
       * `:features`: names for the input columns;
+      * `:categories`: what the numbers of a column stand for, by its name
+        (`%{"season" => ["winter", "spring"]}`): shown for each example. The errors
+        are looked at by category, and the chart of the residuals leaves the column out;
       * `:text`: what each row of `x` says (a list with a string or a list of tokens per row,
         or a function of a row), shown for each example, with the number of words as the
         feature of the residual chart;
@@ -51,12 +54,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @doc """
     The widget without the model or the data: it draws the predictions that a training sends
     by itself, from Python (`run.predictions`) or with `Tycho.Predictions.emit/3`. Options:
-    `:inverse`, `:features`, `:text`, `:target`, `:run` and `:id`, as in `new/4`.
+    `:inverse`, `:features`, `:categories`, `:text`, `:target`, `:run` and `:id`, as in `new/4`.
     """
     def new(opts) when is_list(opts) do
       Tycho.Args.options!(
         opts,
-        ~w(inverse features text target run id)a,
+        ~w(inverse features categories text target run id)a,
         "Tycho.Kino.Regression.new/1"
       )
 
@@ -70,7 +73,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def new(model, x, y, opts \\ []) do
       Tycho.Args.options!(
         opts,
-        ~w(samples output inverse features text target link run id)a,
+        ~w(samples output inverse features categories text target link run id)a,
         "Tycho.Kino.Regression.new/4"
       )
 
@@ -118,7 +121,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         targets: Enum.map(targets, &round_sig/1),
         target: to_string(Keyword.get(opts, :target, "target")),
         features: if(text, do: ["words"], else: features(xs, opts[:features])),
-        inputs: if(text, do: [Enum.map(text, &words/1)], else: inputs(xs)),
+        inputs: if(text, do: [Enum.map(text, &words/1)], else: inputs(xs, opts)),
         texts: Text.for_client(text),
         linked: link != nil
       }
@@ -153,13 +156,18 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       end
     end
 
-    defp inputs(x) do
+    defp inputs(x, opts) do
+      names = opts[:features] && Tycho.Args.features(opts[:features], x)
+      categories = Tycho.Args.categories!(opts[:categories], names)
       n = Nx.axis_size(x, 0)
       k = min(width(x), @max_features)
       flat = x |> Nx.reshape({n, :auto}) |> Nx.as_type(:f32)
 
       for j <- 0..(k - 1)//1,
-          do: flat[[.., j]] |> Nx.to_flat_list() |> Enum.map(&round_sig/1)
+          do:
+            flat[[.., j]]
+            |> Nx.to_flat_list()
+            |> Enum.map(&(categories |> Tycho.Args.category(j, &1) |> round_sig()))
     end
 
     @impl true

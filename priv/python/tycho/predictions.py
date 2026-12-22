@@ -2,6 +2,7 @@
 (`Tycho.Kino.Confusion`, `Calibration`, `Threshold`, `Slices`, `Regression`)."""
 
 import array
+import decimal
 import math
 import sys
 import warnings
@@ -17,6 +18,8 @@ _ROWS, _FEWEST, _MOST, _NUMBERS, _RARE = 2000, 200, 20000, 200000, 300
 # The rows of x are sent once, in at most this many bytes: images get smaller to fit.
 _BYTES = 8_000_000
 _TEXT = 5000
+# A column of texts with more different ones than this says who the row is, not of which kind.
+_CATEGORIES, _NAME = 100, 60
 
 
 class Predictions:
@@ -279,15 +282,21 @@ def _text(v):
 
 
 def _inputs(x, n, rows, features):
-    """`texts`, or `inputs` and the names of their columns."""
-    if hasattr(x, "columns") and hasattr(x, "select_dtypes"):  # a table of pandas
-        x = x.select_dtypes(["number", "bool"])
-        features = list(x.columns) if features is None else features
-        x = x.to_numpy(dtype="float32", na_value=float("nan"))
-        if x.shape[1] == 0:  # no numbers in it
-            return {}
+    """`texts`, or `inputs`, the names of their columns, and what the numbers of each one
+    stand for (`categories`: a list of names for a column of texts, None for the others)."""
     if len(x) != n:
         raise ValueError("inputs: %d rows for %d predictions" % (len(x), n))
+    categories = []
+    if hasattr(x, "columns") and hasattr(x, "select_dtypes"):  # a table of pandas
+        x = x.iloc[list(rows)]
+        rows = range(len(x))
+        only = x.iloc[:, 0] if len(x.columns) == 1 else None
+        if only is not None and _words(only) and _different(only) > min(_CATEGORIES, len(x) // 2):
+            x = only  # the texts themselves
+        else:
+            x, features, categories = _table(x, features)
+            if x is None:
+                return {}
     x = _plain(x)
     if isinstance(x, list) and any(isinstance(v, (str, bytes)) for v in x):
         return {"texts": [_text(x[i])[:_TEXT] for i in rows]}
@@ -312,7 +321,64 @@ def _inputs(x, n, rows, features):
     names = _names(features)
     if names:
         found["features"] = names
+    if any(categories):
+        found["categories"] = categories
     return found
+
+
+def _words(column):
+    """Whether a column of pandas holds texts or categories, and not numbers as objects."""
+    if getattr(column.dtype, "kind", "O") != "O":
+        return False
+    return hasattr(column.dtype, "categories") or not all(
+        isinstance(v, (int, float, decimal.Decimal)) for v in column[column.notna()])
+
+
+def _different(column):
+    return len({_text(v) for v in column[column.notna()]})
+
+
+def _table(x, features):
+    """The columns of a table of pandas as numbers, their names, and what the numbers of each
+    one stand for."""
+    if features is not None and len(features) != len(x.columns):
+        raise ValueError("features: %d names for %d columns" % (len(features), len(x.columns)))
+    import numpy
+
+    columns, names, categories, left = [], [], [], []
+    for i in range(len(x.columns)):
+        column, name = x.iloc[:, i], str(x.columns[i] if features is None else features[i])
+        kind, of = getattr(column.dtype, "kind", "O"), None
+        if _words(column):
+            there = column.notna().tolist()
+            texts = [_text(v)[:_NAME] if ok else None for v, ok in zip(column.tolist(), there)]
+            if hasattr(column.dtype, "categories"):  # in the order it was given
+                known = set(texts)
+                of = [_text(c)[:_NAME] for c in column.dtype.categories]
+                of = [c for c in dict.fromkeys(of) if c in known]
+            else:
+                of = sorted({t for t in texts if t is not None})
+            if not of or len(of) > _CATEGORIES:
+                left.append(name)
+                continue
+            at = {t: j for j, t in enumerate(of)}
+            values = [at.get(t, math.nan) for t in texts]
+        elif kind in "biufO":
+            values = column.to_numpy(dtype="float32", na_value=math.nan)
+        else:  # dates
+            left.append(name)
+            continue
+        columns.append(numpy.asarray(values, dtype="float32"))
+        names.append(name)
+        categories.append(of)
+    if left:
+        more = " and %d more" % (len(left) - 5) if len(left) > 5 else ""
+        warnings.warn("Tycho: not shown with the predictions, the columns %s%s: those of numbers "
+                      "are, and those of texts with at most %d different ones"
+                      % (", ".join(left[:5]), more, _CATEGORIES), RuntimeWarning, stacklevel=6)
+    if not columns:
+        return None, None, None
+    return numpy.column_stack(columns), names, categories
 
 
 def _take_rows(x, rows):

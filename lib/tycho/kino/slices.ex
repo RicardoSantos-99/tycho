@@ -41,13 +41,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @doc """
     The widget without the model or the data: it draws the predictions that a training sends
     by itself, from Python (`run.predictions`) or with `Tycho.Predictions.emit/3`. Options:
-    `:by`, `:features`, `:text`, `:classes`, `:discover`, `:error`, `:metric`,
+    `:by`, `:features`, `:categories`, `:text`, `:classes`, `:discover`, `:error`, `:metric`,
     `:min_size`, `:top`, `:inverse`, `:run` and `:id`, as in `new/4`.
     """
     def new(opts) when is_list(opts) do
       Tycho.Args.options!(
         opts,
-        ~w(by features text classes discover error metric min_size top inverse run id)a,
+        ~w(by features categories text classes discover error metric min_size top inverse run id)a,
         "Tycho.Kino.Slices.new/1"
       )
 
@@ -61,7 +61,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def new(model, x, y, opts \\ []) do
       Tycho.Args.options!(
         opts,
-        ~w(by features text classes task discover group confirm error metric min_size top
+        ~w(by features categories text classes task discover group confirm error metric min_size top
            output inverse samples run id)a,
         "Tycho.Kino.Slices.new/4"
       )

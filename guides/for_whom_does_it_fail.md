@@ -62,7 +62,9 @@ three times under different names. The search runs as the training goes, and eac
 slice found is followed back to the first epoch.
 
 It is a pointer to where to look, not a proof. Columns named with `:features` make it
-readable.
+readable. A column whose numbers stand for something (0 for red, 1 for blue: what an embedding
+takes) needs `categories: %{"color" => ["red", "blue"]}`: each category is then looked at, "color =
+blue", and not ranges of the codes, which mean nothing.
 
 A wide table gives hundreds of thousands of pairs, where chance has room for anything. Beyond
 200 columns the conditions are tried one at a time, not in pairs, and only when the columns

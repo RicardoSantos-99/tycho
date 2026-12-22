@@ -137,7 +137,8 @@ defmodule Tycho.Slices do
   ## Options
 
   Of `track/4`, `find/4` and `Tycho.Kino.Slices.new/4`: `:by`, `:features` (the
-  names of `x`'s columns), `:text` (what each row says: a list with a string or a list of
+  names of `x`'s columns), `:categories` (what the numbers of a column stand for, by its name:
+  `%{"color" => ["red", "blue"]}` for a column of 0 and 1), `:text` (what each row says: a list with a string or a list of
   tokens per row, or a function of a row), `:classes` (class names), `:task`, `:discover` (`false` to
   search nothing), `:group` (the rows that go together), `:confirm` (the share of the rows
   kept to check what is found), `:error` and `:metric` (another error, and its name),
@@ -153,9 +154,11 @@ defmodule Tycho.Slices do
 
   alias Tycho.{Permutation, Text}
 
-  @setup_options ~w(by features text classes task discover group confirm error metric min_size top output
+  @setup_options ~w(by features categories text classes task discover group confirm error metric min_size top output
                     inverse)a
   @max_columns 200
+  # The most categories in a group given.
+  @categories 12
   @distinct 8
 
   ## Setup
@@ -194,6 +197,7 @@ defmodule Tycho.Slices do
       truth: truth,
       task: task,
       names: names,
+      categories: Tycho.Args.categories!(opts[:categories], opts[:features] && names),
       words: text && Enum.map(text, &Text.words/1),
       classes: classes,
       indices: indices,
@@ -493,7 +497,10 @@ defmodule Tycho.Slices do
           "the cuts of #{name} must be a list of numbers, got: #{inspect(cuts)}"
         )
 
-    by_values(name, {:feature, c}, values, cuts && Enum.sort(cuts))
+    case ctx.categories do
+      %{^c => of} when cuts == nil -> by_category(name, {:feature, c}, values, of)
+      _ -> by_values(name, {:feature, c}, values, cuts && Enum.sort(cuts))
+    end
   end
 
   defp grouping!({name, spec}, ctx)
@@ -564,6 +571,30 @@ defmodule Tycho.Slices do
       cuts = cuts || quartiles(values)
       labels = range_labels(name, cuts)
       finish(name, var, labels, Enum.map(values, &bin(&1, cuts)))
+    end
+  end
+
+  # The most common categories, the rest of them together.
+  defp by_category(name, var, values, of) do
+    values = categories(values, of)
+
+    common =
+      values |> Enum.reject(&is_nil/1) |> Enum.frequencies() |> Enum.sort_by(&{-elem(&1, 1), &1})
+
+    shown = if length(common) > @categories, do: @categories - 1, else: @categories
+    {shown, rest} = Enum.split(common, shown)
+    index = shown |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> Enum.with_index() |> Map.new()
+    labels = index |> Enum.sort_by(&elem(&1, 1)) |> Enum.map(&"#{name} = #{elem(&1, 0)}")
+    others = if rest == [], do: [], else: ["another #{name} (#{length(rest)} of them)"]
+    at = Enum.map(values, &(&1 && Map.get(index, &1, map_size(index))))
+    finish(name, var, labels ++ others, at)
+  end
+
+  # The name of each row's category; nil without one.
+  defp categories(values, of) do
+    for v <- values do
+      name = if is_number(v), do: Tycho.Args.category(%{0 => of}, 0, v)
+      if is_binary(name), do: name
     end
   end
 
@@ -790,6 +821,15 @@ defmodule Tycho.Slices do
           do: {{:word, w}, "the text has “#{w}”", Enum.reverse(rows)}
 
     lengths ++ halves ++ common
+  end
+
+  defp feature_conditions(%{categories: categories} = ctx, c) when is_map_key(categories, c) do
+    values = ctx.x[[.., c]] |> Nx.to_flat_list() |> categories(categories[c])
+
+    # A category of a few rows is no slice, and one of nearly all of them is not one either.
+    for v <- values |> Enum.reject(&is_nil/1) |> Enum.uniq() |> Enum.sort() do
+      {{:feature, c}, "#{Enum.at(ctx.names, c)} = #{v}", rows_where(values, &(&1 == v))}
+    end
   end
 
   defp feature_conditions(ctx, c) do

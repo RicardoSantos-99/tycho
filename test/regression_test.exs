@@ -167,6 +167,27 @@ defmodule Tycho.RegressionTest do
       assert Regression.find(says, y).findings |> get("feature_pattern") == nil
     end
 
+    test "errors that follow a category are told by its name" do
+      # The third season is said 8 too low, and 5 rows each are of two rare ones.
+      points = points(1000) |> Enum.with_index()
+      season = fn i -> if i < 990, do: rem(i, 4), else: 4 + rem(i, 2) end
+      x = Nx.tensor(for {p, i} <- points, do: [p.other, season.(i)])
+      y = for {p, i} <- points, do: p.p + p.noise + if(season.(i) == 2, do: 8, else: 0)
+      names = ~w(winter spring summer autumn dry wet)
+      opts = [features: ~w(other season), categories: %{"season" => names}]
+
+      f = Regression.find(Enum.map(points, fn {p, _} -> p.p end), y, x, opts).findings
+      f = get(f, "feature_pattern")
+      assert f.title == "The errors follow season" and f.feature == "season"
+      assert f.detail =~ ~r/7\.\d+ too little where season = summer\. Knowing season/
+
+      y = for {p, i} <- points, do: p.p + p.noise + if(season.(i) in [0, 2], do: 8, else: 0)
+      f = Regression.find(Enum.map(points, fn {p, _} -> p.p + 4 end), y, x, opts).findings
+      detail = get(f, "feature_pattern").detail
+      assert detail =~ "season = summer or season = winter"
+      assert detail =~ "season = autumn or season = spring or season is one of the rarest"
+    end
+
     test "two patterns at once are both told with the errors as they are" do
       data = points(2000)
       is = &(&1.p - 0.2 * (&1.p - 50) + 14 * &1.flag + &1.noise)

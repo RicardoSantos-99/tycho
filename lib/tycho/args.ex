@@ -44,6 +44,68 @@ defmodule Tycho.Args do
     texts(names)
   end
 
+  @doc false
+  # The columns whose numbers stand for names (`categories:`): `%{column => names, a tuple}`.
+  # `names` are those of the columns.
+  def categories!(nil, _names), do: %{}
+
+  def categories!(given, names) when is_map(given) or is_list(given) do
+    names = List.wrap(texts(names))
+
+    Map.new(given, fn
+      {feature, [_ | _] = of} ->
+        {column!(feature, names), of |> texts() |> List.to_tuple()}
+
+      other ->
+        raise ArgumentError,
+              "categories: expects the names that each number of a column stands for, " <>
+                "%{\"color\" => [\"red\", \"blue\"]}, got: #{inspect(other)}"
+    end)
+  end
+
+  def categories!(other, _names),
+    do:
+      raise(
+        ArgumentError,
+        "categories: expects a map, %{\"color\" => [\"red\", \"blue\"]}, got: #{inspect(other)}"
+      )
+
+  defp column!(c, _names) when is_integer(c) and c >= 0, do: c
+
+  defp column!(feature, names) do
+    Enum.find_index(names, &(&1 == to_string(feature))) ||
+      raise ArgumentError,
+            "categories: no feature named #{inspect(feature)}" <>
+              if(names == [],
+                do: " (give the names with features:)",
+                else: "; the features are #{Enum.join(names, ", ")}"
+              )
+  end
+
+  @doc false
+  # What the value `v` of the column `c` stands for: the name of a category, or itself.
+  def category(categories, c, v) do
+    case categories do
+      %{^c => names} when is_number(v) and v >= 0 and v < tuple_size(names) ->
+        elem(names, trunc(v))
+
+      _ ->
+        v
+    end
+  end
+
+  @doc false
+  # The rows of numbers of `x`, with the names of the categories in their place.
+  def with_categories(rows, opts, x) do
+    case categories!(opts[:categories], features(opts[:features], x)) do
+      none when none == %{} ->
+        rows
+
+      some ->
+        for row <- rows, do: for({v, c} <- Enum.with_index(row), do: category(some, c, v))
+    end
+  end
+
   defp texts(names), do: names && Enum.map(names, &to_string/1)
   defp count([_]), do: "1 name"
   defp count(names), do: "#{length(names)} names"

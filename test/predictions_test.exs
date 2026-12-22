@@ -226,6 +226,45 @@ defmodule Tycho.PredictionsTest do
     assert Nx.shape(x) == {4, 3}
   end
 
+  test "the columns that hold categories show their names", %{} do
+    x = x(200)
+    color = Nx.tensor(for i <- 0..199, do: [rem(i, 3)])
+    inputs = Nx.concatenate([x[[.., 0..0]], color], axis: 1)
+
+    about = [
+      inputs: inputs,
+      features: ["size", "color"],
+      categories: %{"color" => ["red", "green", "nan"]},
+      classes: ["no", "yes"]
+    ]
+
+    alias Tycho.Kino.Examples
+
+    widgets = [confusion: Confusion, slices: Slices, examples: Examples]
+    widgets = for {id, module} <- widgets, do: {id, module.new(id: id, run: "sent")}
+
+    train("sent", x, y(x), fn x, y, e ->
+      opts = if e == 0, do: about, else: []
+      z = Nx.select(Nx.equal(color[[.., 0]], 1), Nx.negate(x[[.., 0]]), x[[.., 0]])
+      p = Nx.sigmoid(Nx.multiply(z, e + 1))
+      Predictions.emit(Nx.new_axis(p, 1), y, [run: "sent", epoch: e] ++ opts)
+    end)
+
+    [confusion, slices, examples] = for {id, widget} <- widgets, do: shows(widget, id)
+    assert %{inputs: ["size", "color"], classes: ["no", "yes"]} = confusion.opts
+    assert for([_, c] <- Enum.take(confusion.opts.samples, 4), do: c) == ~w(red green nan red)
+    assert [_, "green"] = Enum.at(examples.inputs, 1)
+    assert examples.features == ["size", "color"]
+    assert inspect(slices, limit: :infinity) =~ "color = green"
+
+    # Of a model of numbers.
+    widget = Regression.new(id: :regression, run: "sent")
+    about = Keyword.delete(about, :classes)
+    train("sent", x, x[[.., 0]], numbers("sent", about))
+    client = shows(widget, :regression)
+    assert Enum.take(List.last(client.inputs), 3) == ["red", "green", "nan"]
+  end
+
   test "other rows start the widget again, the same ones do not" do
     widget = Confusion.new(id: :rows, run: "sent")
     a = x(50)

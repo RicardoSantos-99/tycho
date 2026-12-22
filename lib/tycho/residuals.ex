@@ -38,18 +38,19 @@ defmodule Tycho.Residuals do
       capped: Tycho.Data.capped(targets),
       raw_targets: opts[:raw_targets],
       indices: opts[:indices] || Enum.to_list(0..(length(targets) - 1)//1),
-      columns: columns(opts[:x], opts[:features], length(targets))
+      columns: columns(opts[:x], opts[:features], opts[:categories], length(targets))
     }
   end
 
-  defp columns(nil, _names, _n), do: []
+  defp columns(nil, _names, _categories, _n), do: []
 
-  defp columns(x, names, n) do
+  defp columns(x, names, categories, n) do
     # One feature may come as a column of its own or as the only one.
     x = if Nx.rank(x) == 1, do: Nx.new_axis(x, 1), else: x
     width = if Nx.rank(x) == 2, do: Nx.axis_size(x, 1), else: 0
 
     if width in 1..@max_columns//1 and n >= @enough and not Tycho.Data.tokens?(x, features: names) do
+      categories = Tycho.Args.categories!(categories, names)
       # As the widget calls them.
       names = names || for(i <- 1..width, do: "x#{i}")
 
@@ -57,7 +58,11 @@ defmodule Tycho.Residuals do
       |> Nx.transpose()
       |> Nx.to_list()
       |> Enum.zip(names)
-      |> Enum.map(fn {values, name} -> values |> parts() |> Map.put(:name, to_string(name)) end)
+      |> Enum.with_index()
+      |> Enum.map(fn {{values, name}, c} ->
+        parts = if of = categories[c], do: by_category(values, of), else: parts(values)
+        Map.put(parts, :name, to_string(name))
+      end)
       |> Enum.filter(&(length(&1.rows) > 1))
     else
       []
@@ -102,6 +107,26 @@ defmodule Tycho.Residuals do
       single?: for(p <- parts, do: length(p) == 1),
       flag?: Enum.map(equal, value) in [[0, 1], [0.0, 1.0]]
     }
+  end
+
+  # A part for each category, whose numbers have no order, and one for all those of few rows.
+  defp by_category(values, of) do
+    few = max(div(length(values), 50), 10)
+
+    {parts, rare} =
+      values
+      |> Enum.with_index()
+      |> Enum.group_by(fn {v, _} -> Tycho.Args.category(%{0 => of}, 0, v) end, &elem(&1, 1))
+      |> Enum.filter(fn {name, _} -> is_binary(name) end)
+      |> Enum.sort()
+      |> Enum.split_with(fn {_, rows} -> length(rows) >= few end)
+
+    parts =
+      if rare == [],
+        do: parts,
+        else: parts ++ [{:others, Enum.flat_map(rare, &elem(&1, 1))}]
+
+    %{rows: Enum.map(parts, &elem(&1, 1)), names: Enum.map(parts, &elem(&1, 0))}
   end
 
   @doc """
@@ -577,7 +602,7 @@ defmodule Tycho.Residuals do
 
     sides =
       for {text, sign} <- [{"too much", 1}, {"too little", -1}],
-          runs = runs(means, sign),
+          runs = runs(means, sign, parts[:names]),
           runs != [],
           do: {text, value(runs), runs}
 
@@ -596,13 +621,13 @@ defmodule Tycho.Residuals do
 
   # The parts with at least half of the largest mean on one side, neighbors together, as
   # `{first, last, sum, rows}`: the two that weigh the most, for an error that is alike at both
-  # ends.
-  defp runs(means, sign) do
+  # ends. Categories have no neighbors: each is on its own, up to three of them.
+  defp runs(means, sign, names) do
     top = means |> Enum.map(fn {{m, _}, _} -> m * sign end) |> Enum.max()
 
     if top > 0 do
       means
-      |> Enum.chunk_by(fn {{m, _}, _} -> m * sign >= top / 2 end)
+      |> Enum.chunk_by(fn {{m, _}, i} -> {m * sign >= top / 2, names && i} end)
       |> Enum.filter(fn [{{m, _}, _} | _] -> m * sign >= top / 2 end)
       |> Enum.map(fn run ->
         {_, i} = hd(run)
@@ -611,7 +636,7 @@ defmodule Tycho.Residuals do
         {i, j, sum, run |> Enum.map(fn {{_, n}, _} -> n end) |> Enum.sum()}
       end)
       |> Enum.sort_by(fn {_, _, sum, _} -> -sum end)
-      |> Enum.take(2)
+      |> Enum.take(if names, do: 3, else: 2)
     else
       []
     end
@@ -622,6 +647,13 @@ defmodule Tycho.Residuals do
       Enum.reduce(runs, {0, 0}, fn {_, _, s, n}, {sum, rows} -> {sum + s, rows + n} end)
 
     sum / rows
+  end
+
+  defp where(%{names: names, name: name}, i, _j) do
+    case Enum.at(names, i) do
+      :others -> "#{name} is one of the rarest"
+      category -> "#{name} = #{category}"
+    end
   end
 
   defp where(%{flag?: true, name: name}, i, _j) do

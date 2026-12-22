@@ -246,6 +246,79 @@ defmodule Tycho.SlicesTest do
     end
   end
 
+  describe "categories:" do
+    # Of 1000 rows, the errors are in the blue ones; 20 colors have 5 rows each.
+    @colors ~w(red green blue) ++ for(i <- 1..20, do: "c#{i}")
+
+    defp colored do
+      codes = for i <- 0..999, do: if(i < 900, do: rem(i, 3), else: 3 + rem(i, 20))
+      y = for i <- 0..999, do: rem(div(i, 3), 2)
+
+      predicted =
+        for {c, y, i} <- Enum.zip([codes, y, 0..999]),
+            do: if(c == 2 and rem(i, 9) != 2, do: 1 - y, else: y)
+
+      {Nx.tensor(for({c, i} <- Enum.with_index(codes), do: [i * 1.0, c * 1.0])), Nx.tensor(y),
+       predicted}
+    end
+
+    test "the slices found and the groups given have their names" do
+      {x, y, predicted} = colored()
+      opts = [features: ~w(size color), categories: %{"color" => @colors}]
+
+      r = Slices.find(predicted, y, x, [by: [{:feature, "color"}]] ++ opts)
+      assert [%{text: "color = blue", count: 300} | _] = r.found
+      # The same by the place of the column, or without its name.
+      assert Slices.find(predicted, y, x, categories: [{1, @colors}]).found
+             |> hd()
+             |> Map.get(:text) ==
+               "feature 1 = blue"
+
+      assert [%{labels: labels, counts: counts, errors: errors}] = r.groupings
+      assert length(labels) == 12 and Enum.sum(counts) == 1000
+      assert List.last(labels) == "another color (12 of them)" and List.last(counts) == 60
+      assert Enum.at(labels, 0) == "color = blue" and hd(errors) > 0.6
+      assert "color = red" in labels and Enum.sum(tl(errors)) == 0.0
+
+      # Cuts given are of the numbers.
+      r = Slices.find(predicted, y, x, [by: [{:feature, "color", [2, 3]}]] ++ opts)
+      assert [%{labels: ["color < 2", "2 ≤ color < 3", "color ≥ 3"]}] = r.groupings
+    end
+
+    test "a number without a name, or no number, is in no category" do
+      {x, y, predicted} = colored()
+      x = Nx.put_slice(x, [0, 1], Nx.tensor([[:nan], [99.0]]))
+
+      r =
+        Slices.find(predicted, y, x,
+          categories: %{1 => @colors},
+          by: [{:feature, 1}],
+          discover: false
+        )
+
+      assert [%{counts: counts}] = r.groupings
+      assert Enum.sum(counts) == 998
+    end
+
+    test "what a user could get wrong is said" do
+      {x, y, predicted} = colored()
+
+      for {categories, message} <- [
+            {%{"colour" => ["a"]}, ~r/no feature named "colour"; the features are size, color/},
+            {%{"color" => "red"}, ~r/expects the names/},
+            {:color, ~r/expects a map/}
+          ] do
+        assert_raise ArgumentError, message, fn ->
+          Slices.find(predicted, y, x, features: ~w(size color), categories: categories)
+        end
+      end
+
+      assert_raise ArgumentError, ~r/give the names with features:/, fn ->
+        Slices.find(predicted, y, x, categories: %{"color" => ["a"]})
+      end
+    end
+  end
+
   test "a group that gets worse while the average improves" do
     x = Nx.tensor(for i <- 0..199, do: [i * 1.0])
     y = Nx.tensor(for i <- 0..199, do: if(i < 40, do: 0, else: 1))

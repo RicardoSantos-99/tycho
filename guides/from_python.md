@@ -264,7 +264,10 @@ Tycho.Kino.Examples.new(run: "resnet")
   shows its rows, and Slices searches for where the model fails ("the errors concentrate where
   age ≥ 63"). Rows of numbers, with the names of the columns in `features=` (a table of
   pandas has them), images, or a list of texts. They are sent once, and take 8 MB at most:
-  large images are sent smaller. Of data too large to be at hand, `inputs=` can be a function:
+  large images are sent smaller. A pandas table may go in as it was before you encoded it: its
+  columns of texts and categories keep their names ("the errors concentrate where marital =
+  Married"), but for those of more than 100 different texts, such as a name or an id, and those
+  of dates, and a warning says which. Of data too large to be at hand, `inputs=` can be a function:
   it is given the positions of the rows that are sent, and returns those.
 
 Give the same rows in the same order every time (a loader that does not shuffle). About 2000

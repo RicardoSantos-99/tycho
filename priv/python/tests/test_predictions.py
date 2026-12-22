@@ -154,13 +154,46 @@ class OfTest(unittest.TestCase):
     def test_a_table_of_pandas(self):
         import pandas as pd
 
-        x = pd.DataFrame({"age": [30, None], "name": ["a", "b"], "member": [True, False]})
+        x = pd.DataFrame({"age": [30, None], "name": ["b", "a"], "member": [True, False]})
         found = of(pd.Series([0, 1]), probs=pd.Series([0.1, 0.2]), inputs=x)
-        self.assertEqual((found["features"], found["inputs"]["shape"]), (["age", "member"], [2, 2]))
-        self.assertTrue(math.isnan(floats(found["inputs"]["data"])[2]))
-        self.assertNotIn("inputs", of([0, 1], probs=[0.1, 0.2], inputs=x[["name"]]))
-        self.assertEqual(of([0, 1], probs=[0.1, 0.2], inputs=x["name"])["texts"], ["a", "b"])
+        self.assertEqual((found["features"], found["inputs"]["shape"]), (["age", "name", "member"], [2, 3]))
+        self.assertEqual(found["categories"], [None, ["a", "b"], None])
+        self.assertEqual(floats(found["inputs"]["data"])[:3], [30, 1, 1])
+        self.assertTrue(math.isnan(floats(found["inputs"]["data"])[3]))
+        self.assertNotIn("categories", of([0, 1], probs=[0.1, 0.2], inputs=x[["age"]]))
+        for texts in (x["name"], x[["name"]]):  # all different: the rows are those texts
+            self.assertEqual(of([0, 1], probs=[0.1, 0.2], inputs=texts)["texts"], ["b", "a"])
 
+    @unittest.skipUnless(HAS_PANDAS, "pandas is not installed")
+    def test_the_columns_of_texts_of_a_table(self):
+        import decimal
+        import pandas as pd
+
+        n = 300
+        y, probs = [0, 1] * 150, [0.1, 0.8] * 150
+        x = pd.DataFrame({
+            "size": pd.Categorical(["large", "small", None] * 100,
+                                   categories=["small", "medium", "large"], ordered=True),
+            "mixed": [1, "b", None] * 100,
+            "price": [decimal.Decimal("1.5"), None, decimal.Decimal(2)] * 100,
+            "count": pd.array([1, None, 3] * 100, dtype="Int64"),
+            "id": ["row %d" % i for i in range(n)],
+            "day": pd.date_range("2020-01-01", periods=n),
+        }, index=range(1000, 1000 + n))
+        with self.assertWarnsRegex(RuntimeWarning, "the columns id, day: "):
+            found = of(y, probs=probs, inputs=x)
+        self.assertEqual(found["features"], ["size", "mixed", "price", "count"])
+        self.assertEqual(found["categories"], [["small", "large"], ["1", "b"], None, None])
+        data = floats(found["inputs"]["data"])
+        self.assertEqual((data[:4], data[4:6], data[10:12]), ([1, 0, 1.5, 1], [0, 1], [2, 3]))
+        self.assertTrue(all(math.isnan(v) for v in data[6:10]))
+        # Only those of the rows that are sent count, and the names given are those of all.
+        found = of(y, probs=probs, inputs=x[["size", "id"]], samples=50, features=["a", "b"])
+        self.assertEqual((found["features"], found["inputs"]["shape"]), (["a", "b"], [50, 2]))
+        with self.assertRaisesRegex(ValueError, "1 names for 2 columns"):
+            of(y, probs=probs, inputs=x[["size", "id"]], features=["a"])
+        with self.assertWarns(RuntimeWarning):
+            self.assertNotIn("inputs", of(y, probs=probs, inputs=x[["day"]]))
 
     def test_a_function_gives_the_rows_asked(self):
         p, asked = Predictions(), []

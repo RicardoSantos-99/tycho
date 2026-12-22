@@ -592,7 +592,7 @@ class HuggingFaceTest(unittest.TestCase):
                 eval_strategy="epoch", save_strategy="no", logging_steps=2, report_to=[],
                 use_cpu=True, disable_tqdm=True, max_grad_norm=0.1)
             trainer = Trainer(
-                model=Model(), args=args, train_dataset=Rows(x, y, 0.001),
+                model=Model(), args=args, train_dataset=Rows(x, y, 0.003),
                 eval_dataset=Rows(x, y), compute_metrics=accuracy,
                 callbacks=[TychoCallback("hf", path=path, every=1, git=False)])
             trainer.train()

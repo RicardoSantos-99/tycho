@@ -29,6 +29,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       * `:classes`: class names, one per class (both, for a model with one output);
       * `:features`: input names, one per input (or per feature, of a series), for the
         example list (only the first 12 inputs are shown);
+      * `:categories`: what the numbers of a column stand for, by the name of the feature
+        (`%{"color" => ["red", "blue"]}`), to be shown in place of them;
       * `:text`: what each row of `x` says (a list with a string or a list of tokens per row,
         or a function of a row), shown for each example instead of its inputs;
       * `:image`: show the examples of a cell as pictures: guessed when `x` is images,
@@ -57,12 +59,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @doc """
     The widget without the model or the data: it draws the predictions that a training sends
     by itself, from Python (`run.predictions`) or with `Tycho.Predictions.emit/3`. Options:
-    `:classes`, `:features`, `:text`, `:image`, `:run` and `:id`, as in `new/4`.
+    `:classes`, `:features`, `:categories`, `:text`, `:image`, `:run` and `:id`, as in `new/4`.
     """
     def new(opts) when is_list(opts) do
       Tycho.Args.options!(
         opts,
-        ~w(classes features text image run id)a,
+        ~w(classes features categories text image run id)a,
         "Tycho.Kino.Confusion.new/1"
       )
 
@@ -76,7 +78,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def new(model, x, y, opts \\ []) do
       Tycho.Args.options!(
         opts,
-        ~w(classes features text image samples link run id)a,
+        ~w(classes features categories text image samples link run id)a,
         "Tycho.Kino.Confusion.new/4"
       )
 
@@ -132,6 +134,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         flat
         |> Nx.slice_along_axis(0, min(n_inputs, @shown_inputs), axis: 1)
         |> Nx.to_list()
+        |> Tycho.Args.with_categories(opts, x)
 
       %{
         client: %{

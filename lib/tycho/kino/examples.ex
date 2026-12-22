@@ -33,7 +33,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       * `:samples`: how many rows of `x` are followed (default 1000), evenly spaced;
       * `:classes`: names for the classes, by index;
       * `:features`: names for the input columns (shown for the selected
-        example);
+        example), and `:categories`, what the numbers of a column stand for, by its name
+        (`%{"color" => ["red", "blue"]}`);
       * `:text`: what each row of `x` says (a list with a string or a list of tokens per row,
         or a function of a row): the examples are listed by it, instead of by the ids of the
         words;
@@ -121,7 +122,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def new(model, x, y, opts \\ []) do
       Tycho.Args.options!(
         opts,
-        ~w(samples classes features text image confident easy link run id)a,
+        ~w(samples classes features categories text image confident easy link run id)a,
         "Tycho.Kino.Examples.new/4"
       )
 
@@ -147,7 +148,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         indices: indices,
         labels: labels,
         classes: classes(labels, Keyword.get(opts, :classes)),
-        inputs: inputs(x),
+        inputs: x |> inputs() |> Tycho.Args.with_categories(opts, x),
         features: features(x, opts[:features]),
         images: Tycho.Image.option(x, opts[:image]),
         texts: Text.for_client(text),
@@ -397,7 +398,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           indices: indices,
           texts: texts,
           images: images,
-          inputs: if(table, do: inputs(table), else: []),
+          inputs:
+            if(table, do: table |> inputs() |> Tycho.Args.with_categories(about, table), else: []),
           features: if(table, do: features(table, about[:features]), else: []),
           classes: classes(labels, a.names || about[:classes])
       }

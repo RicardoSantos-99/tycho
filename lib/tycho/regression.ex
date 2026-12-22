@@ -72,7 +72,8 @@ defmodule Tycho.Regression do
 
   Of `track/4`, `find/4` and `Tycho.Kino.Regression.new/4`:
 
-    * `:features`: names for the columns of `x`, for the findings;
+    * `:features`: names for the columns of `x`, for the findings; `:categories`: those whose
+      numbers stand for names (`%{"season" => ["winter", "spring"]}`);
     * `:samples`: how many rows of `x` are followed (default 1000), evenly spaced (not of
       `find/4`, which takes them all);
     * `:output`: which column of the model's output (and of `y`) is the target, when
@@ -401,7 +402,7 @@ defmodule Tycho.Regression do
   def track(model, x, y, opts \\ []) do
     Tycho.Args.options!(
       opts,
-      ~w(samples output inverse features id run)a,
+      ~w(samples output inverse features categories id run)a,
       "Tycho.Regression.track/4"
     )
 
@@ -468,6 +469,7 @@ defmodule Tycho.Regression do
     Residuals.setup(targets!(y, opts),
       x: x,
       features: if(x, do: Tycho.Args.features(opts[:features], x), else: opts[:features]),
+      categories: opts[:categories],
       indices: indices,
       raw_targets: if(opts[:inverse], do: targets!(y, Keyword.delete(opts, :inverse)))
     )
@@ -504,7 +506,7 @@ defmodule Tycho.Regression do
       ).findings
   """
   def find(predictions, y, x \\ nil, opts \\ []) do
-    Tycho.Args.options!(opts, ~w(output inverse features)a, "Tycho.Regression.find/4")
+    Tycho.Args.options!(opts, ~w(output inverse features categories)a, "Tycho.Regression.find/4")
     predictions = Tycho.Args.tensor!(predictions, "predictions")
     y = y |> Tycho.Args.tensor!("y") |> rows!()
     x = x && Tycho.Args.tensor!(x, "x")

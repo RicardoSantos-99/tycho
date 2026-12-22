@@ -49,6 +49,11 @@
   * `Tycho.Predictions` sends the same from a loop in Elixir, and reads them back from a
     recording. The report and the runs table open these panels for a run that has them, and the
     report's diagnosis has what they find.
+* **Columns of categories are told by their names**: `categories: %{"marital" => ["Married",
+  "Single"]}` says what the numbers of a column stand for. `Tycho.Slices` then looks at each
+  category ("marital = Married") and not at ranges of codes, `Tycho.Regression` tells which ones
+  its errors follow, and Confusion, Examples and Regression show the names in their rows. From
+  Python, a pandas table with columns of texts has them by itself.
 * **A training that was cut and goes on from a checkpoint is one run**, when it is recorded in the
   same file under the same name, from Elixir or from Python (`run.start(epoch=...)`, and the
   callbacks by themselves). It was two: the report of the second had half of the epochs, and

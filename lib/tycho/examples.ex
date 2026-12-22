@@ -603,7 +603,8 @@ defmodule Tycho.Examples do
            inputs: sent.inputs && Nx.take(sent.inputs, Nx.tensor(at)),
            texts: sent.texts && pick.(sent.texts),
            classes: sent.classes,
-           features: sent.features
+           features: sent.features,
+           categories: sent.categories
          }}
 
       _ ->

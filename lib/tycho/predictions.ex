@@ -51,11 +51,19 @@ defmodule Tycho.Predictions do
     * `:task`: `:classification` (default) or `:regression`;
     * `:index`: the rows of the data they are (default 0 to n - 1), and `:rows`, how many
       the data has;
-    * `:inputs`: the rows of `x`, to be shown with the predictions. Once is enough, at the
-      first epoch: the widgets keep them.
+    * `:inputs`: the rows of `x`, to be shown with the predictions, and `:features`, the names
+      of its columns, with `:categories`, what the numbers of some stand for
+      (`%{"color" => ["red", "blue"]}`). Once is enough, at the first epoch: the widgets keep
+      them;
+    * `:classes`: the names of the classes, once too.
   """
   def emit(outputs, y, opts \\ []) do
-    Tycho.Args.options!(opts, ~w(run epoch task index rows inputs)a, @who)
+    Tycho.Args.options!(
+      opts,
+      ~w(run epoch task index rows inputs features categories classes)a,
+      @who
+    )
+
     task = Keyword.get(opts, :task, :classification)
 
     unless task in @tasks,
@@ -84,6 +92,10 @@ defmodule Tycho.Predictions do
 
     inputs = opts[:inputs] && Tycho.Args.tensor!(opts[:inputs], "inputs")
     if inputs, do: Tycho.Args.same_rows!(inputs, y, {"inputs", "y"})
+    features = opts[:features] |> Tycho.Args.names!("features")
+    classes = opts[:classes] |> Tycho.Args.names!("classes")
+
+    categories = Tycho.Args.categories!(opts[:categories], features)
 
     Tycho.emit(%{}, %{
       type: :predictions,
@@ -96,9 +108,22 @@ defmodule Tycho.Predictions do
         y: f32(y),
         index: for(i <- index, into: <<>>, do: <<i::32-little>>),
         rows: opts[:rows] || Enum.max(index) + 1,
-        inputs: inputs && packed(inputs)
+        inputs: inputs && packed(inputs),
+        features: features && Enum.map(features, &to_string/1),
+        categories: if(categories != %{}, do: by_column(categories)),
+        classes: classes && Enum.map(classes, &to_string/1)
       }
     })
+  end
+
+  defp by_column(categories) do
+    for c <- 0..(categories |> Map.keys() |> Enum.max()),
+        do:
+          with(
+            {:ok, names} <- Map.fetch(categories, c),
+            do: Tuple.to_list(names),
+            else: (_ -> nil)
+          )
   end
 
   defp number!(t, what) do
@@ -138,7 +163,8 @@ defmodule Tycho.Predictions do
       numbers predicted, `{n, 1}`; `:y`: the class of each row, or its target;
     * `:index`: which rows of the data they are, and `:rows`, how many it has;
     * `:inputs`: the rows themselves (`nil` when the training sent none), or `:texts`;
-    * `:classes` and `:features`: their names, if it gave them.
+    * `:classes` and `:features`: their names, if it gave them, and `:categories`, what the
+      numbers of a column stand for (`%{column => names}`).
   """
   def read(run, opts \\ [])
 
@@ -183,7 +209,9 @@ defmodule Tycho.Predictions do
       |> named(:classes, if(given.task == :classification, do: given.classes))
 
     if given.inputs do
-      {given.inputs, named(opts, :features, given.features)}
+      # (Those given by hand may be of other columns: they name them by their place.)
+      {given.inputs,
+       opts |> named(:features, given.features) |> named(:categories, given.categories)}
     else
       x = given.index |> Nx.tensor(type: :f32) |> Nx.reshape({n, 1})
       opts = Keyword.put(opts, :features, ["row"])
@@ -294,7 +322,7 @@ defmodule Tycho.Predictions do
       Enum.map_reduce(epochs, nil, fn e, last ->
         # Each is sent once, and the names of the classes maybe before the rows.
         same? = last != nil and e.index == last.index and Nx.shape(e.y) == Nx.shape(last.y)
-        once = if same?, do: [:inputs, :texts, :classes, :features], else: []
+        once = if same?, do: [:inputs, :texts, :classes, :features, :categories], else: []
         e = Enum.reduce(once, e, fn key, e -> Map.update!(e, key, &(&1 || last[key])) end)
         {e, e}
       end)
@@ -327,13 +355,22 @@ defmodule Tycho.Predictions do
       inputs: inputs(p[:inputs], n),
       texts: names(p[:texts], n),
       classes: names(p[:classes], nil),
-      features: names(p[:features], nil)
+      features: names(p[:features], nil),
+      categories: categories(p[:categories])
     }
   end
 
   def from_event!(_),
     do:
       raise(ArgumentError, "the predictions of this epoch are not as run.predictions sends them")
+
+  # One for each column: the names its numbers stand for, or nil.
+  defp categories(sent) when is_list(sent) do
+    found = for {[_ | _] = names, c} <- Enum.with_index(sent), into: %{}, do: {c, names}
+    if found != %{}, do: found
+  end
+
+  defp categories(_), do: nil
 
   defp names([_ | _] = names, n) when n == nil or length(names) == n, do: names
   defp names(_, _), do: nil

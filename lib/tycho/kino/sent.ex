@@ -15,7 +15,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     alias Tycho.{Diagnosis, Predictions}
 
     # What a training sends once, and maybe not all of it at the same epoch.
-    @once [:inputs, :texts, :classes, :features]
+    @once [:inputs, :texts, :classes, :features, :categories]
 
     # The epochs kept until the rows themselves come: the callbacks in Python send those of a
     # large validation set at the second one.
