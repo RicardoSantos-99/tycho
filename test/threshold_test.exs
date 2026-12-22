@@ -252,8 +252,8 @@ defmodule Tycho.ThresholdTest do
   end
 
   test "an error of each row is said to be no logit, and its share of itself plus 1 is in order" do
-    score = f32([0.1, 0.4, 0.9, 1.5, 30.0, 50.0, 80.0])
-    y = [0, 0, 0, 1, 0, 1, 1]
+    score = f32([0.1, 0.2, 0.3, 0.4, 0.9, 1.5, 30.0, 50.0, 80.0, 0.5])
+    y = [0, 0, 0, 0, 0, 1, 0, 1, 1, 0]
     {raw, log} = with_log(fn -> Threshold.curve(score, y) end)
     assert log =~ "These look like scores, not probabilities"
     assert log =~ "Give score / (score + 1)"
@@ -268,7 +268,7 @@ defmodule Tycho.ThresholdTest do
     assert {best.found, best.alarms} == {2, 0} and t > 30 and t < 50
 
     # Logits, some below 0, and probabilities are what they were.
-    for given <- [f32([-0.1, 3, 4, 2, 1, 5, 6]), Nx.divide(score, 100)] do
+    for given <- [Nx.subtract(score, 0.2), Nx.divide(score, 100)] do
       refute capture_log(fn -> Threshold.curve(given, y) end) =~ "scores"
     end
   end

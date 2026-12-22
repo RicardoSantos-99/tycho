@@ -16,13 +16,15 @@ defmodule Tycho.PredictTest do
   end
 
   test "a score is told from a logit only when nothing says what the model gives" do
-    score = Nx.tensor([[0.2], [3.0], [40.0]])
+    score = Nx.tensor(for i <- 1..10, do: [i / 5])
     assert Predict.score?(score)
     refute Predict.score?(score, :logits)
-    refute Predict.score?(Nx.tensor([[0.2], [0.9]]))
-    refute Predict.score?(Nx.tensor([[-0.1], [3.0]]))
-    refute Predict.score?(Nx.tensor([[0.2, 3.0]]))
-    assert Predict.score?(Nx.tensor([[0.2], [:nan], [3.0]]))
+    refute Predict.score?(Nx.divide(score, 2))
+    refute Predict.score?(Nx.subtract(score, 0.3))
+    refute Predict.score?(Nx.concatenate([score, score], axis: 1))
+    assert Predict.score?(Nx.concatenate([score, Nx.tensor([[:nan]])]))
+    # The logits of a few rows are all above 0 by chance.
+    refute Predict.score?(score[0..8])
 
     # A widget reads the model at each epoch, and it is said once.
     predict = Predict.build(fn _params, x -> x end)

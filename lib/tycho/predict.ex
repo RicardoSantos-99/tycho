@@ -94,10 +94,12 @@ defmodule Tycho.Predict do
   @doc false
   # One number a row, none below 0 and some above 1, of a model not known to give logits: more
   # likely how large something is (an error, a distance) than a logit, whose yes starts at 0.
+  # Of a few rows it says nothing: the logits of three of class 1 are all above 0.
+  @few 10
   def score?(out, kind \\ :auto) do
     out = Nx.reshape(out, {Nx.axis_size(out, 0), :auto})
 
-    if kind == :auto and Nx.axis_size(out, 1) == 1 do
+    if kind == :auto and Nx.axis_size(out, 1) == 1 and Nx.axis_size(out, 0) >= @few do
       seen = finite(out)
       {low, high} = {Nx.to_number(Nx.reduce_min(seen)), Nx.to_number(Nx.reduce_max(seen))}
       is_number(low) and low >= 0 and (not is_number(high) or high > 1)

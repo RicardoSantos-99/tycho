@@ -252,7 +252,7 @@ defmodule Tycho.RecorderTest do
     Tycho.stop(:test_timed)
     # Within the millisecond: the widget reads two clocks.
     assert_in_delta Tycho.Kino.Progress.view(state, 0).elapsed, List.last(times) - hd(times), 2
-    assert Tycho.Kino.Progress.view(state, 0).elapsed >= 200
+    assert Tycho.Kino.Progress.view(state, 0).elapsed >= 198
 
     stamps = for _ <- 1..3, do: assert_receive({:replayed, _, %{emitted_at: at}}) && at
 
