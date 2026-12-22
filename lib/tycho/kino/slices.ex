@@ -146,6 +146,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          metric: s.metric,
          rate: s.rate?,
          searched: s.searched,
+         why_not: s.why_not,
          conditions: length(s.candidates),
          group: Slices.group(s),
          confirm: s.confirm && length(s.confirm.rows),

@@ -257,6 +257,15 @@ defmodule Tycho.Slices do
       confirm: confirm,
       candidates: candidates,
       searched: searchable,
+      # Why the widget has none to show.
+      why_not:
+        cond do
+          searchable -> nil
+          discover == false -> "asked"
+          ids? -> "ids"
+          Nx.rank(x) != 2 -> "shape"
+          true -> "wide"
+        end,
       pairs: not (columns? and wide?),
       unsearched: if(Nx.rank(x) == 2 and wide? and not named? and discover != false, do: columns),
       text: text && text |> Text.for_client() |> List.to_tuple(),

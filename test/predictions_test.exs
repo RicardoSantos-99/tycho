@@ -108,7 +108,9 @@ defmodule Tycho.PredictionsTest do
     # And there is nothing to search in that.
     slices = Slices.new(id: :no_inputs, run: "sent")
     train("sent", x, y(x), send)
-    assert %{searched: false, groupings: [%{name: "class"}]} = shows(slices, :no_inputs)
+
+    assert %{searched: false, why_not: "asked", groupings: [%{name: "class"}]} =
+             shows(slices, :no_inputs)
   end
 
   test "the rows may come at a later epoch than the names of the classes" do

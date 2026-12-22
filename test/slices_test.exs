@@ -831,6 +831,21 @@ defmodule Tycho.SlicesTest do
     refute "got_worse" in by_class([{0, 400}, {1, 110}], rates)
   end
 
+  test "what is not searched says why" do
+    y = Nx.tensor(for i <- 0..399, do: rem(i, 2))
+    why = fn x, opts -> Slices.setup!(x, y, opts, "test").why_not end
+    {wide, _} = Nx.Random.uniform(Nx.Random.key(1), shape: {400, 300})
+    ids = Nx.tensor(for i <- 0..399, do: for(j <- 0..9, do: rem(i * 7 + j * 131, 5000)))
+
+    assert why.(wide[[.., 0..5]], []) == nil
+    assert why.(wide, []) == "wide"
+    assert why.(wide, discover: true) == nil
+    assert why.(wide[[.., 0..5]], discover: false) == "asked"
+    assert why.(Nx.reshape(wide[[.., 0..143]], {400, 1, 12, 12}), []) == "shape"
+    assert why.(ids, []) == "ids"
+    assert why.(ids, text: List.duplicate("a word", 400)) == nil
+  end
+
   test "a wide table is searched by one condition at a time, when its columns have names" do
     {x, _} = Nx.Random.uniform(Nx.Random.key(8), shape: {300, 240})
     errors = x[[.., 7]] |> Nx.to_flat_list() |> Enum.map(&if(&1 > 0.7, do: 1.0, else: 0.1))

@@ -166,6 +166,8 @@
   as soon as it started, since 0.4.0; the recording and `Tycho.diagnose/2` had it. It stays
   now, and the check made for the next training while another is shown waits for its own.
 
+* `Tycho.Kino.Slices` says why nothing was searched: rows that are images, ids of words, columns with
+  no names, or a training that did not send its rows. It gave every one of these reasons at once.
 * `Tycho.Data.check/3` finds the numbers that stand for a missing value: -999, 99999, -1 where the
   others count from 0, or one repeated far from all the others. In 1669 columns of real tables it
   names one, the 99999 of a census.
