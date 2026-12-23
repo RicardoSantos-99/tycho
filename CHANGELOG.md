@@ -22,6 +22,13 @@
   convolution it counts channels. A ReLU after a normalization counts too, here and in Histograms.
   Of a large network it looks at some of the rows, and says of how many. Inputs that such a model
   does not take are now an error, where they were ignored.
+* **`Tycho.Loop` has the flight recorder** of loss spikes, with `flight: true` in `new/3`. Give
+  `step/3` the batch and the weights the step started from, and `Tycho.Kino.Flight` tells which
+  examples made the loss jump. Its `model:` can be a function of the weights and the inputs, and
+  with a loss that is a function too it does not need Axon.
+* **`Tycho.Data.check/3` notices a 0 that is no measure**: a blood pressure, a cholesterol, of 0 in a
+  column where nothing is near it and the others are far. It is a note, as it may be a real 0; the
+  0 of a house without a garage is not told.
 * **Slices warned of the ends of a target.** For a rating of 1 to 5, "Served worst by target: 1" was a
   warning for any model: one that says all that can be known has its largest errors there too. It and
   a value of the target that got worse are now notes, with what they mean.

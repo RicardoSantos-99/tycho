@@ -29,7 +29,10 @@ defmodule Tycho.Data do
       Among fewer than 38 rows no value can be that far: look at the histograms;
     * **codes for a missing value** (tables): the same number in 3 rows or more, at one end of a
       feature and apart from the rest: -999, 9999 and the like, -1 where all the others count
-      from 0, or any number much further from the others than they are from each other;
+      from 0, or any number much further from the others than they are from each other. And 0
+      where nothing is near it and the others are far, over 3.5 of their standard deviations on
+      average: a blood pressure of 0. That one is a note, as it may be a real 0, and one that
+      the others come closer to (no garage, no income) is not told;
     * **duplicates**: identical rows in the training set, and those whose labels
       disagree (in a table whose columns have so few different values that chance alone makes
       equal rows, that is said, and they are not called copies); with `:text`, different texts that became the same ids are told apart from
@@ -1385,15 +1388,42 @@ defmodule Tycho.Data do
     {lows, highs, above, below} = ends(bin, lo, hi, 0, 0, hi, lo)
 
     # The value, how often, the nearest of the others, and how far apart the others are.
-    [{lo, lows, above, hi - above}, {hi, highs, below, below - lo}]
-    |> Enum.filter(fn {value, times, next, range} ->
-      times >= 3 and range > 0 and code?(bin, value, abs(value - next), range)
-    end)
-    |> case do
-      [{value, times, next, _} | _] -> %{value: value, seen: times, next: next}
-      [] -> nil
+    ends =
+      Enum.filter(
+        [{lo, lows, above, hi - above}, {hi, highs, below, below - lo}],
+        fn {_value, times, _next, range} -> times >= 3 and range > 0 end
+      )
+
+    found = fn rule ->
+      Enum.find(ends, fn {value, _, next, range} ->
+        rule.(bin, value, abs(value - next), range)
+      end)
+    end
+
+    sure = found.(&code?/4)
+    surely? = sure != nil
+
+    case sure || found.(&no_zero?/4) do
+      {value, times, next, _} ->
+        %{value: value, seen: times, next: next, zero: not surely?}
+
+      nil ->
+        nil
     end
   end
+
+  # A 0 that is no measure, of a feature that never comes near it. (Most that are one are next
+  # to small values: the area of a garage starts at 2.7 standard deviations from 0.)
+  @from_zero 3.5
+
+  defp no_zero?(bin, value, gap, _range) when value == 0 do
+    bin = for <<v::float-32-native <- bin>>, v != 0, into: <<>>, do: <<v::float-32-native>>
+    {n, mean, m2, _, _} = welford(bin, 0, 0.0, 0.0, 0.0, 0.0)
+    std = :math.sqrt(m2 / n)
+    gap >= std and abs(mean) > @from_zero * std and length(others(bin, value)) >= 10
+  end
+
+  defp no_zero?(_bin, _value, _gap, _range), do: false
 
   defp code?(bin, value, gap, range) do
     cond do
@@ -2507,7 +2537,7 @@ defmodule Tycho.Data do
         [
           finding(
             "missing_code",
-            if(Enum.all?(coded, &(&1.code.value == -1.0)), do: "info", else: "warning"),
+            if(Enum.all?(coded, &doubtful?(&1.code)), do: "info", else: "warning"),
             "A number that may stand for a missing value",
             said <> if(more > 0, do: "; and #{more} more features", else: "") <> ".",
             "If it does, the network takes it for a measure, and a mean or a standard deviation " <>
@@ -2519,6 +2549,9 @@ defmodule Tycho.Data do
   end
 
   defp code_findings(_), do: []
+
+  # -1 and 0 may well be measures.
+  defp doubtful?(%{value: value} = code), do: value == -1.0 or code.zero
 
   defp plain(v) when v == trunc(v) and abs(v) < 1.0e15, do: "#{trunc(v)}"
   defp plain(v), do: fmt(v)

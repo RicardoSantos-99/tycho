@@ -175,6 +175,23 @@ defmodule Tycho.DataTest do
       assert seen < 100
     end
 
+    test "a 0 far from the others, where nothing is near it, is a note" do
+      # Around 72, from 40 to 104: a blood pressure.
+      pressure = &(72 + round(16 * :math.sin(&1 * 1.7) + 16 * :math.sin(&1 * 0.9)))
+      {code, found, _} = code_of(coded(pressure, 0, 10))
+      assert %{value: +0.0, rows: 10, zero: true} = code
+      assert found.level == "info" and found.detail =~ "a is 0 in 10 rows (2.0%), and no other"
+
+      # Below zero as well.
+      assert {%{value: +0.0, zero: true}, _, _} = code_of(coded(&(-pressure.(&1)), 0, 10))
+
+      # An area that starts at 160 and goes to 1000 (a garage), one that comes close, two rows.
+      garage = &(580 + round(210 * :math.sin(&1 * 1.7) + 210 * :math.sin(&1 * 0.9)))
+
+      for {f, times} <- [{garage, 40}, {&(rem(&1 * 13, 60) + 1), 10}, {pressure, 2}],
+          do: assert({nil, nil, _} = code_of(coded(f, 0, times)))
+    end
+
     test "not a limit, a rare value, a flag, or a number seen once or twice" do
       age = &(20 + rem(&1 * 13, 79))
 

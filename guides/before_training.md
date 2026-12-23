@@ -47,7 +47,7 @@ do about it. The tabs below hold the details:
 | One class only, or a target that never changes | there is nothing to learn | was the file sorted, and only its start read? |
 | Identical rows, different labels | no model can get them all right | find the wrong label, or drop them |
 | Train and test differ | the test set does not look like the training set | check how the split was made |
-| A number that may stand for a missing value | -999 or 99999 is taken for a measure, and moves the mean and the standard deviation | the mean of the others in its place, and a column that says where it was |
+| A number that may stand for a missing value | -999 or 99999 (or 0, in a column that never comes near it) is taken for a measure, and moves the mean and the standard deviation | the mean of the others in its place, and a column that says where it was |
 | Extreme values | a typo, a unit error or a long tail | look at the rows; fix, clip or take a log |
 | Very different scales | gradient descent struggles | standardize each feature, [inside the model](for_whom_does_it_fail.md#give-it-the-data-in-its-own-units) to keep reading it in its own units |
 | Unbalanced classes | accuracy can look fine while rare classes are ignored | watch per-class recall; class weights or resampling |
