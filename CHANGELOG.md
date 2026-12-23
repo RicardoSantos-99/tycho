@@ -15,6 +15,15 @@
     batches of 32 and of 512 rows, the bold was on the worse one in 11 of 18 pairs. The last and the
     best are now those of the epochs, as in Runs and in the report, and a run in its first epoch is
     not compared;
+  * the training loss after a huge one. Axon keeps one mean of all the losses since the start, in 32
+    bits, and Tycho reads from it the loss of the last steps: after one batch with a wrong number, or
+    a first epoch with too high a learning rate, the losses that follow are smaller than the rounding
+    of that mean. Progress, Curves and Compare then kept the last loss they could read as if it were
+    the current one (901,201 where it was 0.3), Health spoke of it, and the recording had it as the
+    best. A loss is now given only when the rounding is at most a tenth of it, from more steps when
+    it takes more. When it cannot be read, all of them say the limit it is below ("< 13"), a run has
+    no best loss, and Health has a new warning, `unread_loss`. The event carries the limit in
+    `:unread`;
   * Labels, of a model with one class for each row, said to change the softmax and to keep it. It
     says to keep it;
   * Health advised a higher learning rate next to a warning that it was too high. It says another;

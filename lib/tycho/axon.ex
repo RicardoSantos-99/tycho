@@ -113,9 +113,13 @@ if Code.ensure_loaded?(Axon) do
     The `"loss"` in the events is the mean loss of the interval: of the last `:every`
     steps in step events and of the epoch in epoch events. (Axon's own log shows the mean
     since the start of training, which lags far behind late in a run.) It is worked out from
-    that mean, and left out of an event when the rounding of it is as large as the loss
-    itself: after a loss of 10¹⁰, say, or ten million steps. Other training metrics are
-    Axon's running averages over the epoch.
+    that mean, which has 32 bits: what is small next to all it has added up is lost in its
+    rounding. A step event whose loss could be off by a tenth has none, and a later one has the
+    mean of more steps (up to 1000). When that is not enough, after a batch with a loss a
+    million times that of the others, say, or when the last one sent is no longer true, the
+    event has in its place `meta.unread`, `%{"loss" => limit}`: all there is to know is that
+    the loss is below the limit. Other
+    training metrics are Axon's running averages over the epoch.
 
     ## Timing
 
@@ -527,6 +531,8 @@ if Code.ensure_loaded?(Axon) do
           Process.put({__MODULE__, counter, :counted}, steps(state))
           Process.put({__MODULE__, {counter, :step}}, {i, total})
           Process.put({__MODULE__, {counter, :epoch}}, {i, total})
+          Process.delete({__MODULE__, {counter, :step}, :last})
+          Process.delete({__MODULE__, {counter, :epoch}, :last})
 
           meta =
             Map.merge(about, %{
@@ -936,6 +942,9 @@ if Code.ensure_loaded?(Axon) do
 
     defp first_loss(state, _), do: {:continue, state}
 
+    # How many a loss lost in the rounding may wait for the mean of more of them.
+    @steps_to_wait 1000
+
     # The first iteration of training is skipped: Axon still reports the loss as 0.0 there.
     defp step(%{epoch: 0, iteration: 0} = state, _, _, _, _), do: {:continue, state}
 
@@ -943,15 +952,20 @@ if Code.ensure_loaded?(Axon) do
       began = now()
       at_step(state, counter)
 
-      metrics = state.metrics |> Tycho.to_numbers() |> interval_loss(state, {counter, :step})
+      {metrics, limit} =
+        state.metrics
+        |> Tycho.to_numbers()
+        |> interval_loss(state, {counter, :step}, @steps_to_wait)
 
       meta =
-        Map.merge(about, %{
+        about
+        |> Map.merge(%{
           type: :step,
           epoch: state.epoch,
           step: :counters.get(counter, 1),
           run: run
         })
+        |> unread(limit)
 
       meta =
         case Process.get({__MODULE__, counter, :first_loss}) do
@@ -1191,8 +1205,10 @@ if Code.ensure_loaded?(Axon) do
           meta
         end
 
-      metrics =
+      {metrics, limit} =
         state.metrics |> Tycho.to_numbers() |> interval_loss(state, {extras.counter, :epoch})
+
+      meta = unread(meta, limit)
 
       measured = Map.merge(metrics, validation)
       Process.put({__MODULE__, extras.counter, :measured}, measured)
@@ -1221,28 +1237,63 @@ if Code.ensure_loaded?(Axon) do
     #
     # The running mean is an f32, and its rounding grows with all it has added up: after
     # losses of 10¹⁰, what is left of one of 40 is noise (a squared error of -48). When the
-    # noise can be half of the value, there is no loss to report.
+    # noise can be a tenth of the value, there is no loss to report. It goes down with the
+    # root of the steps in between: if `wait` steps are enough, the reading is left for
+    # later, from where the last one was; if not, what is known is a limit to the loss. So it
+    # is while it waits, when the last loss it gave is above the limit: who shows it would
+    # show it all along. Returns the metrics and that limit, or nil.
+    @noise 0.1
+
     @doc false
-    def interval_loss(metrics, %{step_state: %{i: i, loss: loss}}, key) do
+    def interval_loss(metrics, state, key, wait \\ 0)
+
+    def interval_loss(metrics, %{step_state: %{i: i, loss: loss}}, key, wait) do
       i = Nx.to_number(i)
       # A diverged loss is :nan or :infinity: kept as it is, not multiplied.
       total = with l when is_number(l) <- Nx.to_number(loss), do: l * i
       {i0, total0} = Process.get({__MODULE__, key}, {0, 0.0})
-      Process.put({__MODULE__, key}, {i, total})
+      last = {__MODULE__, key, :last}
+
+      read = fn value ->
+        Process.put({__MODULE__, key}, {i, total})
+        Process.put(last, value)
+      end
 
       if i > i0 and is_number(total) and is_number(total0) do
         value = (total - total0) / (i - i0)
         noise = rounding(loss) * max(abs(total), abs(total0)) / :math.sqrt(i - i0)
+        limit = (1 / @noise + 2) * noise
 
-        if noise > 0.5 * abs(value) and total0 != 0,
-          do: Map.delete(metrics, "loss"),
-          else: Map.put(metrics, "loss", value)
+        cond do
+          total0 == 0 or noise <= @noise * abs(value) ->
+            read.(value)
+            {Map.put(metrics, "loss", value), nil}
+
+          # (Times the square of how much too large the noise is.)
+          value != 0 and (i - i0) * (noise / (@noise * value)) ** 2 <= wait ->
+            shown = Process.get(last)
+            {Map.delete(metrics, "loss"), if(shown != nil and shown > limit, do: above(limit))}
+
+          true ->
+            read.(nil)
+            {Map.delete(metrics, "loss"), above(limit)}
+        end
       else
-        metrics
+        read.(nil)
+        {metrics, nil}
       end
     end
 
-    def interval_loss(metrics, _state, _key), do: metrics
+    def interval_loss(metrics, _state, _key, _wait), do: {metrics, nil}
+
+    # Two digits of it, upwards.
+    defp above(limit) do
+      unit = :math.pow(10, Float.floor(:math.log10(limit)) - 1)
+      Float.round(Float.ceil(limit / unit) * unit, 15)
+    end
+
+    defp unread(meta, nil), do: meta
+    defp unread(meta, limit), do: Map.put(meta, :unread, %{"loss" => limit})
 
     defp rounding(%Nx.Tensor{type: {:f, 64}}), do: 2.2e-16
     defp rounding(%Nx.Tensor{type: {:f, 16}}), do: 9.8e-4
@@ -1612,8 +1663,14 @@ if Code.ensure_loaded?(Axon) do
           total = l * i
 
           case prev do
-            {i0, t0} when i > i0 -> {(total - t0) / (i - i0), {i, total}}
-            _ -> {nil, {i, total}}
+            # (Of a loss lost in the rounding, see `interval_loss/4`, the noise has spikes.)
+            {i0, t0} when i > i0 ->
+              value = (total - t0) / (i - i0)
+              lost? = t0 != 0 and rounding(loss) * max(abs(total), abs(t0)) > 0.5 * abs(value)
+              {if(not lost?, do: value), {i, total}}
+
+            _ ->
+              {nil, {i, total}}
           end
 
         _ ->

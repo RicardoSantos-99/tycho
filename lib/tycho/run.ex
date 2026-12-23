@@ -31,7 +31,9 @@ defmodule Tycho.Run do
       `Tycho.Axon.attach/2` (or later, to `Tycho.Runs.annotate/2`);
     * `:history`: `[%{epoch: e, metrics: %{...}}]`, one per epoch (or generation), the
       numbers only; an epoch whose metrics were not numbers (NaN, infinite) has them in
-      `:lost` as well, `%{"loss" => :nan}`;
+      `:lost` as well, `%{"loss" => :nan}`, and one whose training loss could not be read
+      (see `Tycho.Axon`) has in `:unread` the limit it is below, `%{"loss" => 13.0}`: such a
+      metric has no `:best`;
     * `:diverged`: `%{"loss" => {3, :nan}}`, per metric that was not a number at some
       epoch, the first such epoch and what it was (`:nan`, `:infinity`, `:neg_infinity`);
       `:metrics` and `:best` hold numbers only, so a run whose loss ended as NaN has no
@@ -233,6 +235,8 @@ defmodule Tycho.Run do
   defp by_type(run, :epoch, {numbers, lost}, meta) do
     entry = %{epoch: Map.get(meta, :epoch), metrics: numbers}
     entry = if lost == %{}, do: entry, else: Map.put(entry, :lost, lost)
+    unread = for {k, %{under: limit}} <- Tycho.Metric.unread(meta), into: %{}, do: {k, limit}
+    entry = if unread == %{}, do: entry, else: Map.put(entry, :unread, unread)
 
     run
     |> Map.put(:history, [entry | run.history])
@@ -326,7 +330,9 @@ defmodule Tycho.Run do
         end)
       end)
 
-    {final, best}
+    # The best epoch may be one whose value could not be read.
+    unread = Enum.flat_map(history, fn entry -> entry |> Map.get(:unread, %{}) |> Map.keys() end)
+    {final, Map.drop(best, unread)}
   end
 
   @doc false
@@ -379,6 +385,9 @@ defmodule Tycho.Run do
 
   @doc false
   def to_json(%__MODULE__{} = run) do
+    last = List.last(run.history, %{})
+    lost = Map.merge(Map.get(last, :lost, %{}), Map.get(last, :unread, %{}))
+
     %{
       key: run.key,
       name: run.name && to_string(run.name),
@@ -398,16 +407,13 @@ defmodule Tycho.Run do
       params: run.params,
       hyperparams: Map.new(run.hyperparams, fn {k, v} -> {to_string(k), text(v)} end),
       metrics: numbers(run.metrics),
-      directions: directions(Map.keys(run.metrics) ++ Map.keys(run.best), run.modes),
+      directions:
+        directions(Map.keys(run.metrics) ++ Map.keys(run.best) ++ Map.keys(lost), run.modes),
       best: Map.new(run.best, fn {k, {v, e}} -> {k, %{value: finite(v), epoch: e}} end),
       history: Enum.map(run.history, fn %{epoch: e, metrics: m} -> [e, numbers(m)] end),
       diverged:
         Map.new(run.diverged, fn {k, {e, v}} -> {k, %{epoch: e, value: lost_text(v)}} end),
-      lost:
-        run.history
-        |> List.last(%{})
-        |> Map.get(:lost, %{})
-        |> Map.new(fn {k, v} -> {k, lost_text(v)} end),
+      lost: Map.new(lost, fn {k, v} -> {k, lost_text(v)} end),
       has: Enum.map(run.has, &to_string/1),
       analyses: run |> analyses() |> Enum.map(&to_string/1),
       layers: run.topology && Enum.map(run.topology.layers, & &1.units),
@@ -437,6 +443,7 @@ defmodule Tycho.Run do
   defp lost_text(:nan), do: "NaN"
   defp lost_text(:infinity), do: "∞"
   defp lost_text(:neg_infinity), do: "-∞"
+  defp lost_text(limit) when is_number(limit), do: "< #{Tycho.Control.number(limit)}"
   defp lost_text(other), do: inspect(other)
 
   defp shape(shape), do: shape |> Tuple.to_list() |> Enum.join("×")

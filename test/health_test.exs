@@ -487,6 +487,58 @@ defmodule Tycho.HealthTest do
              Health.alerts(s)
   end
 
+  test "a loss that can no longer be read is said, and nothing old is said of it" do
+    unread = fn s, type, n, limit ->
+      meta =
+        Map.put(
+          %{type: type, unread: %{"loss" => limit}},
+          if(type == :step, do: :step, else: :epoch),
+          n
+        )
+
+      Health.observe(s, if(type == :epoch, do: %{"validation_loss" => 0.4}, else: %{}), meta)
+    end
+
+    # One batch with a wrong number, and from there the loss is lost in the rounding.
+    s = Health.new() |> steps([1.1, 0.7, 0.4, 1.0e7]) |> unread.(:step, 5, 55.0)
+
+    assert [%{id: "unread_loss", level: "warning", active: true} = a] = Health.alerts(s)
+    assert a.since == "step 5" and a.title == "The training loss can no longer be read"
+
+    assert a.detail =~
+             "it is below 55.0. It started at 1.1000 and was 1.00e+07 at step 4 (epoch 1)"
+
+    # Nobody has given rows of validation yet.
+    assert a.hint =~ "give rows to validation:" and a.hint =~ "Tycho.Data.check/3"
+
+    # The epoch knows more than the steps after it.
+    s = s |> unread.(:epoch, 0, 14.0) |> unread.(:step, 6, 50.0)
+    assert [%{detail: detail, hint: hint, count: 3}] = Health.alerts(s)
+    assert detail =~ "it is below 14.0." and hint =~ "the validation loss says how"
+
+    # It is read again by the steps, and the next epoch says so too.
+    s = Health.observe(s, %{"loss" => 30.0}, %{type: :step, step: 7})
+    assert "unread_loss" in ids(s)
+    s = Health.observe(s, %{"loss" => 30.0}, %{type: :epoch, epoch: 1})
+    refute "unread_loss" in ids(s)
+  end
+
+  test "a loss that is no longer read is not diverging nor where it started" do
+    rows = for e <- 0..6, do: {e, %{"loss" => if(e == 0, do: 60.0, else: 61.0)}}
+    s = Health.new() |> epochs(rows)
+    assert ids(s) == ["plateau"]
+    s = Health.observe(s, %{}, %{type: :epoch, epoch: 7, unread: %{"loss" => 13.0}})
+    assert ids(s) == ["unread_loss"]
+    # (In a very long training there is no huge loss to point at.)
+    assert [%{detail: detail} | _] = Health.alerts(s)
+    assert detail =~ "After so many steps, what comes now is lost"
+
+    s = Health.new() |> steps([1.0, 1.0, 1.0, 1.0, 1.0, 9.0, 9.0, 9.0])
+    assert ids(s) == ["diverging"]
+    s = Health.observe(s, %{}, %{type: :step, step: 9, unread: %{"loss" => 2.0}})
+    assert ids(s) == ["unread_loss"]
+  end
+
   test "options and inputs that would check nothing" do
     topo = Tycho.Topology.new(3, [{2, :relu}, {1, :linear}])
     assert_raise ArgumentError, ~r/did you mean :model/, fn -> Health.new(modle: topo) end

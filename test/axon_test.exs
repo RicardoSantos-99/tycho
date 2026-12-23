@@ -471,36 +471,81 @@ defmodule Tycho.AxonTest do
     state = fn i, loss -> %{step_state: %{i: Nx.tensor(i), loss: Nx.tensor(loss)}} end
 
     # 5 batches averaging 0.6, then 5 more averaging 0.4: Axon says 0.5 at the end
-    assert %{"loss" => a} = Tycho.Axon.interval_loss(%{"loss" => 0.6}, state.(5, 0.6), key)
+    assert {%{"loss" => a}, nil} = Tycho.Axon.interval_loss(%{"loss" => 0.6}, state.(5, 0.6), key)
     assert_in_delta a, 0.6, 1.0e-6
-    assert %{"loss" => b} = Tycho.Axon.interval_loss(%{"loss" => 0.5}, state.(10, 0.5), key)
+
+    assert {%{"loss" => b}, nil} =
+             Tycho.Axon.interval_loss(%{"loss" => 0.5}, state.(10, 0.5), key)
+
     assert_in_delta b, 0.4, 1.0e-6
 
     # without the trainer's step state, the metrics pass through
-    assert Tycho.Axon.interval_loss(%{"x" => 1}, %{step_state: %{}}, key) == %{"x" => 1}
+    assert Tycho.Axon.interval_loss(%{"x" => 1}, %{step_state: %{}}, key) == {%{"x" => 1}, nil}
 
     # A training that diverged: its NaN loss passes through, the training goes on.
     nan = %{"loss" => :nan}
-    assert Tycho.Axon.interval_loss(nan, state.(15, :nan), key) == nan
-    assert %{"loss" => 0.3} = Tycho.Axon.interval_loss(%{"loss" => 0.3}, state.(20, 0.3), key)
+    assert Tycho.Axon.interval_loss(nan, state.(15, :nan), key) == {nan, nil}
+
+    assert {%{"loss" => 0.3}, nil} =
+             Tycho.Axon.interval_loss(%{"loss" => 0.3}, state.(20, 0.3), key)
   end
 
   test "a loss that is only rounding is not reported" do
     key = make_ref()
     state = fn i, loss -> %{step_state: %{i: Nx.tensor(i), loss: Nx.tensor(loss)}} end
     # Ten steps of 10¹⁰, then ten of about 40: the f32 of the running mean cannot hold them.
-    assert %{"loss" => 1.0e10} =
-             Tycho.Axon.interval_loss(%{"loss" => 1.0e10}, state.(10, 1.0e10), key)
+    assert {%{"loss" => 1.0e10}, nil} =
+             Tycho.Axon.interval_loss(%{"loss" => 1.0e10}, state.(10, 1.0e10), key, 1000)
 
-    assert %{"acc" => 0.5} ==
-             Tycho.Axon.interval_loss(%{"loss" => 5.0e9, "acc" => 0.5}, state.(20, 5.0e9), key)
+    # What is known is that it is below a limit.
+    assert {%{"acc" => 0.5} = metrics, limit} =
+             Tycho.Axon.interval_loss(
+               %{"loss" => 5.0e9, "acc" => 0.5},
+               state.(20, 5.0e9),
+               key,
+               1000
+             )
+
+    refute is_map_key(metrics, "loss")
+    assert limit > 40 and limit < 1.0e5
 
     # A million steps of 0.3 are fine.
     key = make_ref()
     Tycho.Axon.interval_loss(%{"loss" => 0.3}, state.(1_000_000, 0.3), key)
 
-    assert %{"loss" => _} =
+    assert {%{"loss" => _}, nil} =
              Tycho.Axon.interval_loss(%{"loss" => 0.3}, state.(1_000_010, 0.3), key)
+  end
+
+  test "a loss too small for the rounding of a few steps is that of more of them" do
+    mean = fn i, total -> Nx.tensor(total / i, type: :f32) end
+    state = fn i, total -> %{step_state: %{i: Nx.tensor(i), loss: mean.(i, total)}} end
+    key = make_ref()
+    # After a loss of 10⁶, steps of 0.3, read ten at a time: right, or not there.
+    {_, nil} = Tycho.Axon.interval_loss(%{}, state.(10, 1.0e6), key, 1000)
+
+    read =
+      for n <- 1..100 do
+        i = 10 + 10 * n
+        {metrics, limit} = Tycho.Axon.interval_loss(%{}, state.(i, 1.0e6 + 3.0 * n), key, 1000)
+        {metrics["loss"], limit}
+      end
+
+    losses = for {loss, _} <- read, loss, do: loss
+    assert length(losses) in 5..99
+    for loss <- losses, do: assert_in_delta(loss, 0.3, 0.06)
+
+    # Until the first of them, that it is no longer the 10⁵ of the first reading.
+    {before, later} = Enum.split_while(read, fn {loss, _} -> loss == nil end)
+    assert [_ | _] = before
+    for {_, limit} <- before, do: assert(limit > 0.3 and limit < 100)
+    for {_, limit} <- later, do: assert(limit == nil)
+
+    # An epoch does not wait: its loss is of its own steps.
+    key = make_ref()
+    {_, nil} = Tycho.Axon.interval_loss(%{}, state.(10, 1.0e6), key)
+    assert {%{}, limit} = Tycho.Axon.interval_loss(%{}, state.(20, 1.0e6 + 0.3), key)
+    assert limit > 0.03
   end
 
   test "the loss of the first batch, and the layers that are frozen" do

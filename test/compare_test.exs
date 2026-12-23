@@ -69,6 +69,27 @@ defmodule Tycho.Kino.CompareTest do
     Tycho.stop(:test_compare)
   end
 
+  test "of a loss that could not be read, neither the last nor the best is an old one" do
+    widget = Compare.new(id: :test_compare)
+    at = fn e -> %{type: :epoch, run: "a", epoch: e, step: 10 * (e + 1)} end
+    Tycho.emit(%{"loss" => 5.0, "validation_loss" => 0.5}, at.(0))
+    assert %{best: %{"loss" => %{value: 5.0}}, final: %{"loss" => 5.0}} = run(widget, "a")
+
+    Tycho.emit(%{"validation_loss" => 0.4}, Map.put(at.(1), :unread, %{"loss" => 13.0}))
+    a = run(widget, "a")
+    assert a.last["loss"] == %{under: 13.0} and a.final["loss"] == %{under: 13.0}
+    refute is_map_key(a.best, "loss")
+    assert a.best["validation_loss"].value == 0.4
+    # What was read stays drawn.
+    assert values(widget, "a", :epoch, "loss") == [{1, 5.0}]
+
+    # The epoch in between may have been the best: there is none, though this one is read.
+    Tycho.emit(%{"loss" => 4.0}, at.(2))
+    a = run(widget, "a")
+    assert a.final["loss"] == 4.0 and not is_map_key(a.best, "loss")
+    Tycho.stop(:test_compare)
+  end
+
   test "options are checked" do
     for {opts, message} <- [
           {[metrics: "loss"], ~r/metrics: is a list of metric names, got: "loss"/},

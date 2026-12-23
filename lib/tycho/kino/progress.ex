@@ -130,7 +130,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           hyperparams: Map.get(meta, :hyperparams, %{}),
           learning_rate: rate_value(meta[:learning_rate])
       }
-      |> metrics(measurements)
+      |> metrics(measurements, meta)
     end
 
     def apply_event(state, t, measurements, meta, pid, asked) do
@@ -226,7 +226,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             epoch: count(m[:epoch]) || state.epoch
           })
           |> rate(t, m[:step])
-          |> metrics(measurements)
+          |> metrics(measurements, m)
 
         %{type: type} = m when type in [:epoch, :generation] ->
           n =
@@ -239,7 +239,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           # The same number again (a genetic algorithm's generation and then the weights of
           # its best, as an epoch): one epoch, not two.
           if n == state.epoch and state.completed == n + 1 do
-            metrics(%{state | step: step}, measurements)
+            metrics(%{state | step: step}, measurements, m)
           else
             held = state.held + round(1000 * seconds(m[:held]))
 
@@ -252,7 +252,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
                 held: held,
                 step: step
             }
-            |> metrics(measurements)
+            |> metrics(measurements, m)
           end
 
         %{type: :done} = m ->
@@ -403,7 +403,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp rate(state, _, _), do: state
 
-    defp metrics(state, measurements) do
+    defp metrics(state, measurements, meta) do
       # A loss that became NaN is the latest one, and what there is to know: the last number
       # before it would say that all is well.
       latest =
@@ -412,6 +412,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             into: %{},
             do: {to_string(k), v}
 
+      # Nor does the last loss that could be read say how it is now (`meta.unread`).
+      latest = Map.merge(latest, Tycho.Metric.unread(meta))
       %{state | metrics: Map.merge(state.metrics, latest)}
     end
 

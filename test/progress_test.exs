@@ -39,6 +39,21 @@ defmodule Tycho.Kino.ProgressTest do
     assert %{status: "stopped", elapsed: 5000, eta: nil, step: 50} = v
   end
 
+  test "a loss that can no longer be read does not stay at its last value" do
+    s = Progress.apply_event(Progress.fresh(nil), 0, %{}, %{type: :start, epochs: 3, run: "a"})
+    step = %{type: :step, step: 10, epoch: 0, run: "a"}
+    s = Progress.apply_event(s, 10, %{"loss" => 9.0e5, "acc" => 0.1}, step)
+    lost = Map.put(step, :unread, %{"loss" => 47.0})
+    s = Progress.apply_event(s, 20, %{"acc" => 0.2}, lost)
+    assert Progress.view(s, 20).metrics == [["acc", 0.2], ["loss", %{under: 47.0}]]
+
+    epoch = %{type: :epoch, epoch: 0, run: "a", unread: %{"loss" => 14.0}}
+    s = Progress.apply_event(s, 30, %{}, epoch)
+    assert ["loss", %{under: 14.0}] in Progress.view(s, 30).metrics
+    s = Progress.apply_event(s, 40, %{"loss" => 12.0}, step)
+    assert ["loss", 12.0] in Progress.view(s, 40).metrics
+  end
+
   test "trainings in a row: it says which one it shows, and the ones before" do
     s =
       Enum.reduce(["a", "b", "a", "c"], Progress.fresh(nil), fn run, s ->

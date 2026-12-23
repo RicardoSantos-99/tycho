@@ -24,6 +24,7 @@ defmodule Tycho.Health do
   | `vanishing`   | warning  | a layer's gradient norm is practically zero, or 10⁴× below the largest (not one frozen on purpose) |
   | `nan_metric`  | warning  | the validation loss is NaN or infinite and that of training is not; `info` for any other metric |
   | `no_loss`     | info     | no measurement has the name of the loss and another looks like one: it is not being checked (see `:loss`) |
+  | `unread_loss` | warning  | the training loss can no longer be read from the mean Axon keeps of it, and what is known is that it is below a limit (`meta.unread`): after a batch with a loss a million times that of the others, or tens of millions of steps |
   | `alike`       | warning  | what the model generates (`Tycho.Samples`) is the same whatever it is given, three times in a row, or twice once it had not been |
   | `plateau`     | info     | the training loss improved less than 0.5% in 5 epochs, or went up (and is not yet near 0); `warning` when after 6 epochs or more it is still where it started, or hardly below its first epoch |
   | `frozen`      | info     | a layer's weights stopped changing for 3 epochs (not one frozen on purpose) |
@@ -45,6 +46,8 @@ defmodule Tycho.Health do
     * `:first_loss` (step events): the loss of the first batch, before any update. The first
       reading is the mean of many steps, and a learning rate far too high has already blown
       the loss up by then: without it, that is where the training seems to have started;
+    * `:unread`: what could not be measured, with the limit it is below, `%{"loss" => 13.0}`
+      (see `Tycho.Axon`);
     * `:frozen` (epoch events): the names of the layers that are frozen on purpose;
     * `:validation_parts` (epoch events): the validation loss of ten parts of its rows, always
       the same ones. A validation set is a sample, and with a few hundred rows another one
@@ -66,7 +69,7 @@ defmodule Tycho.Health do
   @levels %{"critical" => 0, "warning" => 1, "info" => 2}
   @ids ~w(nan nan_weights diverging exploding last_step_only other_loss stuck_averages spikes noisy
           overfitting validation_up dead big_updates one_class vanishing nan_metric no_loss plateau frozen
-          some_dead alike apart)
+          some_dead alike apart unread_loss)
   # Fewer rows than this say little of a neuron that fires now and then.
   @few 20
 
@@ -112,6 +115,10 @@ defmodule Tycho.Health do
       start: nil,
       blown: nil,
       lowest: nil,
+      # The largest reading and where it was, and the events (steps, epochs) that say of the
+      # loss only the limit it is below.
+      highest: nil,
+      unread: %{},
       readings: 0,
       nan_metrics: [],
       survived: nil,
@@ -282,6 +289,7 @@ defmodule Tycho.Health do
     first = first_nan(meta) || if(is_number(m[state.loss]), do: nil, else: state.first_nan)
     state = %{state | first_nan: first}
     state = state |> not_finite(m, where) |> no_loss(m, where, state.checks >= 20)
+    state = unread(state, :step, m, meta, where)
 
     case Map.get(m, state.loss) do
       v when is_number(v) -> state |> number_again(nil) |> loss_step(v, where)
@@ -558,6 +566,66 @@ defmodule Tycho.Health do
     end
   end
 
+  # The training loss is a number that nobody can say: what follows a huge one is lost in the
+  # rounding of the mean of all of them. What was said of its last values is no longer so, and
+  # nothing more can be, until it is read again (by the events that could not).
+  defp unread(state, kind, m, meta, where) do
+    case {m[state.loss], Tycho.Metric.unread(meta)[state.loss]} do
+      {v, _} when is_number(v) ->
+        state = %{
+          state
+          | unread: Map.delete(state.unread, kind),
+            highest: highest(state, v, where)
+        }
+
+        if state.unread == %{}, do: resolve(state, "unread_loss"), else: state
+
+      {_, %{under: limit}} ->
+        # Between two epochs, the steps know less of it.
+        state = %{state | blown: nil, unread: Map.put(state.unread, kind, limit)}
+
+        ~w(diverging spikes noisy plateau)
+        |> Enum.reduce(state, &resolve(&2, &1))
+        |> unread_loss(state.unread[:epoch] || limit, where)
+
+      _ ->
+        state
+    end
+  end
+
+  defp highest(%{highest: {v, _} = highest}, now, _) when v >= now, do: highest
+  defp highest(_, now, where), do: {now, where}
+
+  defp unread_loss(state, limit, where) do
+    from = started(state)
+
+    why =
+      case state.highest do
+        {v, at} when is_number(from) and v > 100 * abs(from) ->
+          "It started at #{fmt(from)} and was #{fmt(v)} at #{at}: next to that, "
+
+        _ ->
+          "After so many steps, "
+      end
+
+    raise_alert(
+      state,
+      "unread_loss",
+      "warning",
+      where,
+      "The training loss can no longer be read",
+      "All that is known of it is that it is below #{Tycho.Control.number(limit)}. " <>
+        why <>
+        "what comes now is lost in the rounding of the mean that Axon keeps of all the losses, in 32 bits. Until it can be read, it is not checked for divergence, spikes, a plateau or overfitting.",
+      "The weights are not touched by this, and the other metrics are right: " <>
+        if(Enum.any?(state.epochs, fn {_, _, v} -> v != nil end),
+          do: "the validation loss says how the training goes. ",
+          else: "to know how the training goes, give rows to validation: in Tycho.Axon.attach/2. "
+        ) <>
+        "If one loss was huge, look for rows with a wrong number in them (Tycho.Data.check/3), or for a learning rate too high at the start."
+    )
+  end
+
   defp loss_step(state, v, where) do
     window = Enum.take([v | state.window], @window)
     first = if length(state.first) < 10, do: state.first ++ [v], else: state.first
@@ -781,6 +849,7 @@ defmodule Tycho.Health do
         true -> not_finite(state, m, where)
       end
       |> no_loss(m, where, true)
+      |> unread(:epoch, m, meta, where)
 
     state =
       case meta[:validation_parts] do
@@ -973,6 +1042,8 @@ defmodule Tycho.Health do
 
     not signed?(state) and is_number(from) and loss < 0.03 * from
   end
+
+  defp plateau(%{unread: %{epoch: _}} = state, _where), do: state
 
   defp plateau(state, where) do
     series = for {_, t, _} <- state.epochs, is_number(t), do: t

@@ -15,7 +15,7 @@ defmodule Tycho.Kino.Lines do
   @marks 40
   # What of an event's metadata is used: the rest (weights, gradients) stays where it is.
   @meta ~w(type run step epoch epochs hyperparams modes status emitted_at first_loss
-           validation_parts baseline frozen change value previous title variants error)a
+           validation_parts baseline frozen change value previous title variants error unread)a
 
   @doc """
   Nothing drawn yet. `window` is how many points a chart keeps, `modes` the directions asked
@@ -128,6 +128,8 @@ defmodule Tycho.Kino.Lines do
       # The last epoch that gave each metric, a number or not, and what it was there.
       given: %{},
       final: %{},
+      # Those that at some point could not be read (`meta.unread`): their best is not known.
+      unread: MapSet.new(),
       # What it reports, drawn or not.
       names: MapSet.new(),
       marks: [],
@@ -315,6 +317,7 @@ defmodule Tycho.Kino.Lines do
         {state, run}
       end
     end)
+    |> unread(:step, epoch, meta)
     |> checked(measurements, meta)
   end
 
@@ -351,7 +354,30 @@ defmodule Tycho.Kino.Lines do
         {state, run}
       end
     end)
+    |> unread(:epoch, epoch, meta)
     |> checked(measurements, meta)
+  end
+
+  # What could not be read: the last value of before is not that of now.
+  defp unread({state, run}, kind, epoch, meta) do
+    run =
+      for {metric, limit} <- Tycho.Metric.unread(meta), reduce: run do
+        run ->
+          own? = kind == :step or not is_map_key(run.lines, {:step, metric})
+          run = if own?, do: %{run | last: Map.put(run.last, metric, limit)}, else: run
+
+          if kind == :epoch,
+            do: %{
+              run
+              | final: Map.put(run.final, metric, limit),
+                given: Map.put(run.given, metric, epoch),
+                best: Map.delete(run.best, metric),
+                unread: MapSet.put(run.unread, metric)
+            },
+            else: run
+      end
+
+    {state, run}
   end
 
   @doc "The training `name` ended."
@@ -442,8 +468,11 @@ defmodule Tycho.Kino.Lines do
   defp reported(run, measurements),
     do: %{run | names: Enum.into(Map.keys(measurements), run.names)}
 
-  defp seen(run, metric, at),
-    do: %{run | best: Map.update(run.best, metric, at, &better(&1, metric, at, run.modes))}
+  defp seen(run, metric, at) do
+    if MapSet.member?(run.unread, metric),
+      do: run,
+      else: %{run | best: Map.update(run.best, metric, at, &better(&1, metric, at, run.modes))}
+  end
 
   defp better(nil, _metric, at, _modes), do: at
 

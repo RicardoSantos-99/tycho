@@ -45,6 +45,15 @@ defmodule Tycho.Metric do
   """
   def best_word(name, modes \\ %{}), do: if(known?(name, modes), do: "best", else: "highest")
 
+  @doc """
+  What an event says that could not be read (`meta.unread`, see `Tycho.Axon`): per metric,
+  `%{under: limit}`, for what shows its last value.
+  """
+  def unread(%{unread: %{} = limits}),
+    do: for({name, v} <- limits, is_number(v), into: %{}, do: {to_string(name), %{under: v}})
+
+  def unread(_meta), do: %{}
+
   # `regret: :min` is also the direction of "validation_regret", and `validation_regret:
   # :min` the direction of "regret", unless that one is declared too.
   defp resolve(name, modes) do

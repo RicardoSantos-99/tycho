@@ -256,6 +256,19 @@ defmodule Tycho.TerminalTest do
              ~r/^■ nan completed in \d+ ms · best val_loss 0\.6000 \(epoch 1\) · loss NaN from epoch 2$/
   end
 
+  test "a loss that could not be read: the limit it is below, and no best", %{device: device} do
+    {:ok, _} = Terminal.start(id: :terminal_test, device: device, color: false, progress: false)
+    Tycho.emit(%{}, %{type: :start, run: "u", epochs: 3})
+    Tycho.emit(%{"loss" => 5.0, "accuracy" => 0.5}, %{type: :epoch, run: "u", epoch: 0})
+    unread = %{type: :epoch, run: "u", epoch: 1, unread: %{"loss" => 13.0}}
+    Tycho.emit(%{"accuracy" => 0.6}, unread)
+    Tycho.emit(%{"loss" => 6.0, "accuracy" => 0.4}, %{type: :epoch, run: "u", epoch: 2})
+    Tycho.emit(%{}, %{type: :done, run: "u", epoch: 2})
+    lines = output(device) |> String.split("\n", trim: true) |> Enum.filter(&(&1 =~ ~r/^[✓■]/u))
+    assert Enum.at(lines, 1) =~ ~r/^✓ epoch 2\/3  loss < 13\.0\d*  accuracy 0\.6000  /
+    assert List.last(lines) =~ ~r/ · best accuracy 0\.6000 \(epoch 2\)$/
+  end
+
   test "two runs at once: each line says whose it is", %{device: device} do
     {:ok, _} = Terminal.start(id: :terminal_test, device: device, color: false, progress: false)
     Tycho.emit(%{}, %{type: :start, run: "a", epochs: 2})

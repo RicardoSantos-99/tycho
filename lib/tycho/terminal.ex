@@ -204,6 +204,7 @@ defmodule Tycho.Terminal do
       done_epochs: 0,
       completed: 0,
       lost: %{},
+      unread: [],
       held: 0,
       ends: [],
       generation: nil,
@@ -275,6 +276,9 @@ defmodule Tycho.Terminal do
     numbers = numbers(m, config)
     loss = Map.get(numbers, "loss")
     losses = if is_number(loss), do: run.losses ++ [loss], else: run.losses
+    # Of what could not be read, the best epoch is not known.
+    limits = Tycho.Metric.unread(meta)
+    unread = Enum.uniq(Map.keys(limits) ++ run.unread)
 
     # Steps count from the start of the training, also in a run resumed from a
     # checkpoint: after the epoch e, (e + 1) epochs of them.
@@ -298,7 +302,8 @@ defmodule Tycho.Terminal do
         lost: lost(run.lost, m, epoch, config),
         losses: losses,
         steps_per_epoch: steps_per_epoch,
-        history: run.history ++ [{epoch, numbers}]
+        unread: unread,
+        history: for({e, m} <- run.history ++ [{epoch, numbers}], do: {e, Map.drop(m, unread)})
     }
 
     left = eta(run)
@@ -307,7 +312,7 @@ defmodule Tycho.Terminal do
       color(config, :green, "✓ "),
       config.tag,
       "epoch #{(epoch || run.done_epochs - 1) + 1}#{if run.epochs, do: "/#{run.epochs}", else: ""}  ",
-      metrics_text(numbers, losses),
+      metrics_text(Map.merge(numbers, limits), losses),
       color(
         config,
         :faint,
@@ -576,6 +581,7 @@ defmodule Tycho.Terminal do
       {String.starts_with?(k, "validation_"), not String.contains?(k, "loss"), k}
     end)
     |> Enum.map(fn
+      {k, %{under: limit}} -> "#{short(k)} < #{num(limit)}"
       {"loss", v} -> String.trim_trailing("loss #{num(v)} #{spark(losses)}")
       {k, v} -> "#{short(k)} #{num(v)}"
     end)

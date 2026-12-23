@@ -609,6 +609,25 @@ defmodule Tycho.RunsTest do
              Run.to_json(plain).lost == %{}
   end
 
+  test "a loss that could not be read has a limit, and no best epoch", %{tmp_dir: dir} do
+    path = Path.join(dir, "unread.tycho")
+    Tycho.record(path, run: "u", params: false, git: false)
+    at = fn e -> %{run: "u", type: :epoch, epoch: e} end
+    Tycho.emit(%{"loss" => 5.0, "validation_loss" => 0.5}, at.(0))
+    Tycho.emit(%{"validation_loss" => 0.4}, Map.put(at.(1), :unread, %{"loss" => 13.0}))
+    Tycho.emit(%{}, %{run: "u", type: :done, status: :completed, epoch: 1})
+    Process.sleep(100)
+
+    assert [run] = Runs.list(path)
+    assert [first, %{epoch: 1, unread: %{"loss" => 13.0}}] = run.history
+    refute is_map_key(first, :unread)
+    assert run.metrics == %{"validation_loss" => 0.4}
+    assert run.best == %{"validation_loss" => {0.4, 1}} and run.diverged == %{}
+    json = Run.to_json(run)
+    assert json.lost == %{"loss" => "< 13.0"}
+    assert Tycho.Report.html(run) =~ ~S(\u003c 13.0)
+  end
+
   test "odd requests are refused with what was expected", %{tmp_dir: dir} do
     path = Path.join(dir, "good.tycho")
     Tycho.record(path, run: "g", params: false, git: false)

@@ -1723,6 +1723,65 @@ defmodule Tycho.BrowserTest do
     end
   end
 
+  test "a loss that can no longer be read is below a limit, wherever it was", %{tmp_dir: dir} do
+    path = Path.join(dir, "unread.tycho")
+    Tycho.record(path, run: "lost", params: false)
+
+    widgets = [
+      progress: K.Progress.new(id: :unread_progress, run: "lost"),
+      curves: K.Curves.new(id: :unread_curves, run: "lost"),
+      compare: K.Compare.new(id: :unread_compare, metrics: ["loss"], runs: ["fine", "lost"])
+    ]
+
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+
+    for {run, epochs} <- [
+          {"fine", [{0.9, nil}, {0.7, nil}]},
+          {"lost", [{5.0e6, nil}, {nil, 13.0}]}
+        ] do
+      Tycho.emit(%{}, %{type: :start, run: run, epochs: 2})
+
+      for {{loss, limit}, e} <- Enum.with_index(epochs) do
+        metrics = if loss, do: %{"loss" => loss}, else: %{}
+        meta = %{type: :epoch, run: run, epoch: e, step: 10 * (e + 1)}
+        meta = if limit, do: Map.put(meta, :unread, %{"loss" => limit}), else: meta
+        Tycho.emit(Map.put(metrics, "validation_loss", 0.5 - e / 10), meta)
+      end
+
+      Tycho.emit(%{}, %{type: :done, run: run, status: :completed, epoch: 1})
+    end
+
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+    for id <- [:unread_progress, :unread_curves, :unread_compare], do: Tycho.stop(id)
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      says = fn kind -> result["widgets"]["#{kind}-#{variant}"]["content"] end
+      assert says.("progress") =~ "loss < 13.0000 val loss 0.4000"
+      assert says.("curves") =~ "loss < 13 validation 0.4"
+      # Its last loss and no best, next to one whose loss was read all along.
+      assert says.("compare") =~ ~r/fine 2 0.7 0.7 0.4 0.4 lost 2 < 13 - 0.4 0.4/
+
+      assert result["widgets"]["compare-#{variant}"]["best"] == [
+               "0.7",
+               "0.7",
+               "0.4",
+               "0.4",
+               "0.4",
+               "0.4"
+             ]
+    end
+
+    file = Path.join(dir, "unread.html")
+    html = Tycho.Report.html(path, analyses: [])
+    File.write!(file, String.replace(html, "<body>", ~s(<body data-test="true">), global: false))
+    result = chrome(file)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+    assert result["widgets"]["report"]["content"] =~ ~r/loss < 13\.0\d* - validation_loss 0\.4/
+  end
+
   test "the group a finding says got worse has its line, not being among the worst",
        %{tmp_dir: dir} do
     w = K.Slices.new(id: :told, run: "told", discover: false)
