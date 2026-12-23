@@ -17,6 +17,11 @@
   chain of dense layers: convolutions (a unit is a channel, dead when it is zero all over every
   image), embeddings, branches. They are computed at every epoch, so for a large network give fewer
   `samples:`, or no `inputs:`, if the panel falls behind.
+* **Health finds the dead neurons of any Axon model** given `model:` and `inputs:` (a tensor, or the
+  map of several inputs), where it said nothing of a model that is no chain of dense layers. In a
+  convolution it counts channels. A ReLU after a normalization counts too, here and in Histograms.
+  Of a large network it looks at some of the rows, and says of how many. Inputs that such a model
+  does not take are now an error, where they were ignored.
 * **Slices warned of the ends of a target.** For a rating of 1 to 5, "Served worst by target: 1" was a
   warning for any model: one that says all that can be known has its largest errors there too. It and
   a value of the target that got worse are now notes, with what they mean.

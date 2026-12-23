@@ -127,7 +127,8 @@ defmodule Tycho.InputsTest do
           end
         end)
 
-      assert String.starts_with?(error.message, name)
+      assert String.starts_with?(error.message, String.trim_trailing(name, ":") <> ":")
+      refute error.message =~ "::"
     end
 
     # One the model does not take is left out, as Axon does; that of one input is its tensor.
@@ -187,6 +188,22 @@ defmodule Tycho.InputsTest do
     assert Enum.sort(Enum.map(layers, & &1.name)) == ~w(facts mix person rating taste)
     assert Enum.all?(layers, &(&1.activations.rows == 20))
     Tycho.stop(:inputs_histograms)
+
+    w = Tycho.Kino.Histograms.new(several(), inputs: x, samples: :all, id: :inputs_every_row)
+    assert %{opts: %{n_samples: 30, n_inputs: 30}} = connect(w)
+    Tycho.stop(:inputs_every_row)
+  end
+
+  test "the Health panel looks for dead neurons" do
+    {x, _all} = rows(30)
+    params = params(several(), x).data
+    params = put_in(params["facts"]["bias"], Nx.broadcast(-1.0e3, params["facts"]["bias"]))
+    w = Tycho.Kino.Health.new(model: several(), inputs: x, id: :inputs_health)
+    connect(w)
+    Tycho.emit(%{}, %{type: :epoch, epoch: 0, params: params})
+    assert_broadcast_event(w, "state", %{alerts: [%{id: "dead", detail: detail}]}, 3000)
+    assert detail =~ "facts 4/4 (100%) output zero on every one of the 30 rows"
+    Tycho.stop(:inputs_health)
   end
 
   describe "pictures" do

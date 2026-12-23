@@ -12,9 +12,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     overfitting needs `validation:`, or a `"validation_loss"` from the function of the loop; dead neurons need `:model` and `:inputs` here.
 
     Options:
-      * `:model`, `:inputs`: a model and an `{n, features}` tensor of inputs, to check
-        dead ReLU neurons (dense chains). All the rows are used: on few of them, a neuron
-        that rarely fires looks dead;
+      * `:model`, `:inputs`: an Axon model (or a topology) and what it takes, a tensor or the
+        map of several inputs, to check dead ReLU neurons, and channels of convolutions. Give
+        more than a few rows: on few of them, a neuron that rarely fires looks dead;
       * `:dead`: the share of a layer that must be dead for the warning (default 0.5); from
         half of that share there is a lighter note;
       * `:loss`: name of the loss measurement (default `"loss"`);

@@ -637,6 +637,105 @@ defmodule Tycho.HealthTest do
           assert_raise(ArgumentError, ~r/dead: must be a share/, fn -> Health.new(dead: wrong) end)
   end
 
+  describe "dead neurons of any network" do
+    # Channels of a convolution, whose ReLU comes after a normalization, and a table.
+    defp looks do
+      see =
+        Axon.input("photo", shape: {nil, 4, 4, 1})
+        |> Axon.conv(4, kernel_size: 1, name: "see")
+        |> Axon.batch_norm(name: "even")
+        |> Axon.relu()
+        |> Axon.flatten()
+
+      facts = Axon.input("table", shape: {nil, 2}) |> Axon.dense(4, name: "facts") |> Axon.relu()
+      Axon.concatenate(see, facts) |> Axon.dense(1, name: "last", activation: :sigmoid)
+    end
+
+    defp rows(n) do
+      {photo, key} = Nx.Random.uniform(Nx.Random.key(1), shape: {n, 4, 4, 1})
+      {table, _} = Nx.Random.uniform(key, shape: {n, 2})
+      %{"photo" => photo, "table" => table}
+    end
+
+    # `count` channels, and `facts` neurons, that never pass zero.
+    defp shut(model, x, count, facts \\ 0) do
+      {init, _} = Axon.build(model, seed: 0)
+      state = init.(Tycho.Predict.template(x), Axon.ModelState.empty())
+      bias = fn n -> Nx.tensor(for i <- 1..4, do: if(i <= n, do: -50.0, else: 5.0)) end
+
+      state.data
+      |> put_in(["even", "beta"], bias.(count))
+      |> put_in(["facts", "bias"], bias.(facts))
+    end
+
+    defp seen(s, params, epoch \\ 0) do
+      s = Health.observe(s, %{}, %{type: :epoch, epoch: epoch, params: params})
+      {s, for(a <- Health.alerts(s), a.active, a.id =~ "dead", do: {a.id, a.detail})}
+    end
+
+    test "channels of a convolution, after its normalization, with several inputs" do
+      x = rows(30)
+      model = looks()
+      s = Health.new(model: model, inputs: x)
+
+      assert {s, []} = seen(s, shut(model, x, 0))
+      assert {s, [{"some_dead", detail}]} = seen(s, shut(model, x, 1), 1)
+      assert detail =~ "see 1/4 (25%) output zero on every one of the 30 rows of inputs, and"
+      assert {s, [{"dead", detail}]} = seen(s, shut(model, x, 3, 2), 2)
+      assert detail =~ "see 3/4 (75%), facts 2/4 (50%) output zero"
+      assert {_, []} = seen(s, shut(model, x, 0), 3)
+    end
+
+    test "inputs that the model does not take are said, and other weights are left alone" do
+      x = rows(30)
+      model = looks()
+
+      assert_raise ArgumentError, ~r/inputs: .* has no "table"/, fn ->
+        Health.new(model: model, inputs: Map.delete(x, "table"))
+      end
+
+      assert {_, []} =
+               seen(Health.new(model: model, inputs: x), %{"a" => %{"kernel" => Nx.eye(2)}})
+
+      # No ReLU, or no layers to look into: nothing is computed.
+      smooth =
+        Axon.input("x", shape: {nil, 2}) |> Axon.dense(2) |> Axon.layer_norm() |> Axon.gelu()
+
+      assert %{relus: nil} = Health.new(model: smooth, inputs: x["table"])
+      assert %{relus: nil} = Health.new(model: fn _, x -> x end, inputs: x["table"])
+      assert %{relus: nil} = Health.new(model: model)
+    end
+
+    test "of a large network, some of the rows, and the layers that lost the most" do
+      # 40 x 40 x 64 values a row: 976 rows are 100 million.
+      wide =
+        Axon.input("x", shape: {nil, 40, 40, 1})
+        |> Axon.conv(64, kernel_size: 1, name: "wide", activation: :relu)
+
+      s = Health.new(model: wide, inputs: Nx.broadcast(1.0, {1200, 40, 40, 1}))
+      assert Nx.axis_size(s.samples, 0) == 976 and s.rows == 1200
+
+      few = [%{values: 5_000_000}]
+      assert Tycho.Activations.enough(few, 5000) == 100
+      assert Tycho.Activations.enough(few, 40) == 40
+
+      deep =
+        for i <- 1..7, reduce: Axon.input("x", shape: {nil, 2}) do
+          x -> Axon.dense(x, 4, name: "d#{i}", activation: :relu)
+        end
+
+      deep = Axon.add(deep, Axon.input("y", shape: {nil, 4}))
+      x = %{"x" => Nx.broadcast(1.0, {30, 2}), "y" => Nx.broadcast(1.0, {30, 4})}
+      {init, _} = Axon.build(deep, seed: 0)
+      params = init.(Tycho.Predict.template(x), Axon.ModelState.empty()).data
+      params = Map.new(params, fn {n, p} -> {n, %{p | "bias" => Nx.broadcast(-99.0, {4})}} end)
+      s = Health.new(model: deep, inputs: x)
+      assert {_, [{"dead", detail}]} = seen(%{s | rows: 90}, params)
+      assert detail =~ "d4 4/4 (100%) and 3 more layers output zero"
+      assert detail =~ "30 rows of inputs (evenly spaced, of the 90 given), and no longer"
+    end
+  end
+
   test "vanishing relative to the layer that gets the most gradient" do
     grads = fn first ->
       %{

@@ -23,7 +23,7 @@ defmodule Tycho.Inputs do
 
       takes != nil and length(takes) > 1 ->
         raise ArgumentError,
-              "#{name}: the model has #{length(takes)} inputs (#{names(takes)}): give a map " <>
+              "#{of(name)}: the model has #{length(takes)} inputs (#{names(takes)}): give a map " <>
                 "with a tensor for each, %{#{inspect(hd(takes).name)} => ..., ...}"
 
       true ->
@@ -53,7 +53,7 @@ defmodule Tycho.Inputs do
 
       _ ->
         raise ArgumentError,
-              "#{name}: the model has one input, got a map of #{map_size(x)} (#{names(x)})"
+              "#{of(name)}: the model has one input, got a map of #{map_size(x)} (#{names(x)})"
     end
   end
 
@@ -67,21 +67,21 @@ defmodule Tycho.Inputs do
       do:
         raise(
           ArgumentError,
-          "#{name}: the model takes #{names(takes)}, and the map has no #{names(missing)} " <>
+          "#{of(name)}: the model takes #{names(takes)}, and the map has no #{names(missing)} " <>
             "(it has #{names(x)})"
         )
 
     given =
       for %{name: n, shape: shape} <- takes, is_map_key(x, n), into: %{} do
-        t = Args.tensor!(x[n], "#{name}: #{inspect(n)}")
-        shape!(t, shape, "#{name}: #{inspect(n)}")
+        t = Args.tensor!(x[n], "#{of(name)}: #{inspect(n)}")
+        shape!(t, shape, "#{of(name)}: #{inspect(n)}")
         {n, t}
       end
 
     [{first, t} | rest] = Map.to_list(given)
 
     for {n, other} <- rest,
-        do: Args.same_rows!(t, other, {"#{name}: #{inspect(first)}", inspect(n)})
+        do: Args.same_rows!(t, other, {"#{of(name)}: #{inspect(first)}", inspect(n)})
 
     if length(takes) == 1, do: t, else: given
   end
@@ -110,6 +110,9 @@ defmodule Tycho.Inputs do
 
     :ok
   end
+
+  # ("x" or an option, "inputs:".)
+  defp of(name), do: String.trim_trailing(name, ":")
 
   defp names(x) when is_map(x), do: x |> Map.keys() |> Enum.map_join(", ", &inspect/1)
   defp names(list), do: Enum.map_join(list, ", ", &inspect(&1.name))

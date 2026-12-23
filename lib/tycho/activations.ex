@@ -14,6 +14,9 @@ defmodule Tycho.Activations do
   @batch 1024
   # Of the outputs of all the layers at once: 128 MB in f32.
   @most 32_000_000
+  # And of all the rows, at every epoch: about 0.2 s for a small network on a CPU.
+  @enough 100_000_000
+  @norms ~w(batch_norm layer_norm group_norm instance_norm rms_norm)a
   @sample 1024
   @zero 1.0e-6
 
@@ -46,22 +49,25 @@ defmodule Tycho.Activations do
 
   @doc """
   The same for any Axon model, of its layers with a kernel (dense, convolution, embedding...)
-  that give one tensor: `{[%{name, activation}], fn params, x -> summary end}`. An activation
-  right after a layer is part of it, and its output what is measured (`activation` is `nil`
-  without one). The units of a convolution are its channels, and a layer applied to each
-  position of a row (each word) counts every position. `x` gives the shapes.
+  that give one tensor: `{[%{name, activation, values}], fn params, x -> summary end}`, with
+  `nil` for the function when there are none. An activation right after a layer, or after its
+  normalization, is part of it, and its output what is measured (`activation` is `nil` without
+  one). The units of a convolution are its channels, and a layer applied to each position of a
+  row (each word) counts every position. `x` gives the shapes, and `values` is how many
+  numbers a row has there. `only`: the layers with one of these activations.
   """
-  def graph(model, x) do
+  def graph(model, x, only \\ nil) do
     nodes = Topology.named_nodes(model)
-    followed = Embeddings.activated(nodes)
+    followed = followed(nodes)
 
     found =
-      for n <- nodes, kernel?(model.nodes[n.id]) do
-        after_it = followed[n.id]
-
+      for n <- nodes,
+          kernel?(model.nodes[n.id]),
+          {after_it, activation} = named(followed[n.id]),
+          only == nil or activation in only do
         %{
           name: n.name,
-          activation: after_it && to_string(after_it.op),
+          activation: activation,
           first: Keyword.get(n.opts || [], :channels) == :first,
           gives: (after_it || n).id
         }
@@ -74,15 +80,38 @@ defmodule Tycho.Activations do
         do: %{},
         else: gathered |> Axon.get_output_shape(Predict.template(x)) |> collect.()
 
-    layers = Enum.filter(found, &is_struct(shapes[&1.gives], Nx.Tensor))
-    {layers, if(layers != [], do: measuring(model, layers, shapes))}
+    layers =
+      for %{gives: id} = l <- found,
+          is_struct(shapes[id], Nx.Tensor),
+          do: Map.put(l, :values, Nx.size(shapes[id]))
+
+    {layers, if(layers != [], do: measuring(model, layers))}
   end
 
-  defp measuring(model, layers, shapes) do
+  defp named(nil), do: {nil, nil}
+  defp named(node), do: {node, to_string(node.op)}
+
+  # The activation after each layer, straight or through normalizations: `%{id => node}`.
+  defp followed(nodes) do
+    activated = Embeddings.activated(nodes)
+
+    # (Parents first: from the last to the first, what follows a normalization is known.)
+    nodes
+    |> Enum.reverse()
+    |> Enum.filter(&(&1.op in @norms))
+    |> Enum.reduce(activated, fn norm, followed ->
+      with %{} = after_it <- followed[norm.id],
+           [parent | _] = norm.parents,
+           1 <- Enum.count(nodes, &(parent in &1.parents)),
+           do: Map.put_new(followed, parent, after_it),
+           else: (_ -> followed)
+    end)
+  end
+
+  defp measuring(model, layers) do
     {gathered, collect} = gather(model, layers)
     {_init, predict} = Axon.build(gathered, mode: :inference)
-    a_row = layers |> Enum.map(&Nx.size(shapes[&1.gives])) |> Enum.sum()
-    size = @most |> div(a_row) |> max(1) |> min(@batch)
+    size = @most |> div(a_row(layers)) |> max(1) |> min(@batch)
 
     fn params, x ->
       state = Predict.model_state(params)
@@ -95,6 +124,14 @@ defmodule Tycho.Activations do
       summarize(layers, forward, x, size)
     end
   end
+
+  defp a_row(layers), do: layers |> Enum.map(& &1.values) |> Enum.sum()
+
+  @doc """
+  How many of `rows` to look at at every epoch: all of them, unless the layers of a large
+  network would give too much. Never less than 100.
+  """
+  def enough(layers, rows), do: min(rows, max(100, div(@enough, a_row(layers))))
 
   defp gather(model, layers),
     do: Topology.gather(model, layers |> Enum.map(&{&1.gives, &1.gives}) |> Enum.uniq())

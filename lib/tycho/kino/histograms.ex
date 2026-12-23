@@ -18,7 +18,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         `:gradients`): histogram and norm, with a warning when they vanish (as `Tycho.Health`
         counts it: practically zero, or over 10,000 times below the layer that gets the most);
       * **activations** (with `:inputs`): histogram of what the layer gives on those inputs,
-        after the activation that follows it, with the count of **dead** units (a ReLU that
+        after the activation that follows it (or its normalization), with the count of **dead** units (a ReLU that
         is zero on all of them) and **saturated** ones (tanh or sigmoid stuck at the extremes
         in 95% of what they give), and on how many rows. The units of a convolution are its
         channels: one is dead when it is zero all over every image.
@@ -187,7 +187,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       do: if(Nx.rank(x) >= 2, do: div(Nx.size(x), max(1, Nx.axis_size(x, 0))))
 
     defp rows!(nil, _x), do: @samples
-    defp rows!(:all, x), do: Nx.axis_size(x, 0)
+    defp rows!(:all, x), do: Inputs.rows(x)
     defp rows!(n, _x) when is_integer(n) and n > 0, do: n
 
     defp rows!(other, _x),

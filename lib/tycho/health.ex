@@ -75,10 +75,13 @@ defmodule Tycho.Health do
     * `:loss`: name of the loss measurement (default `"loss"`). Networks trained against each
       other, as in a GAN, have a loss each that rises when the other gets better: do not
       name one of them here, as a healthy training would look stuck or diverging;
-    * `:model` and `:inputs`: a dense-chain model (or topology) and an `{n, features}`
-      tensor of inputs to check dead ReLU neurons on every epoch. All its rows are used,
-      and the alert says how many: on few, a neuron that rarely fires looks dead, and under
-      20 rows it is never more than a note;
+    * `:model` and `:inputs`: an Axon model (or a topology) and what it takes, a tensor with a
+      row per example or, with several inputs, the map Axon takes, to check on every epoch the
+      layers with a ReLU right after them, or after their normalization. The units of a
+      convolution are its channels: one is dead when it is zero all over every image. All the
+      rows are used, and of a large network as many as give 100 million values (100 at least).
+      The alert says how many: on few, a neuron that rarely fires looks dead, and under 20
+      rows it is never more than a note;
     * `:dead`: the share of a layer that must be dead for the `dead` warning (default
       0.5). From half of that share, a lighter `some_dead` note;
     * `:group`: how alerts name many layers: `:auto` (default: by block beyond 16
@@ -86,12 +89,6 @@ defmodule Tycho.Health do
   """
   def new(opts \\ []) do
     Tycho.Args.options!(opts, ~w(loss model inputs dead group)a, "Tycho.Health.new/1")
-
-    topology =
-      case opts[:model] && Tycho.Topology.try_from(opts[:model]) do
-        {:ok, t} -> t
-        _ -> nil
-      end
 
     dead = Keyword.get(opts, :dead, 0.5)
 
@@ -106,8 +103,10 @@ defmodule Tycho.Health do
       loss: to_string(opts[:loss] || "loss"),
       dead: dead,
       group: Keyword.get(opts, :group, :auto),
-      topology: topology,
-      samples: topology && inputs!(topology, opts[:inputs]),
+      # The layers with a ReLU, `fn params, x -> one summary each end`, and the rows.
+      relus: nil,
+      samples: nil,
+      rows: nil,
       window: [],
       first: [],
       start: nil,
@@ -138,9 +137,37 @@ defmodule Tycho.Health do
       alerts: %{},
       checks: 0
     }
+    |> watch(opts[:model], opts[:inputs])
   end
 
-  defp inputs!(_topology, nil), do: nil
+  defp watch(state, model, inputs) when model == nil or inputs == nil, do: state
+
+  defp watch(state, model, inputs) do
+    case Tycho.Topology.try_from(model) do
+      {:ok, topology} ->
+        x = inputs!(topology, inputs)
+        measure = &Tycho.Activations.summarize(topology, &1, &2)
+        %{state | relus: {topology.layers, measure}, samples: x, rows: Nx.axis_size(x, 0)}
+
+      :error when is_struct(model) ->
+        x = Tycho.Inputs.inputs!(inputs, model, "inputs:")
+        Tycho.Predict.check_input!(model, x)
+
+        case Tycho.Activations.graph(model, x, ~w(relu relu6)) do
+          {_none, nil} ->
+            state
+
+          {layers, _} = relus ->
+            rows = Tycho.Inputs.rows(x)
+            {x, [], _} = Tycho.Inputs.sample(x, [], Tycho.Activations.enough(layers, rows))
+            %{state | relus: relus, samples: x, rows: rows}
+        end
+
+      # A function, or a recording: they have no layers to compute.
+      :error ->
+        state
+    end
+  end
 
   defp inputs!(topology, inputs) do
     x =
@@ -1417,31 +1444,37 @@ defmodule Tycho.Health do
     end
   end
 
-  defp dead(%{topology: nil} = state, _, _), do: state
-  defp dead(%{samples: nil} = state, _, _), do: state
+  defp dead(%{relus: nil} = state, _, _), do: state
   defp dead(state, nil, _), do: state
 
-  defp dead(state, params, where) do
+  defp dead(%{relus: {layers, measure}} = state, params, where) do
     found =
-      state.topology
-      |> Tycho.Activations.summarize(params, state.samples)
-      |> Enum.zip(state.topology.layers)
+      params
+      |> measure.(state.samples)
+      |> Enum.zip(layers)
       |> Enum.map(fn {a, %{name: name}} -> {length(a.dead) / a.units, name, a} end)
       |> Enum.filter(fn {share, _, _} -> share > 0 and share >= state.dead / 2 end)
 
-    detail =
-      Enum.map_join(found, ", ", fn {share, name, a} ->
-        "#{name} #{length(a.dead)}/#{a.units} (#{round(100 * share)}%)"
-      end)
+    # Of many, those that lost the most.
+    {told, rest} =
+      if length(found) > 5,
+        do: found |> Enum.sort_by(&elem(&1, 0), :desc) |> Enum.split(4),
+        else: {found, []}
 
-    rows = Nx.axis_size(state.samples, 0)
+    detail =
+      Enum.map_join(told, ", ", fn {share, name, a} ->
+        "#{name} #{length(a.dead)}/#{a.units} (#{round(100 * share)}%)"
+      end) <> if(rest == [], do: "", else: " and #{length(rest)} more layers")
+
+    rows = Tycho.Inputs.rows(state.samples)
+    of = if rows < state.rows, do: " (evenly spaced, of the #{state.rows} given)", else: ""
 
     zero =
       if rows < @few,
         do:
           "output zero on #{if rows == 1, do: "the only row", else: "all the #{rows} rows"} of inputs. Those are few: a neuron that fires now and then looks dead on them. Give more to tell.",
         else:
-          "output zero on every one of the #{rows} rows of inputs, and no longer learn from them."
+          "output zero on every one of the #{rows} rows of inputs#{of}, and no longer learn from them."
 
     cond do
       found == [] ->
@@ -1475,7 +1508,8 @@ defmodule Tycho.Health do
         )
     end
   rescue
-    ArgumentError -> state
+    # The weights of another model.
+    _ -> state
   end
 
   ## Alerts
