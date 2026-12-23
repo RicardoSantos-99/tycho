@@ -137,6 +137,19 @@ defmodule Tycho.Slices do
       (`not_confirmed`);
     * nothing that stands out (`even`).
 
+  Each is a map with its `id` (above), its `level` (`"info"` or `"warning"`), a `title`, a
+  `detail` with the numbers and, in most, a `hint` of what to do:
+
+      for f <- Tycho.Slices.find(predictions, y, x, features: names).findings,
+          do: IO.puts([f.level, ": ", f.title, ". ", f.detail])
+
+      # warning: The errors concentrate where age < 0.275. 100 examples (25.0%): error rate
+      # 73.0% against 18.3% overall (4.0×).
+
+  Next to them, `found` has every slice found, the worst first: its `text`, the `rows` in it
+  (their places in `x`), their `count` and `share`, their `error`, the `overall` one and the
+  `lift`, how many times the one is the other.
+
   ## Options
 
   Of `track/4`, `find/4` and `Tycho.Kino.Slices.new/4`: `:by`, `:features` (the
