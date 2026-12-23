@@ -1033,6 +1033,31 @@ defmodule Tycho.Kino.SlicesTest do
     Tycho.stop(:slices_signed)
   end
 
+  # With 81 columns there are 100,000 slices to try, and judging all that stand out took longer
+  # than the epoch.
+  test "only the slices that may be picked are judged" do
+    # Columns that go together: where one is high the error is, and so in hundreds of slices.
+    {base, key} = Nx.Random.normal(Nx.Random.key(3), shape: {600, 1})
+    {noise, key} = Nx.Random.normal(key, shape: {600, 12})
+    {e, _} = Nx.Random.normal(key, shape: {600})
+    x = Nx.add(base, Nx.multiply(0.5, noise))
+    bad = Nx.greater(base[[.., 0]], 0.8)
+    errors = Nx.add(Nx.abs(e), Nx.multiply(3, bad)) |> Nx.to_flat_list()
+    setup = Tycho.Slices.setup!(x, {:errors, errors}, [], "test")
+    assert Tycho.Slices.tried(setup) > 1000
+
+    Code.ensure_loaded!(Tycho.Permutation)
+    judged = {Tycho.Permutation, :rows_z, 4}
+    :erlang.trace_pattern(judged, true, [:call_count])
+    found = Tycho.Slices.discover(errors, setup)
+    {:call_count, n} = :erlang.trace_info(judged, :call_count)
+    :erlang.trace_pattern(judged, false, [:call_count])
+
+    assert [_ | _] = found
+    # (174 when every one that stands out was judged.)
+    assert n < 60
+  end
+
   test "a prediction that is not a number has no error, and it is said" do
     p = Nx.tensor([[0.9, 0.1], [:nan, 0.5], [0.2, 0.8]], type: :f32)
     assert Tycho.Slices.errors(:classification, p, [0, 0, 0]) == [0.0, nil, 1.0]

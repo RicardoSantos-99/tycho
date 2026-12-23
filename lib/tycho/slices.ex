@@ -1274,11 +1274,21 @@ defmodule Tycho.Slices do
       singles = Enum.map(setup.candidates, &Map.merge(&1, stats.(&1.rows)))
       bound = bound(setup)
 
-      # The slice with its z, or nil when it is not one to keep. The z comes last: with
-      # units it costs more than the rest.
-      judge = fn s ->
-        with true <- worth_telling?(s, scale, setup),
-             z = z(s.count, s.error, fn -> Enum.map(s.rows, &{&1, elem(errs, &1)}) end, scale),
+      z_of = fn s ->
+        z(s.count, s.error, fn -> Enum.map(s.rows, &{&1, elem(errs, &1)}) end, scale)
+      end
+
+      # The slice with its z, or nil when it is not one to keep: it must stand out, and still
+      # do it in `rest`, without the rows of those picked before it. The z comes last, as it
+      # costs far more than the rest: 81 columns make 100,000 slices, and once enough of the
+      # largest are picked the others need none.
+      judge = fn s, rest ->
+        with true <- rest != [],
+             left = if(length(rest) == s.count, do: s, else: stats.(rest)),
+             true <- worth_telling?(left, scale, setup),
+             z = z_of.(left),
+             true <- z >= bound,
+             z = if(left == s, do: z, else: z_of.(s)),
              true <- z >= bound do
           Map.put(s, :z, z)
         else
@@ -1301,10 +1311,9 @@ defmodule Tycho.Slices do
       singles = Enum.map(singles, &Map.merge(&1, %{conditions: [&1.text], members: [&1.member]}))
 
       (singles ++ pairs)
-      |> Enum.map(judge)
-      |> Enum.reject(&is_nil/1)
+      |> Enum.filter(&worth_telling?(&1, scale, setup))
       |> Enum.sort_by(&(-&1.count * (&1.error - mu)))
-      |> pick(setup.top, [], MapSet.new(), &(&1 |> stats.() |> judge.()))
+      |> pick(setup.top, [], Tuple.duplicate(false, tuple_size(errs)), judge)
       |> confirm(errs, stats, setup)
       |> Enum.map(fn s ->
         s
@@ -1406,13 +1415,22 @@ defmodule Tycho.Slices do
   defp pick(_, 0, picked, _, _), do: Enum.reverse(picked)
   defp pick([], _, picked, _, _), do: Enum.reverse(picked)
 
-  defp pick([s | rest], left, picked, covered, still_bad?) do
-    others = Enum.reject(s.rows, &MapSet.member?(covered, &1))
+  defp pick([s | rest], left, picked, covered, judge) do
+    case judge.(s, Enum.reject(s.rows, &elem(covered, &1))) do
+      nil ->
+        pick(rest, left, picked, covered, judge)
 
-    if others != [] and still_bad?.(others),
-      do:
-        pick(rest, left - 1, [s | picked], MapSet.union(covered, MapSet.new(s.rows)), still_bad?),
-      else: pick(rest, left, picked, covered, still_bad?)
+      s ->
+        here = MapSet.new(s.rows)
+
+        covered =
+          covered
+          |> Tuple.to_list()
+          |> Enum.with_index(&(&1 or MapSet.member?(here, &2)))
+          |> List.to_tuple()
+
+        pick(rest, left - 1, [s | picked], covered, judge)
+    end
   end
 
   @doc false

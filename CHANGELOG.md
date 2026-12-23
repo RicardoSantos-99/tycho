@@ -57,6 +57,9 @@
 * **`Tycho.Data.check/3` notices a 0 that is no measure**: a blood pressure, a cholesterol, of 0 in a
   column where nothing is near it and the others are far. It is a note, as it may be a real 0; the
   0 of a house without a garage is not told.
+* **Slices is up to 29 times faster when the answer is a number** and there are many columns. With
+  3,060 rows of 81 columns it took 19 seconds at each epoch, 86 with `group:`, and was still behind
+  long after the training had ended. It takes under 3, and finds the same slices.
 * **Slices warned of the ends of a target.** For a rating of 1 to 5, "Served worst by target: 1" was a
   warning for any model: one that says all that can be known has its largest errors there too. It and
   a value of the target that got worse are now notes, with what they mean.
