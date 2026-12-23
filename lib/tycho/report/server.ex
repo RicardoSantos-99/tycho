@@ -216,7 +216,7 @@ defmodule Tycho.Report.Server do
              name: name,
              version: s.version + 1,
              error: nil,
-             order: if(on, do: s.order),
+             order: if(on, do: held(s.order, run.paused)),
              rate: if(on, do: asked(s.rate, run.learning_rate))
          }}
 
@@ -240,6 +240,11 @@ defmodule Tycho.Report.Server do
   end
 
   defp asked(rate, _lr), do: rate
+
+  # Paused by somebody else: the recording says so, and says when it goes on.
+  defp held(nil, true), do: {:pause, :told}
+  defp held({:pause, :told}, false), do: nil
+  defp held(order, _paused), do: order
 
   defp same?(run, before),
     do: before == nil or {run.file, run.name} == {before.file, before.name}
@@ -304,8 +309,9 @@ defmodule Tycho.Report.Server do
     now() - at >= max(@every, share * took)
   end
 
-  defp resumed(%{order: {:pause, asked}} = s, at) when at > asked + @resumed,
-    do: %{s | order: nil}
+  defp resumed(%{order: {:pause, asked}} = s, at)
+       when is_integer(asked) and at > asked + @resumed,
+       do: %{s | order: nil}
 
   defp resumed(s, _at), do: s
 
@@ -340,7 +346,8 @@ defmodule Tycho.Report.Server do
       status: to_string(run.status),
       epoch: last && last.epoch + 1,
       epochs: run.epochs_planned,
-      learning_rate: run.learning_rate
+      learning_rate: run.learning_rate,
+      paused: run.paused
     }
   end
 

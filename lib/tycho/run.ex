@@ -23,6 +23,7 @@ defmodule Tycho.Run do
     * `:hyperparams`: given to `Tycho.Axon.attach/2` or `Tycho.record/2`;
     * `:learning_rate`: of a training that lets it be changed (`Tycho.Control.change/2`), the
       last one it was given;
+    * `:paused`: whether the last it said is that it is paused;
     * `:metrics`: the last epoch's metrics; `:best`: per metric, `{value, epoch}` of the
       best epoch (lowest or highest, as `:modes` and then the metric's name say: see
       `Tycho.better?/4`);
@@ -77,6 +78,7 @@ defmodule Tycho.Run do
     :git,
     :note,
     :forked_from,
+    paused: false,
     parts: [],
     events: 0,
     diverged: %{},
@@ -124,7 +126,7 @@ defmodule Tycho.Run do
   # on from an epoch (a resumed state), the epochs before that one.
   defp again(run, epoch) when is_integer(epoch) and epoch > 0 do
     %{run | history: Enum.filter(run.history, &(is_integer(&1.epoch) and &1.epoch < epoch))}
-    |> Map.drop([:status, :done_epoch])
+    |> Map.drop([:status, :done_epoch, :paused])
   end
 
   defp again(run, _epoch) do
@@ -148,7 +150,7 @@ defmodule Tycho.Run do
       Map.has_key?(meta, :timing) && :timing,
       type == :findings && :findings,
       type == :checkpoint && :checkpoints,
-      type == :change && :changes,
+      (type == :change and Map.get(meta, :change) not in [:pause, :resume]) && :changes,
       Enum.any?(Map.keys(measurements), &String.starts_with?(to_string(&1), "validation_")) &&
         :validation
       | predicted(meta)
@@ -223,6 +225,9 @@ defmodule Tycho.Run do
   defp by_type(run, :change, _values, %{change: :learning_rate} = meta),
     do: rate(run, Map.get(meta, :value))
 
+  defp by_type(run, :change, _values, %{change: change}) when change in [:pause, :resume],
+    do: Map.put(run, :paused, change == :pause)
+
   # Epochs make the history; a run with generations only (Tycho.Genetic without a
   # topology) has its generations instead.
   defp by_type(run, :epoch, {numbers, lost}, meta) do
@@ -244,6 +249,7 @@ defmodule Tycho.Run do
     run
     |> Map.put(:status, Map.get(meta, :status) || :completed)
     |> Map.put(:done_epoch, Map.get(meta, :epoch))
+    |> Map.delete(:paused)
   end
 
   defp by_type(run, _type, _values, _meta), do: run
@@ -292,6 +298,7 @@ defmodule Tycho.Run do
          modes: Map.get(run, :modes, %{}),
          params: Map.get(run, :params),
          learning_rate: Map.get(run, :learning_rate),
+         paused: Map.get(run, :paused, false),
          forked_from: Map.get(run, :forked_from),
          history: history,
          has: run.has |> MapSet.to_list() |> Enum.sort()

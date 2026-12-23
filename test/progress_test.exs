@@ -184,6 +184,63 @@ defmodule Tycho.Kino.ProgressTest do
     Tycho.Control.reset("q")
   end
 
+  test "a training says once that it is held, and once that it goes on" do
+    test = self()
+
+    Tycho.listen(:told, fn _, m -> if m.type == :change, do: send(test, {m.change, m}) end,
+      run: "told"
+    )
+
+    Tycho.Control.request("told", :pause)
+    task = Task.async(fn -> for _ <- 1..3, do: Tycho.Control.check("told") end)
+    assert_receive {:pause, %{run: "told"}}
+    Process.sleep(250)
+    Tycho.Control.request("told", :resume)
+    assert Task.await(task) == [:continue, :continue, :continue]
+    assert_receive {:resume, _}
+    refute_received {_, _}
+
+    # Stopped, its end says it.
+    Tycho.Control.request("told", :pause)
+    task = Task.async(fn -> Tycho.Control.check("told") end)
+    assert_receive {:pause, _}
+    Tycho.Control.request("told", :stop)
+    assert Task.await(task) == :stop
+    refute_received {_, _}
+    Tycho.stop(:told)
+    Tycho.Control.reset("told")
+  end
+
+  test "a pause asked where a followed training runs shows here, and so does its end" do
+    w = Progress.new(id: :asked_there, run: "there")
+    far = &Tycho.relay(%{}, %{type: :change, change: &1, run: "there", epoch: 0, step: 3})
+    Tycho.relay(%{}, %{type: :start, run: "there", epochs: 3})
+    far.(:pause)
+    shown(w, "pause")
+    # Nothing was asked here: that is no reason to take it for going on.
+    Process.sleep(700)
+    shown(w, "pause")
+    far.(:resume)
+    assert shown(w, "run").changes == []
+
+    # Paused here, and resumed there.
+    push_event(w, "control", %{"action" => "pause"})
+    far.(:pause)
+    shown(w, "pause")
+    far.(:resume)
+    shown(w, "run")
+    Process.sleep(700)
+    shown(w, "run")
+
+    # A Stop asked before the training said that it was held.
+    push_event(w, "control", %{"action" => "stop"})
+    far.(:pause)
+    Process.sleep(50)
+    shown(w, "stop")
+    Tycho.stop(:asked_there)
+    Tycho.Control.reset("there")
+  end
+
   test "a breakpoint of a training elsewhere stays, with nothing asked here" do
     w = Progress.new(id: :asked_break, run: "far")
     Tycho.relay(%{}, %{type: :start, run: "far", epochs: 3})

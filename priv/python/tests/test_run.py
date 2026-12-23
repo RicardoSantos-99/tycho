@@ -267,7 +267,8 @@ class DistributedTest(unittest.TestCase):
         self.assertLess(logs[0][-1][1], 120)
         # One event of each, from the first process only.
         changes = [m for (_, _, m) in events(self.path)[1:] if m["type"] == "change"]
-        self.assertEqual([(c["change"], c["value"]) for c in changes], [("learning_rate", 0.02)])
+        self.assertEqual([(c["change"], c.get("value")) for c in changes],
+                         [("learning_rate", 0.02), ("pause", None), ("resume", None)])
         self.assertEqual(events(self.path)[-1][2]["status"], "halted")
 
     def test_at_the_end_of_an_epoch_the_others_wait_for_the_first(self):
@@ -669,6 +670,8 @@ class RunTest(unittest.TestCase):
             ("what_if", "r3", None, "epoch 0 had ended when it was asked"),
             ("adopt", "r4", "learning_rate=0.02, noise=0.5", None),
             ("learning_rate", None, 0.02, None),
+            ("pause", None, None, None),
+            ("resume", None, None, None),
         ])
         # The branches of experiment 2 train with what the training adopted.
         two = sorted({(n, tuple(sorted(c.items()))) for n, c in seen if "what if 2:" in n})
@@ -1004,7 +1007,8 @@ class RunTest(unittest.TestCase):
 
         changes = [m for (_, _, m) in events(self.path)[1:] if m["type"] == "change"]
         self.assertEqual([(c["change"], c.get("value"), c.get("reason")) for c in changes],
-                         [("learning_rate", 0.05, None), ("checkpoint", None, "overfitting")])
+                         [("learning_rate", 0.05, None), ("checkpoint", None, "overfitting"),
+                          ("pause", None, None), ("resume", None, None)])
         self.assertEqual(events(self.path)[-1][2]["status"], "halted")
 
     def test_a_change_it_cannot_make(self):

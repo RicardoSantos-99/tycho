@@ -770,6 +770,7 @@ if Code.ensure_loaded?(Axon) do
         |> Enum.reduce(state, &apply_change(&1, &2, counter, run))
 
       if boundary?, do: send_forks(state, counter, run)
+      Tycho.Control.tell(name, %{epoch: state.epoch, step: at_step(state, counter)})
 
       case Tycho.Control.status(name) do
         :run ->

@@ -23,7 +23,9 @@ defmodule Tycho.Control do
   are the same run. Two trainings at the same time with the same name (or both without
   one) are one run here: a Stop stops both.
 
-  A training followed from another machine (`Tycho.Remote`) gets the requests too.
+  A training followed from another machine (`Tycho.Remote`) gets the requests too, and says
+  when it is held and when it goes on (a `:change` event, `:pause` and then `:resume`): a pause
+  asked where it trains shows where it is followed.
 
   ## Changes
 
@@ -177,6 +179,7 @@ defmodule Tycho.Control do
     :persistent_term.erase(key(run))
     :persistent_term.erase(changes_key(run))
     Process.delete({__MODULE__, :taken, key(run)})
+    Process.delete({__MODULE__, :told, key(run)})
     :ok
   end
 
@@ -184,7 +187,13 @@ defmodule Tycho.Control do
   Called by the training loop: returns `:stop` if a stop was requested, `:continue`
   otherwise. While the run is paused, it blocks until it is resumed or stopped.
   """
-  def check(run) do
+  def check(run), do: check(run, %{})
+
+  @doc false
+  # `about`: where the training is, for the events that say it is held.
+  def check(run, about) do
+    tell(run, about)
+
     case status(run) do
       :run ->
         :continue
@@ -194,9 +203,35 @@ defmodule Tycho.Control do
 
       :pause ->
         hold(@poll)
-        check(run)
+        check(run, about)
     end
   end
+
+  @doc false
+  # Called by the process that trains, each time it looks at what was asked: once as a pause
+  # holds it, and once as it goes on, an event says so. (Stopped, its `:done` does.)
+  def tell(run, about) do
+    told = {__MODULE__, :told, key(run)}
+
+    case {status(run), Process.get(told)} do
+      {:pause, nil} ->
+        Process.put(told, true)
+        held(run, about, :pause)
+
+      {:run, true} ->
+        Process.delete(told)
+        held(run, about, :resume)
+
+      {:stop, true} ->
+        Process.delete(told)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp held(run, about, change),
+    do: Tycho.emit(%{}, Map.merge(about, %{type: :change, change: change, run: run}))
 
   @doc false
   # A moment of a paused training. How long it was paused goes with its next epoch event

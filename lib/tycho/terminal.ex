@@ -385,6 +385,8 @@ defmodule Tycho.Terminal do
   defp change_text(%{change: :fork, variants: variants}) when is_list(variants),
     do: "forked into #{length(variants)} branch#{if length(variants) == 1, do: "", else: "es"}"
 
+  defp change_text(%{change: :pause}), do: "paused"
+  defp change_text(%{change: :resume}), do: "resumed"
   defp change_text(_), do: nil
 
   # A learning rate in its shortest form, to six digits: 0.001, 0.0005, 1.0e-5, and 7.29e-5

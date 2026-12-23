@@ -69,6 +69,9 @@ node, and 20 steps of 15 ms later through the file.
 A request goes only to the runs a follower has brought here: pausing a training of the
 notebook's own node does not pause one with the same name on the GPU box.
 
+The training says when it is held and when it goes on: a pause asked on its own machine, or by
+somebody else who follows it, shows in `Tycho.Kino.Progress` here too.
+
 ## Two machines, or a run with the same name as one here
 
 `:as` renames a followed run here, and the requests for the new name go to the original:

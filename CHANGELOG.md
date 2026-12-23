@@ -59,6 +59,11 @@
   `Tycho.Health`, and a warning in the log as the training starts: Axon up to 0.9 forgets the
   `sparse: true` of `categorical_cross_entropy` when the model ends in a softmax, and the model
   learns to answer all the classes alike, with no error raised.
+* **A pause shows wherever the training is followed.** Asked on the machine that trains, it did not
+  show to who followed the training from another, nor in the page of `Tycho.Report.serve/2`. The
+  training now sends a `:change` event as it is held (`:pause`) and as it goes on (`:resume`), with
+  Axon, with `Tycho.Loop`, by hand (`Tycho.Control.check/1`) and in Python, and the page in the
+  terminal says it too. `Tycho.Run` has `paused`.
 * **Models of text that answer at each place**, with the targets as indices (`{n, length}`): Health
   compares their accuracy with always giving the most common word. It said nothing of one that
   learned nothing.

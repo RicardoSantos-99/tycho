@@ -817,10 +817,12 @@ class Run:
         else:
             self._poll()
             self._answer()
+            told = self._paused()
             while self.status == "pause":
                 time.sleep(0.1)
                 self._poll(force=True)
                 self._answer()
+            self._goes_on(told)
         waited = time.monotonic() - began
         if waited > 0.05:
             self._held += waited  # told with the next epoch: it is not time of training
@@ -835,11 +837,25 @@ class Run:
         else:
             sync.share(self, self.steps + self._lag)
         self._answer()
+        told = self._paused()
         while self.status == "pause" and self._sync is sync:
             time.sleep(0.1)
             # Paused, they are all at this step.
             sync.share(self, self.steps, force=True)
             self._answer()
+        self._goes_on(told)
+
+    # Whoever follows the training sees that it is held, wherever the pause was asked.
+    # (Stopped, its end says it.)
+    def _paused(self):
+        if self.status != "pause":
+            return False
+        self._change({_A("change"): _A("pause")})
+        return True
+
+    def _goes_on(self, told):
+        if told and not self.stopped:
+            self._change({_A("change"): _A("resume")})
 
     def learning_rate(self):
         """The learning rate of the optimizer given to `start` (its first group)."""

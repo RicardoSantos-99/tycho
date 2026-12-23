@@ -136,6 +136,23 @@ defmodule Tycho.ReportServerTest do
     assert sent == for(a <- [:pause, :resume, :stop], do: {:tycho_control, "sgd", a})
   end
 
+  test "a pause asked elsewhere, and its end, as the recording says them", %{tmp_dir: dir} do
+    path = Path.join(dir, "elsewhere.tycho")
+    recorder = record(path, "elsewhere", 1)
+    {port, _} = serve(path)
+    until(port, &(&1["status"] == "running"))
+    assert %{"order" => nil} = state(port)
+    say = &Tycho.emit(%{}, %{type: :change, change: &1, run: "elsewhere", epoch: 0, step: 1})
+    say.(:pause)
+    until(port, &(&1["order"] == "pause"))
+    say.(:resume)
+    until(port, &(&1["order"] == nil))
+    Recorder.stop(recorder)
+    # Its changes are those of the training: a pause is none.
+    assert [%{paused: false, has: has}] = Tycho.Runs.list(path)
+    refute :changes in has
+  end
+
   test "the learning rate, of a training that lets it be changed", %{tmp_dir: dir} do
     path = Path.join(dir, "adam.tycho")
     recorder = record(path, "adam", 1)

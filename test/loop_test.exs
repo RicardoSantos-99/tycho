@@ -647,7 +647,8 @@ defmodule Tycho.LoopTest do
       task = Task.async(fn -> Loop.run(loop("p")) end)
       assert_receive :paused, 5_000
       Process.sleep(120)
-      assert length(events("p")) == 3
+      # A start, two epochs, and that it is held, said once.
+      assert [_, _, _, {:change, _, %{change: :pause, epoch: 1}}] = events("p")
       Control.change("p", {:learning_rate, 0.2})
       assert_receive {:change, "p", _, %{value: 0.2, epoch: 1}}, 5_000
 
@@ -664,6 +665,8 @@ defmodule Tycho.LoopTest do
       Control.request("p", :resume)
       assert Task.await(task).seen == 6
       assert_receive {:held, held} when held > 0.1
+
+      assert [%{epoch: 1}] = for({:change, _, %{change: :resume} = m} <- events("p"), do: m)
       Tycho.stop(:held)
       Tycho.stop(:pause_at)
       [_, b] = Fork.branches(fork)

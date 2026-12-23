@@ -422,7 +422,7 @@ defmodule Tycho.Loop do
     end
 
     asked = now()
-    answer = Control.check(run.name)
+    answer = Control.check(run.name, %{epoch: run.epoch, step: step})
     go_on = now()
     # A pause is time of nothing.
     :counters.add(c, @epoch_start, go_on - asked)
@@ -877,6 +877,7 @@ defmodule Tycho.Loop do
       |> Enum.reduce({c, state}, &apply_change(&1, &2, epoch))
 
     c = send_forks(c, state, epoch)
+    Control.tell(c.loop.run, %{epoch: epoch, step: :counters.get(c.counter, 1)})
 
     case Control.status(c.loop.run) do
       :run ->

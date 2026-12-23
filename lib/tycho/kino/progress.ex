@@ -12,7 +12,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     holds the training until resumed). For a hand-written loop, call
     `Tycho.Control.check/1` in it. A pause or a stop asked elsewhere (another panel,
     `Tycho.Control.request/2`, an action of `Tycho.Diagnosis`) shows here too, within half
-    a second. The elapsed time counts the time paused; the steps per second do not.
+    a second; of a training followed from another machine, a pause asked there. The elapsed time counts the time paused; the steps per second do not.
 
     With `Tycho.Axon.attach/2` it also changes the training while it runs (see
     `Tycho.Control.change/2`): a slider for the **learning rate** (for an optimizer
@@ -189,6 +189,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp event(state, t, measurements, meta) do
       case meta do
+        # Held, or going on again: said by the training itself, wherever it was asked. A Stop
+        # asked meanwhile is what comes next.
+        %{type: :change, change: change} = m when change in [:pause, :resume] ->
+          cond do
+            state.control == "stop" -> state
+            change == :pause -> control(%{state | asked: m.asked}, "pause")
+            true -> control(%{state | asked: m.asked}, "run")
+          end
+
         %{type: :change} = m ->
           state =
             case m do
@@ -460,8 +469,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       {:noreply, ctx |> assign(state: state) |> ask_later()}
     end
 
-    # No event says that a run was paused or stopped, as the training may be anywhere in an
-    # epoch: it is read here, while it trains.
+    # The training says that it is held only once it looks (at its next step), and that it will
+    # stop, never: what was asked of it is read here, while it trains.
     defp ask_later(%{assigns: %{asking: false, state: %{status: "running"}}} = ctx) do
       Process.send_after(self(), :asked, @asked_every)
       assign(ctx, asking: true)

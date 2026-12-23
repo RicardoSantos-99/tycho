@@ -322,6 +322,7 @@ defmodule Tycho.Runs do
       steps: summary.steps,
       params: summary.params,
       learning_rate: Map.get(summary, :learning_rate),
+      paused: Map.get(summary, :paused, false),
       forked_from: Map.get(summary, :forked_from),
       topology: Map.get(header, :topology),
       architecture: Map.get(header, :architecture),
