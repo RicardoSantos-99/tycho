@@ -448,7 +448,8 @@ defmodule Tycho.SlicesTest do
 
   # `games` of 40 positions: the features and part of the error are the game's, as its
   # positions are alike. With `real?`, the error is 2.5 times larger where a and b are.
-  defp games(seed, games, real? \\ false) do
+  # `shared`: the weight of the game in the error (1 is as much as the position's own).
+  defp games(seed, games, real? \\ false, shared \\ 1.0) do
     :rand.seed(:exsss, {seed, 1, 1})
 
     rows =
@@ -458,7 +459,7 @@ defmodule Tycho.SlicesTest do
           _ <- 1..40 do
         [a, b | _] = x = Enum.map(f, &(&1 + 0.3 * :rand.normal()))
         k = if real? and a > 0.67 and b > 0, do: 2.5, else: 1.0
-        {x, k * abs(e + :rand.normal()), "game #{g}"}
+        {x, k * abs(shared * e + :rand.normal()), "game #{g}"}
       end
 
     [x, y, games] = for i <- 0..2, do: Enum.map(rows, &elem(&1, i))
@@ -466,7 +467,9 @@ defmodule Tycho.SlicesTest do
   end
 
   defp search(seed, count, opts) do
-    {predictions, y, x, games} = games(seed, count, Keyword.get(opts, :real, false))
+    {predictions, y, x, games} =
+      games(seed, count, Keyword.get(opts, :real, false), Keyword.get(opts, :shared, 1.0))
+
     opts = if opts[:group], do: [group: {"game", games}], else: []
 
     Slices.find(predictions, y, x, [task: :regression, by: [], features: ~w(a b c d e f)] ++ opts)
@@ -505,8 +508,22 @@ defmodule Tycho.SlicesTest do
       r = Enum.find_value(1..5, &(search(&1, 60, []) |> then(fn r -> r.found != [] && r end)))
       assert r.group == nil and hd(r.found).units == nil
       detail = Enum.find(r.findings, &(&1.id == "concentrated")).detail
-      assert detail =~ "Errors next to each other in the data are alike (correlation 0."
+      assert detail =~ "Errors next to each other in the data are alike (their mean varies "
       assert detail =~ "say it with group:"
+
+      # A row hardly looks like the next one (a correlation of some 0.1), but forty of them do:
+      # it is chance no less.
+      weak = 1..12 |> Enum.map(&search(&1, 60, shared: 0.65)) |> Enum.filter(&(&1.found != []))
+      told = Enum.count(weak, fn r -> Enum.any?(r.findings, &(&1.detail =~ "with group:")) end)
+      assert length(weak) >= 6 and told >= length(weak) - 1
+
+      # Rows sorted by class, which one of the groups says already: nor is that.
+      errors = for c <- 0..2, _ <- 1..400, do: c + :rand.normal()
+      by = [{"class", for(c <- 0..2, _ <- 1..400, do: c)}]
+      target = List.duplicate(0.0, 1200)
+      x = Nx.iota({1200, 1})
+      sorted = &Slices.find(errors, target, x, task: :regression, metric: :error, by: &1)
+      refute Enum.any?(sorted.(by).findings, &(&1.detail =~ "with group:"))
 
       # Independent rows: nothing is said.
       {x, y, predicted} = planted(1)

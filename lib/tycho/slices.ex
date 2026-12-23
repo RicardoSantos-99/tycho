@@ -1050,8 +1050,10 @@ defmodule Tycho.Slices do
   Also `uncertainty`, one list per grouping of `[standard error, z]` per group: the
   standard error of its mean, and how far it stands above the average in standard
   deviations; with `group:`, both over the rows that go together (see the moduledoc), the
-  standard error `nil` for a group of `:by` with rows from one only. And `alike`: how
-  alike the errors of neighboring rows are (their correlation), without `group:`.
+  standard error `nil` for a group of `:by` with rows from one only. And `alike`,
+  without `group:`: when neighboring rows look as if they went together,
+  `%{size: rows, ratio: r}`, the mean error varying `r` times as much from one block of `size`
+  rows to the next as it would if they were independent; else `nil`.
   """
   def observe(errors, %{groupings: groupings} = setup) do
     if Enum.any?(errors, &is_nil/1) do
@@ -1078,20 +1080,10 @@ defmodule Tycho.Slices do
         groups: stats,
         uncertainty:
           for({g, s} <- Enum.zip(groupings, stats), do: group_uncertainty(g, s, errs, scale)),
-        alike: if(setup[:units] == nil, do: alike(errors, scale))
+        alike: if(setup[:units] == nil, do: Tycho.Alike.blocks(errors, groupings))
       }
     end
   end
-
-  # The correlation between the error of a row and the next one's.
-  defp alike([_, _ | _] = errors, %{mu: mu, sigma: sigma, n: n}) when sigma > 0 do
-    errors
-    |> Enum.zip(tl(errors))
-    |> Enum.reduce(0.0, fn {a, b}, acc -> acc + (a - mu) * (b - mu) end)
-    |> Kernel./((n - 1) * sigma * sigma)
-  end
-
-  defp alike(_, _), do: nil
 
   defp group_uncertainty(_g, stats, _errs, %{units: nil} = scale) do
     for s <- stats do
@@ -1768,19 +1760,16 @@ defmodule Tycho.Slices do
 
   defp units_text(_, _, _), do: ""
 
-  @doc false
   # Nobody said which rows go together, and the errors look as if some did.
-  def alike?(%{alike: r, n: n}), do: is_float(r) and r >= 0.1 and r * :math.sqrt(n) >= 5
-
-  defp alike_text(%{alike: r} = last, setup) do
-    if alike?(last),
-      do:
-        " Errors next to each other in the data are alike (correlation " <>
-          "#{:erlang.float_to_binary(r, decimals: 2)}): if those rows go together (a game, a " <>
-          "patient), say it with group:, or this may be chance" <>
-          if(setup.confirm, do: ", on the rows kept to check too.", else: "."),
-      else: ""
+  defp alike_text(%{alike: %{size: size, ratio: ratio}}, setup) do
+    " Errors next to each other in the data are alike (their mean varies " <>
+      "#{:erlang.float_to_binary(ratio, decimals: 1)} times as much from one block of #{size} " <>
+      "rows to the next as it would if the rows were independent): if those rows go together " <>
+      "(a game, a patient), say it with group:, or this may be chance" <>
+      if(setup.confirm, do: ", on the rows kept to check too.", else: ".")
   end
+
+  defp alike_text(_, _), do: ""
 
   defp even_finding(last, setup) do
     searched =

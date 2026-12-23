@@ -64,6 +64,11 @@
   training now sends a `:change` event as it is held (`:pause`) and as it goes on (`:resume`), with
   Axon, with `Tycho.Loop`, by hand (`Tycho.Control.check/1`) and in Python, and the page in the
   terminal says it too. `Tycho.Run` has `paused`.
+* `Tycho.Slices` warns of rows that go together (a game, a patient) when nobody gave `group:` by
+  whole blocks of rows, as `Tycho.Versus` does. It compared each row with the next one only: of 22
+  slices that chance alone made, with 40 rows to a game, 4 came with the warning, and now all do.
+  In `Tycho.Slices.observe/2`, `alike` is `%{size: rows, ratio: r}` or `nil`, and no longer a
+  correlation.
 * **Models of text that answer at each place**, with the targets as indices (`{n, length}`): Health
   compares their accuracy with always giving the most common word. It said nothing of one that
   learned nothing.

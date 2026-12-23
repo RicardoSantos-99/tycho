@@ -173,8 +173,8 @@ and in 0. When one was planted, it was found in 98 of 100, by its two features i
 
 It takes games to say something about games: with fewer than some 15 of them hardly any
 slice can be told from chance, and the findings say it instead of "no group stands out".
-Without `:group`, when errors next to each other in the data are alike, a slice found comes
-with a warning that it may be this.
+Without `:group`, when blocks of neighboring rows have errors more alike than chance makes
+them, a slice found comes with a warning that it may be this.
 
 ## Does it hold on other examples?
 

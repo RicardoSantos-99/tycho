@@ -394,7 +394,7 @@ defmodule Tycho.Versus do
       }
     }
 
-    alike = if setup.units == nil, do: alike(diffs, setup.groupings)
+    alike = if setup.units == nil, do: Tycho.Alike.blocks(diffs, setup.groupings)
     findings = findings(result, overall, alike, search)
 
     result
@@ -1263,60 +1263,6 @@ defmodule Tycho.Versus do
 
   defp units_text(%{group: nil}, _), do: ""
   defp units_text(%{group: g}, x), do: " (#{g.name}: #{x.units} of #{g.count})"
-
-  # Rows that go together, seen from their order alone: the means of blocks of neighboring
-  # rows vary more than those of independent rows would, by as much as the variance of the
-  # mean is short. Blocks of 2, 4, 8... rows, as long as there are ten of them; the most
-  # telling is kept when it is sure (z of 4, the spread of a variance with the tails of the
-  # differences) and large (the margin 1.2 times too narrow). The groups given with :by are
-  # taken out first: rows sorted by class are not rows that go together. A correlation of
-  # next rows only saw the shortest blocks: with forty rows to a game it missed most of them.
-  defp alike(diffs, groupings) do
-    n = length(diffs)
-    d = apart(diffs, groupings)
-    top = d |> Enum.map(&abs/1) |> Enum.max(fn -> 0.0 end)
-    d = if top > 0, do: d |> Enum.map(&(&1 / top)) |> List.to_tuple(), else: List.to_tuple(d)
-    mu = Enum.sum(Tuple.to_list(d)) / n
-    var = Enum.sum(for x <- Tuple.to_list(d), do: (x - mu) ** 2) / n
-
-    if n >= 20 and var > 0 do
-      excess = Enum.sum(for x <- Tuple.to_list(d), do: (x - mu) ** 4) / n / var ** 2 - 3
-
-      Stream.iterate(2, &(&1 * 2))
-      |> Stream.take_while(&(div(n, &1) >= 10))
-      |> Enum.map(&blocks(d, &1, var, excess))
-      |> Enum.filter(fn %{ratio: r, z: z} -> z >= 4 and r >= 1.44 end)
-      |> Enum.max_by(& &1.z, fn -> nil end)
-    end
-  end
-
-  defp blocks(d, size, var, excess) do
-    k = div(tuple_size(d), size)
-
-    means =
-      for j <- 0..(k - 1) do
-        Enum.sum(for i <- (j * size)..(j * size + size - 1), do: elem(d, i)) / size
-      end
-
-    mean = Enum.sum(means) / k
-    ratio = size * Enum.sum(for m <- means, do: (m - mean) ** 2) / (k - 1) / var
-    spread = :math.sqrt(2 / (k - 1) + max(0.0, excess) / (size * k))
-    %{size: size, ratio: ratio, z: (ratio - 1) / spread}
-  end
-
-  # Each difference less the mean of the rows that share its groups.
-  defp apart(diffs, []), do: diffs
-
-  defp apart(diffs, groupings) do
-    keys = for i <- 0..(length(diffs) - 1), do: Enum.map(groupings, &elem(&1.of, i))
-
-    means =
-      Enum.zip(keys, diffs)
-      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-      |> Map.new(fn {k, v} -> {k, Enum.sum(v) / length(v)} end)
-
-    Enum.zip_with(keys, diffs, &(&2 - means[&1]))
-  end
 
   defp alike_finding(nil), do: []
 
