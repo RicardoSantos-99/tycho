@@ -10,6 +10,14 @@
     were a number. It is refused, with how to look at one label;
   * Labels took the scores of a distance or an error (never below 0, some above 1) for logits, with
     every label answered in every row. It says so. One label may come as `{n}`, as in the others;
+  * the table of Compare had, as the best loss of a run, the lowest of its steps, in bold when it was
+    the lowest of all. That of a few rows is lower the smaller the batches are: between runs with
+    batches of 32 and of 512 rows, the bold was on the worse one in 11 of 18 pairs. The last and the
+    best are now those of the epochs, as in Runs and in the report, and a run in its first epoch is
+    not compared;
+  * Labels, of a model with one class for each row, said to change the softmax and to keep it. It
+    says to keep it;
+  * Health advised a higher learning rate next to a warning that it was too high. It says another;
   * `Tycho.listen/3`, `Tycho.Selection.link/2`, `Tycho.Attention.normalize/2` and the explainers of
     `Tycho.Attribution` ignored an option they do not know. With `rnu: "a"` in place of `run:`,
     every training was heard. They refuse it, as the others do.

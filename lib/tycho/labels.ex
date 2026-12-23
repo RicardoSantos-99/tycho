@@ -517,17 +517,20 @@ defmodule Tycho.Labels do
   def found(%{right: nil}, _suggested, _setup), do: []
 
   def found(seen, suggested, setup) do
+    one = one_class(setup)
+
     [
       no_probabilities(seen),
-      softmax(seen),
+      # With one label in every row a softmax is right, and `one` says so.
+      one == nil && softmax(seen),
       never_said(seen, suggested),
       by_chance(seen),
       always_the_same(seen),
       how_many(seen, setup),
       not_here(seen),
-      one_class(setup)
+      one
     ]
-    |> Enum.reject(&is_nil/1)
+    |> Enum.filter(& &1)
     |> Enum.sort_by(&@levels[&1.level])
   end
 

@@ -13,6 +13,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     chart, in the run's color, a ring on its best epoch, and the table gets its last and best
     values (`val <metric>` columns).
 
+    The last and the best of the table are of the epochs: of a metric reported by step too,
+    what the epoch gave at its end. The loss of a step is that of a few rows, and the lowest of
+    many steps is lower the smaller the batches are, whichever run learned more. A run in its
+    first epoch shows, in gray, what its last step gave, which is not compared with the
+    others. When no run gives the metric by epoch, the columns are the last and the
+    **lowest step** (or highest), and none is in bold.
+
     The controls are over the charts: the axis (by **step**, by **epoch**, or by the
     **time** since each run started, pauses included), the **smoothing** of what is drawn by
     step (the raw curve shows faintly behind) and a **log scale**. By epoch is the fair one

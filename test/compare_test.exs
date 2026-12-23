@@ -141,6 +141,51 @@ defmodule Tycho.Kino.CompareTest do
     Tycho.stop(:test_compare)
   end
 
+  test "the last and the best to compare are of the epochs, not of the steps" do
+    widget = Compare.new(id: :test_compare, metrics: ["loss"])
+
+    # Of small batches, a step has a low loss by chance, and the run is the worse one.
+    give = fn run, epoch, steps, mean ->
+      for {loss, i} <- Enum.with_index(steps, 1),
+          do:
+            Tycho.emit(%{"loss" => loss}, %{
+              type: :step,
+              run: run,
+              epoch: epoch,
+              step: 3 * epoch + i
+            })
+
+      if mean,
+        do:
+          Tycho.emit(%{"loss" => mean}, %{
+            type: :epoch,
+            run: run,
+            epoch: epoch,
+            step: 3 * epoch + 3
+          })
+    end
+
+    give.("small", 0, [0.9, 0.1, 0.8], nil)
+    assert %{final: final, best: %{"loss" => %{value: 0.1}}} = run(widget, "small")
+    assert final == %{}
+
+    Tycho.emit(%{"loss" => 0.6}, %{type: :epoch, run: "small", epoch: 0, step: 3})
+    give.("small", 1, [0.7, 0.05, 0.2], 0.65)
+    give.("large", 0, [0.6, 0.5, 0.55], 0.55)
+    give.("large", 1, [0.5, 0.52, 0.51], 0.51)
+
+    # What Curves shows while it trains is still that of the last step.
+    assert %{last: %{"loss" => 0.2}, final: %{"loss" => 0.65}} = small = run(widget, "small")
+    assert %{value: 0.6, epoch: 1, step: 3} = small.best["loss"]
+    assert %{final: %{"loss" => 0.51}, best: %{"loss" => %{value: 0.51}}} = run(widget, "large")
+
+    # Trained again from the end of its first epoch: the second is not of it any more.
+    Tycho.emit(%{}, %{type: :start, run: "large", resumed: true, epoch: 1, step: 3})
+    give.("large", 1, [0.01], nil)
+    assert %{final: %{"loss" => 0.55}, best: %{"loss" => %{value: 0.55}}} = run(widget, "large")
+    Tycho.stop(:test_compare)
+  end
+
   test "NaN, the direction of each metric, and hyperparameters to six digits" do
     widget = Compare.new(id: :test_compare, metrics: ["loss"])
 

@@ -957,11 +957,11 @@ defmodule Tycho.Health do
 
   defp one_class_hint(%{positions: true}),
     do:
-      "Look at its answers next to the right ones (Tycho.Kino.Samples), and at the overlap (IoU) of each class: the accuracy of all the positions together hides the rare ones. If it hardly finds them: train longer or with a higher learning rate, then give them a weight in the loss."
+      "Look at its answers next to the right ones (Tycho.Kino.Samples), and at the overlap (IoU) of each class: the accuracy of all the positions together hides the rare ones. If it hardly finds them: train longer or with another learning rate, then give them a weight in the loss."
 
   defp one_class_hint(_),
     do:
-      "Look at what it answers for the rare classes (Tycho.Kino.Confusion). If it hardly finds them: train longer or with a higher learning rate, then give them a weight in the loss or resample. The probabilities may already tell them apart, and then another threshold is enough (Tycho.Kino.Threshold)."
+      "Look at what it answers for the rare classes (Tycho.Kino.Confusion). If it hardly finds them: train longer or with another learning rate, then give them a weight in the loss or resample. The probabilities may already tell them apart, and then another threshold is enough (Tycho.Kino.Threshold)."
 
   # Almost all of the loss it started with is gone.
   defp learned?(state, loss) do
@@ -1029,7 +1029,7 @@ defmodule Tycho.Health do
               do:
                 "Usually a learning rate too high for where the training is by now: try one 3 to 10 times lower, or one that goes down along the training.",
               else:
-                "If it is still high: a higher learning rate, a schedule that lowers it later, a bigger model or better features. If validation is fine, it may simply have converged."
+                "If it is still high: another learning rate, a schedule that lowers it later, a bigger model or better features. If validation is fine, it may simply have converged."
             )
           )
 

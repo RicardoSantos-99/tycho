@@ -69,7 +69,9 @@ dashed when there is one, with a ring on its best epoch. The controls are those 
 by epoch is the fair axis between runs with batches of different sizes, and by time between
 models that differ in cost.
 
-The table has the hyperparameters that differ, and each run's last and best values: a
+The table has the hyperparameters that differ, and each run's last and best values, of its
+epochs and not of its steps: the lowest loss of a step is lower the smaller the batches are,
+whichever run learned more. Until its first epoch ends, a run shows its last step in gray. A
 click on a column sorts by it, one on a run picks it out of the others in the charts, and
 its box hides it. Each chart keeps up to `window:` points (5000): past it, the long runs keep
 every other point, their start included, and the short ones all of theirs. For runs already

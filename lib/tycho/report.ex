@@ -660,6 +660,8 @@ defmodule Tycho.Report do
             } catch (e) { return null; }
           });
           w.svgs = el.querySelectorAll("svg").length;
+          // The cells of its tables marked as the best of their column.
+          w.best = [...el.querySelectorAll("td.best")].map(td => td.innerText.trim());
           // The colored marks beside names (legends, tables), as [name, color].
           w.marks = [...el.querySelectorAll('i[style*="background"]')].map(i => [i.parentElement.innerText.trim(), i.style.background]);
           // A drawing or a button wider than its widget: its end is out of sight.

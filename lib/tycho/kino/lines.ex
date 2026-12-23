@@ -125,8 +125,9 @@ defmodule Tycho.Kino.Lines do
       lines: %{},
       last: %{},
       best: %{},
-      # The last epoch that gave each metric, a number or not.
+      # The last epoch that gave each metric, a number or not, and what it was there.
       given: %{},
+      final: %{},
       # What it reports, drawn or not.
       names: MapSet.new(),
       marks: [],
@@ -191,6 +192,7 @@ defmodule Tycho.Kino.Lines do
         epoch: if(known?, do: meta.epoch, else: run.epoch),
         epochs: if(known?, do: min(run.epochs, meta.epoch), else: run.epochs),
         given: if(known?, do: %{}, else: run.given),
+        final: if(known?, do: finals(lines), else: run.final),
         marks: Enum.filter(run.marks, &(not known? or before?(&1, meta)))
     }
 
@@ -206,6 +208,14 @@ defmodule Tycho.Kino.Lines do
   # Whether something was in an epoch that does not come again.
   defp before?(%{epoch: epoch}, meta), do: is_integer(epoch) and epoch <= meta.epoch
 
+  defp finals(lines),
+    do:
+      for(
+        {{:epoch, metric}, {_, [point | _]}} <- lines,
+        into: %{},
+        do: {metric, List.last(point)}
+      )
+
   # The best value, found again if it is of an epoch to come again.
   defp kept_best({metric, best} = kept, run, known?, meta) do
     if known? and not before?(best, meta),
@@ -214,7 +224,7 @@ defmodule Tycho.Kino.Lines do
   end
 
   defp best_of(run, metric) do
-    kind = if is_map_key(run.lines, {:step, metric}), do: :step, else: :epoch
+    kind = if is_map_key(run.final, metric), do: :epoch, else: :step
 
     run
     |> points({kind, metric})
@@ -298,7 +308,8 @@ defmodule Tycho.Kino.Lines do
 
       # NaN and infinity are the last value, and no point of the curve.
       if is_number(v) do
-        run = seen(run, metric, %{value: v, epoch: epoch, step: step, t: t})
+        at = %{value: v, epoch: epoch, step: step, t: t}
+        run = if is_map_key(run.final, metric), do: run, else: seen(run, metric, at)
         draw(state, run, {:step, metric}, [step, t, v])
       else
         {state, run}
@@ -324,14 +335,17 @@ defmodule Tycho.Kino.Lines do
 
     measurements
     |> Enum.reduce({state, run}, fn {metric, v}, {state, run} ->
-      # The last and the best of a metric of the steps are those of its steps.
+      # The last of a metric of the steps is that of its steps. The best is of the epochs,
+      # once one gave it: a step is a few rows, and the lowest of many says who has the
+      # smaller batches, not who learned more.
       own? = not is_map_key(run.lines, {:step, metric})
       run = if own?, do: %{run | last: Map.put(run.last, metric, v)}, else: run
-      run = %{run | given: Map.put(run.given, metric, epoch)}
+      best = if is_map_key(run.final, metric), do: run.best, else: Map.delete(run.best, metric)
+      final = Map.put(run.final, metric, v)
+      run = %{run | given: Map.put(run.given, metric, epoch), final: final, best: best}
 
       if is_number(v) do
-        at = %{value: v, epoch: epoch, step: step, t: t}
-        run = if own?, do: seen(run, metric, at), else: run
+        run = seen(run, metric, %{value: v, epoch: epoch, step: step, t: t})
         draw(state, run, {:epoch, metric}, [epoch, step, t, v])
       else
         {state, run}
@@ -574,6 +588,7 @@ defmodule Tycho.Kino.Lines do
       epoch: run.epoch,
       epochs: run.epochs,
       last: run.last,
+      final: run.final,
       best: run.best,
       directions: Map.new(run.names, &{&1, Tycho.Metric.direction(&1, run.modes)}),
       names: Enum.sort(run.names),

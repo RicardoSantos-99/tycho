@@ -142,7 +142,9 @@ defmodule Tycho.LabelsTest do
       assert hd(Labels.findings(p, y)).id == :softmax
 
       one = Nx.equal(Nx.new_axis(Nx.argmax(z, axis: 1), 1), Nx.iota({1, 4}))
+      # A softmax is right there: not told to change it and to keep it at once.
       assert :one_class in ids(Labels.findings(p, one))
+      refute :softmax in ids(Labels.findings(p, one))
       refute :one_class in ids(Labels.findings(p, y))
     end
 

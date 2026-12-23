@@ -1671,12 +1671,56 @@ defmodule Tycho.BrowserTest do
 
     compare = said.(:compare, "last")
     assert compare =~ ~r/run\s*lr\s*name\s*seed\s*epochs\s*loss \(last\)\s*loss \(best\)/
-    assert compare =~ ~r/a <b> stopped\s*0.01\s*a <b>\s*1\s*4\s*0.025\s*0.025\s*1.2\s*1/
+    # Its loss came by step only, and the other's by epoch: the lowest step is not its best.
+    assert compare =~ ~r/a <b> stopped\s*0.01\s*a <b>\s*1\s*4\s*0.025\s*-\s*1.2\s*1/
     assert compare =~ ~r/loop\s*-\s*-\s*-\s*2\s*0.25\s*0.25\s*0.5\s*0.5/
     assert compare =~ "a <b>, step 21: learning rate 0.01 → 0.001"
     assert said.(:thinned, "last") =~ "a <b>, epoch 3: learning rate 0.01 → 0.001"
     assert said.(:other, "last") =~ ~s|metrics: ["accuracy", "loss"]|
     assert said.(:waiting, "last") =~ "Waiting for a training to start"
+  end
+
+  test "Compare puts in bold the best of the epochs, and never that of a step", %{tmp_dir: dir} do
+    widgets = [
+      ended: K.Compare.new(id: :bold_ended, metrics: ["loss"], runs: ["small", "large", "new"]),
+      steps: K.Compare.new(id: :bold_steps, metrics: ["loss"], runs: ["x", "y"])
+    ]
+
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+
+    steps = fn run, losses ->
+      for {loss, i} <- Enum.with_index(losses, 1),
+          do: Tycho.emit(%{"loss" => loss}, %{type: :step, run: run, epoch: 0, step: i})
+    end
+
+    for {run, losses, mean} <- [
+          {"small", [0.9, 0.1, 0.25], 0.65},
+          {"large", [0.6, 0.5, 0.55], 0.55}
+        ] do
+      steps.(run, losses)
+      Tycho.emit(%{"loss" => mean}, %{type: :epoch, run: run, epoch: 0, step: 3})
+    end
+
+    # In its first epoch, with the lowest loss of all.
+    steps.("new", [0.7, 0.02])
+    # And two that give the loss by step only.
+    steps.("x", [0.9, 0.3])
+    steps.("y", [0.8, 0.4])
+
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+    for id <- [:bold_ended, :bold_steps], do: Tycho.stop(id)
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      ended = result["widgets"]["ended-#{variant}"]
+      assert ended["best"] == ["0.55", "0.55"]
+      assert ended["content"] =~ ~r/small 1 0.65 0.65 large 1 0.55 0.55 new 0 0.02 -/
+      steps = result["widgets"]["steps-#{variant}"]
+      assert steps["best"] == []
+      assert steps["content"] =~ ~r/loss \(last\) loss \(lowest step\) x 0 0.3 0.3 y 0 0.4 0.4/
+    end
   end
 
   test "the group a finding says got worse has its line, not being among the worst",
