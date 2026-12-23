@@ -95,7 +95,8 @@ if Code.ensure_loaded?(Axon) do
     state, which `Axon.Loop.reduce_lr_on_plateau/3` changes too): with one of those, the
     `:start` event carries `:learning_rate` and `Tycho.Kino.Progress` shows a slider.
     With a schedule, or an optimizer of another shape, the change is refused (the
-    `:change` event says why).
+    `:change` event says why). A learning rate that another handler of the loop changes is a
+    `:change` event too, at the next step event or epoch.
 
     Besides `:step` and `:epoch`, the adapter emits `%{type: :start, epochs: n}` when the
     loop starts (with the initial `:params`, unless `params: false`) and
@@ -552,10 +553,16 @@ if Code.ensure_loaded?(Axon) do
               lr -> Map.put(meta, :learning_rate, lr)
             end
 
+          Process.put({__MODULE__, counter, :rate}, meta[:learning_rate])
+
           # The initial weights: where the path of Tycho.Kino.Landscape starts.
           meta = if params?, do: Map.put(meta, :params, params(state.step_state)), else: meta
           Tycho.emit(%{}, meta)
 
+          {:continue, state}
+        end)
+        |> Axon.Loop.handle_event(:epoch_started, fn state ->
+          rate_changed(state, counter, {run, about})
           {:continue, state}
         end)
         |> Axon.Loop.handle_event(
@@ -611,6 +618,19 @@ if Code.ensure_loaded?(Axon) do
     defp scalar(x) when is_number(x), do: x
     defp scalar(_), do: nil
 
+    # Changed by another handler of the loop (`Axon.Loop.reduce_lr_on_plateau/3`), and not as
+    # asked here: told all the same, or the panels would show a rate that is no longer used.
+    defp rate_changed(state, counter, run) do
+      was = Process.get({__MODULE__, counter, :rate})
+      now = was && learning_rate(state.step_state)
+
+      if now && now != was do
+        Process.put({__MODULE__, counter, :rate}, now)
+        change = %{change: :learning_rate, value: now, previous: was}
+        Tycho.emit(%{}, change_meta(state, counter, run, change))
+      end
+    end
+
     defp set_learning_rate(state, lr) do
       %{optimizer_state: opt} = step_state = state.step_state
       %{scale: s} = elem(opt, 0)
@@ -649,6 +669,7 @@ if Code.ensure_loaded?(Axon) do
         lr ->
           new = if kind == :learning_rate, do: x, else: lr * x
           state = set_learning_rate(state, new)
+          Process.put({__MODULE__, counter, :rate}, learning_rate(state.step_state))
 
           Tycho.emit(
             %{},
@@ -951,6 +972,7 @@ if Code.ensure_loaded?(Axon) do
     defp step(state, counter, _every, {run, about}, timing?) do
       began = now()
       at_step(state, counter)
+      rate_changed(state, counter, {run, about})
 
       {metrics, limit} =
         state.metrics
@@ -1209,6 +1231,7 @@ if Code.ensure_loaded?(Axon) do
         state.metrics |> Tycho.to_numbers() |> interval_loss(state, {extras.counter, :epoch})
 
       meta = unread(meta, limit)
+      if metrics == %{} and state.metrics != %{}, do: no_batch(state.epoch, extras.counter)
 
       measured = Map.merge(metrics, validation)
       Process.put({__MODULE__, extras.counter, :measured}, measured)
@@ -1218,6 +1241,21 @@ if Code.ensure_loaded?(Axon) do
       # reduce_lr_on_plateau, checkpoint) can monitor "validation_loss".
       metrics = Map.merge(state.metrics, Map.new(validation, fn {k, v} -> {k, Nx.tensor(v)} end))
       {:continue, %{state | metrics: metrics}}
+    end
+
+    # Said once in a run.
+    defp no_batch(epoch, counter) do
+      if Process.put({__MODULE__, counter, :no_batch}, true) == nil do
+        require Logger
+
+        Logger.warning(
+          "Tycho.Axon: epoch #{epoch + 1} got no batches, so nothing was trained in it and it " <>
+            "has no training metrics (Axon has zeros for them). The data given to " <>
+            "Axon.Loop.run/4 is read again at each epoch: one that gives its batches only " <>
+            "once (a file already read to its end, a process that sent them all) is empty " <>
+            "from the second on."
+        )
+      end
     end
 
     # The names and the rows go with the first ones of a run.
@@ -1248,10 +1286,20 @@ if Code.ensure_loaded?(Axon) do
     def interval_loss(metrics, state, key, wait \\ 0)
 
     def interval_loss(metrics, %{step_state: %{i: i, loss: loss}}, key, wait) do
-      i = Nx.to_number(i)
+      {i, from} = {Nx.to_number(i), Process.get({__MODULE__, key}, {0, 0.0})}
+
+      # With no batch since the last reading there is nothing to say: Axon starts the metrics
+      # of an epoch at zero, and those zeros were measured on nothing.
+      if i > elem(from, 0),
+        do: loss_since(from, metrics, {i, loss}, key, wait),
+        else: {%{}, nil}
+    end
+
+    def interval_loss(metrics, _state, _key, _wait), do: {metrics, nil}
+
+    defp loss_since({i0, total0}, metrics, {i, loss}, key, wait) do
       # A diverged loss is :nan or :infinity: kept as it is, not multiplied.
       total = with l when is_number(l) <- Nx.to_number(loss), do: l * i
-      {i0, total0} = Process.get({__MODULE__, key}, {0, 0.0})
       last = {__MODULE__, key, :last}
 
       read = fn value ->
@@ -1259,7 +1307,7 @@ if Code.ensure_loaded?(Axon) do
         Process.put(last, value)
       end
 
-      if i > i0 and is_number(total) and is_number(total0) do
+      if is_number(total) and is_number(total0) do
         value = (total - total0) / (i - i0)
         noise = rounding(loss) * max(abs(total), abs(total0)) / :math.sqrt(i - i0)
         limit = (1 / @noise + 2) * noise
@@ -1280,11 +1328,11 @@ if Code.ensure_loaded?(Axon) do
         end
       else
         read.(nil)
-        {metrics, nil}
+        # Axon's own "loss" is the mean as of the step before: after the first NaN it is still
+        # a number.
+        {if(is_number(total), do: metrics, else: Map.put(metrics, "loss", total)), nil}
       end
     end
-
-    def interval_loss(metrics, _state, _key, _wait), do: {metrics, nil}
 
     # Two digits of it, upwards.
     defp above(limit) do

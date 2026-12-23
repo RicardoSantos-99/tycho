@@ -217,6 +217,36 @@ defmodule Tycho.TerminalTest do
     refute Enum.at(lines, 4) =~ "ETA"
   end
 
+  test "a training of a name that was there has nothing of the first", %{device: device} do
+    {:ok, _} = Terminal.start(id: :terminal_test, device: device, color: false, progress: false)
+
+    train = fn start, first, losses ->
+      if start, do: Tycho.emit(%{}, Map.merge(%{type: :start, run: "a", epochs: 4}, start))
+
+      for {loss, e} <- Enum.with_index(losses, first),
+          do: Tycho.emit(%{"loss" => loss}, %{type: :epoch, run: "a", epoch: e, step: 4 * e + 4})
+
+      Tycho.emit(%{}, %{type: :done, run: "a"})
+      device |> output() |> String.split("\n", trim: true) |> List.last()
+    end
+
+    assert train.(%{}, 0, [0.9, 0.1, :nan]) =~
+             "best loss 0.1000 (epoch 2) · loss NaN from epoch 3"
+
+    last = train.(%{}, 0, [0.8, 0.5, 0.6])
+    assert last =~ "best loss 0.5000 (epoch 2)"
+    refute last =~ "NaN"
+    # The drawing of the losses starts again too.
+    assert output(device) =~ ~r/epoch 1\/4  loss 0.8000 .  /u
+
+    # One that goes on from an epoch has those before it, and not those it does again.
+    assert train.(%{epoch: 1}, 1, [0.7]) =~ "best loss 0.7000 (epoch 2)"
+    assert train.(%{epoch: 2}, 2, [0.75]) =~ "best loss 0.7000 (epoch 2)"
+
+    # A loop that does not say it starts.
+    assert train.(nil, 0, [0.95, 0.9]) =~ "best loss 0.9000 (epoch 2)"
+  end
+
   test "a resumed run has its bar from its first epoch's end", %{device: device} do
     {:ok, _} = Terminal.start(id: :terminal_test, device: device, color: false, progress: true)
     Tycho.emit(%{}, %{type: :start, run: "resumed", epoch: 4, epochs: 10})

@@ -682,11 +682,11 @@ defmodule Tycho.Health do
       enormous? and match?(%{"diverging" => %{active: true}}, state.alerts) ->
         diverged(state, v, state.start, "100", where)
 
-      enormous? ->
-        %{state | blown: {v, where}}
-
       length(state.first) >= 5 and Enum.all?(last, &(times(state, &1, from) > 5)) ->
         diverged(state, v, from, "5", where)
+
+      enormous? ->
+        %{state | blown: {v, where}}
 
       true ->
         resolve(%{state | blown: nil}, "diverging")

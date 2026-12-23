@@ -171,7 +171,7 @@ defmodule Tycho.Terminal do
   defp event(state, m, meta) do
     name = Map.get(meta, :run)
     now = time(meta)
-    run = Map.get(state.runs, name) || new_run(state.config, now)
+    run = run(state, name, meta, now)
     run = %{run | modes: Map.merge(run.modes, Tycho.Metric.of_event(meta))}
     run = observe_health(run, m, meta)
 
@@ -192,8 +192,55 @@ defmodule Tycho.Terminal do
 
   defp time(_meta), do: System.monotonic_time(:millisecond)
 
+  # The training of that name: another one when it starts again, which has nothing of the
+  # first, or only the epochs before the one it goes on from.
+  defp run(state, name, meta, now) do
+    new = new_run(state.config, now)
+
+    case {state.runs[name], Map.get(meta, :type)} do
+      {nil, _} ->
+        new
+
+      {run, :start} ->
+        # What was found before it starts (in the data) was said.
+        new = %{new | health: run.health, seen: run.seen, announced: true}
+        if Tycho.Kino.Follow.goes_on?(meta), do: goes_on(new, run, meta.epoch), else: new
+
+      {run, type} when type in [:step, :epoch, :generation] ->
+        seen = %{
+          active: not run.ended,
+          started: run.announced,
+          step: run.last_step,
+          epoch: run.epoch
+        }
+
+        at = %{step: meta[:step], epoch: meta[:epoch] || meta[:generation]}
+        if Tycho.Kino.Follow.again?(seen, at), do: new, else: run
+
+      {run, _} ->
+        run
+    end
+  end
+
+  defp goes_on(new, run, from) do
+    history = Enum.filter(run.history, fn {epoch, _} -> is_integer(epoch) and epoch < from end)
+
+    %{
+      new
+      | history: history,
+        losses: for({_, %{"loss" => loss}} <- history, is_number(loss), do: loss),
+        lost: Map.filter(run.lost, fn {_, {epoch, _}} -> is_integer(epoch) and epoch < from end),
+        unread: run.unread,
+        completed: from
+    }
+  end
+
   defp new_run(config, now) do
     %{
+      # Whether it said that it starts, and that it ended.
+      announced: false,
+      ended: false,
+      epoch: nil,
       started: now,
       epoch_started: now,
       epochs: nil,
@@ -224,6 +271,7 @@ defmodule Tycho.Terminal do
       run
       | started: now,
         active: true,
+        announced: true,
         epoch_started: now,
         epochs: meta[:epochs],
         iterations: meta[:iterations]
@@ -253,7 +301,8 @@ defmodule Tycho.Terminal do
 
   defp handle(:step, run, m, meta, now, config, _name) do
     step = meta[:step]
-    run = %{run | first_step: run.first_step || step, last_step: step}
+    epoch = meta[:epoch] || run.epoch
+    run = %{run | first_step: run.first_step || step, last_step: step, epoch: epoch}
 
     # At most ten times a second (monotonic time can be negative: no 0 to start from).
     if config.progress and (run.bar_at == nil or now - run.bar_at >= 100) do
@@ -294,6 +343,7 @@ defmodule Tycho.Terminal do
     run = %{
       run
       | epoch_started: now,
+        epoch: epoch || run.epoch,
         done_epochs: run.done_epochs + 1,
         held: run.held + held,
         ends: Enum.take([now - run.held - held | run.ends], Tycho.TimeLeft.kept()),
@@ -328,7 +378,7 @@ defmodule Tycho.Terminal do
     numbers = numbers(m, config)
     text = numbers |> Enum.sort() |> Enum.map_join("  ", fn {k, v} -> "#{short(k)} #{num(v)}" end)
 
-    {%{run | generation: meta[:generation]},
+    {%{run | generation: meta[:generation], epoch: meta[:generation] || run.epoch},
      [
        clear(run),
        color(config, :green, "✓ "),
@@ -352,7 +402,7 @@ defmodule Tycho.Terminal do
       "\n"
     ]
 
-    {%{run | bar: false, active: false}, line}
+    {%{run | bar: false, active: false, ended: true}, line}
   end
 
   defp handle(:change, run, _m, meta, _now, config, _name) do

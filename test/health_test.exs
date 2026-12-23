@@ -124,6 +124,14 @@ defmodule Tycho.HealthTest do
     assert ids(steps(s, [0.6, 0.5], 3)) == []
   end
 
+  test "three high readings are a divergence, also when the last is enormous" do
+    s = Health.new()
+    s = Health.observe(s, %{"loss" => 0.5}, %{type: :step, epoch: 0, step: 1, first_loss: 0.5})
+    s = steps(s, [0.8, 1.6, 5.1, 8.5, 5.3, 17.6, 36.4], 2)
+    assert ids(s) == []
+    assert "diverging" in ids(steps(s, [73.2], 9))
+  end
+
   test "divergence, then recovery leaves the alert inactive" do
     s = Health.new() |> steps([1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 8.0])
     # One high batch is not a divergence.

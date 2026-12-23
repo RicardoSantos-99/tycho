@@ -243,6 +243,85 @@ defmodule Tycho.Kino.CurvesTest do
     assert epochs.() == []
   end
 
+  # Whatever was done after the epoch it goes on from leaves nothing: the last and the best
+  # values are those of a training that was never past it.
+  test "a training that goes on from an epoch is as it was at its end" do
+    alias Tycho.Kino.Lines
+    :rand.seed(:exsss, {1, 2, 3})
+    any = fn p, a, b -> if :rand.uniform() < p, do: a, else: b end
+
+    for _ <- 1..150 do
+      epochs = Enum.random(2..9)
+      from = Enum.random(1..(epochs - 1))
+      every = Enum.random(1..3)
+      by_step? = any.(0.5, true, false)
+
+      events =
+        for e <- 0..(epochs - 1),
+            {type, step} <- [step: 5 * e + 2, step: 5 * e + 4, epoch: 5 * e + 5] do
+          meta = %{type: type, run: "a", epoch: e, step: step}
+          loss = any.(0.05, :nan, :rand.uniform())
+          unread = any.(0.05, %{unread: %{"loss" => 0.5}}, %{})
+
+          case type do
+            :step when by_step? ->
+              {%{"loss" => loss}, meta}
+
+            :step ->
+              {%{"norm" => :rand.uniform()}, meta}
+
+            :epoch ->
+              own = if unread == %{}, do: %{"loss" => loss}, else: %{}
+              val = %{"validation_loss" => any.(0.1, :nan, :rand.uniform())}
+
+              {if(rem(e, every) == 0, do: Map.merge(own, val), else: own),
+               Map.merge(meta, unread)}
+          end
+        end
+
+      fed = fn events ->
+        lines = Lines.new(1000, %{}) |> Lines.start("a", %{type: :start, epochs: epochs}, 0)
+
+        for {m, meta} <- events, reduce: lines do
+          lines when meta.type == :step -> Lines.step(lines, "a", m, meta, 10 * meta.step)
+          lines -> Lines.epoch(lines, "a", m, meta, 10 * meta.step + 1)
+        end
+      end
+
+      start = %{type: :start, epochs: epochs, epoch: from}
+      whole = Lines.start(fed.(events), "a", start, 9000)
+
+      cut =
+        Lines.start(fed.(Enum.filter(events, fn {_, m} -> m.epoch < from end)), "a", start, 9000)
+
+      [a] = Lines.all(whole).runs
+      [b] = Lines.all(cut).runs
+      # (`names` has all it ever reported, and so does `directions`.)
+      seen = [:last, :final, :best, :labels, :step, :epoch, :epochs]
+      assert Map.take(a, seen) == Map.take(b, seen)
+      # NaN is in the last values, and in no line.
+      [done] = Lines.all(fed.(Enum.filter(events, fn {_, m} -> m.epoch < from end))).runs
+      assert Map.take(a, seen) == Map.take(done, seen)
+    end
+  end
+
+  test "from the middle of an epoch, the best step is of that epoch" do
+    alias Tycho.Kino.Lines
+
+    step = fn lines, s, v ->
+      Lines.step(lines, "a", %{"x" => v}, %{type: :step, epoch: div(s - 1, 10), step: s}, s)
+    end
+
+    lines = Lines.new(100, %{"x" => :min}) |> Lines.start("a", %{type: :start}, 0)
+    lines = for s <- 1..10, reduce: lines, do: (lines -> step.(lines, s, 5.0))
+    lines = Lines.epoch(lines, "a", %{}, %{type: :epoch, epoch: 0, step: 10}, 10)
+    lines = lines |> step.(12, 3.0) |> step.(14, 4.0) |> step.(18, 1.0)
+    lines = Lines.start(lines, "a", %{type: :start, epoch: 1, step: 15}, 100)
+
+    assert [%{last: %{"x" => 4.0}, best: %{"x" => %{value: 3.0, step: 12, epoch: 2}}}] =
+             Lines.all(lines).runs
+  end
+
   test "the options are checked, and the page gets them" do
     for {opts, message} <- [
           {[by: "step"], ~r/Curves.new\/1: by: is :step, :epoch or :time, got: "step"/},

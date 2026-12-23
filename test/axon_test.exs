@@ -485,6 +485,16 @@ defmodule Tycho.AxonTest do
     # A training that diverged: its NaN loss passes through, the training goes on.
     nan = %{"loss" => :nan}
     assert Tycho.Axon.interval_loss(nan, state.(15, :nan), key) == {nan, nil}
+    # At the first one Axon's own metric is still that of the step before.
+    was = %{"loss" => 0.5, "accuracy" => 0.7}
+    key = make_ref()
+    {_, nil} = Tycho.Axon.interval_loss(was, state.(10, 0.5), key)
+
+    assert Tycho.Axon.interval_loss(was, state.(15, :nan), key) ==
+             {%{"loss" => :nan, "accuracy" => 0.7}, nil}
+
+    # Nothing was trained since: there is no loss, and no metric.
+    assert Tycho.Axon.interval_loss(%{"loss" => 0.0}, state.(15, :nan), key) == {%{}, nil}
 
     assert {%{"loss" => 0.3}, nil} =
              Tycho.Axon.interval_loss(%{"loss" => 0.3}, state.(20, 0.3), key)
@@ -826,6 +836,89 @@ defmodule Tycho.AxonTest do
       end
 
       assert epoch_steps() == []
+    end
+  end
+
+  test "the first loss that is NaN is said at once" do
+    %{data: data, trainer: trainer, x: x, y: y} = tiny()
+    {:ok, at} = Agent.start_link(fn -> 0 end)
+    bad = {Nx.multiply(x[0..1], Nx.Constants.nan()), y[0..1]}
+
+    # (Axon takes one batch more, to build the state.)
+    data =
+      Stream.repeatedly(fn ->
+        if Agent.get_and_update(at, &{&1, &1 + 1}) == 5, do: bad, else: hd(data)
+      end)
+
+    trainer.()
+    |> Tycho.Axon.attach(run: "nan", every: 1)
+    |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 1, iterations: 8)
+
+    losses = for {:event, m, %{type: :step} = meta} <- received(), do: {meta.step, m["loss"]}
+    assert [{2, a}, {3, b}, {4, c} | after_it] = losses
+    assert Enum.all?([a, b, c], &is_number/1)
+    assert after_it == for(step <- 5..8, do: {step, :nan})
+  end
+
+  test "an epoch that got no batches has no metrics, and the log says it once" do
+    import ExUnit.CaptureLog
+    %{data: data, trainer: trainer} = tiny()
+    {:ok, reads} = Agent.start_link(fn -> 0 end)
+
+    # Read once to build the state and once to train.
+    data =
+      Stream.resource(
+        fn -> Agent.get_and_update(reads, &{&1, &1 + 1}) end,
+        fn read -> if read in [0, 1], do: {data, :end}, else: {:halt, nil} end,
+        fn _ -> :ok end
+      )
+
+    log =
+      capture_log(fn ->
+        trainer.()
+        |> Tycho.Axon.attach(run: "once", every: 1)
+        |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 3)
+      end)
+
+    assert [{0, %{"loss" => _}}, {1, none}, {2, none}] =
+             for({:event, m, %{type: :epoch, epoch: e}} <- received(), do: {e, m})
+
+    assert none == %{}
+    assert [_, _] = String.split(log, "got no batches")
+    assert log =~ "epoch 2 got no batches"
+  end
+
+  test "a learning rate that another handler changes is a change of the training" do
+    %{data: data, model: model} = tiny()
+
+    model
+    |> Axon.Loop.trainer(:binary_cross_entropy, Polaris.Optimizers.adam(learning_rate: 0.01),
+      log: 0,
+      seed: 0
+    )
+    |> Tycho.Axon.attach(run: "plateau", every: 1)
+    |> Axon.Loop.reduce_lr_on_plateau("loss", mode: fn _ -> false end, patience: 1, factor: 0.5)
+    |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 8)
+
+    all = received()
+    assert [start] = for({:event, _, %{type: :start} = meta} <- all, do: meta.learning_rate)
+
+    changes =
+      for {:event, _, %{type: :change} = meta} <- all,
+          do: {meta.change, meta.previous, meta.value}
+
+    assert [{:learning_rate, ^start, half}, _ | _] = changes
+    assert_in_delta half, 0.005, 1.0e-8
+
+    # Each from where the one before left it.
+    for [{_, _, a}, {_, b, _}] <- Enum.chunk_every(changes, 2, 1, :discard), do: assert(a == b)
+  end
+
+  defp received do
+    receive do
+      {:event, _, _} = event -> [event | received()]
+    after
+      0 -> []
     end
   end
 end

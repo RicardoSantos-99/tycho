@@ -13,6 +13,8 @@ defmodule Tycho.Kino.Lines do
   @every 100
   # What is kept of the changes and the alerts of a run.
   @marks 40
+  # How many of the last epochs are kept with all they gave.
+  @log 1000
   # What of an event's metadata is used: the rest (weights, gradients) stays where it is.
   @meta ~w(type run step epoch epochs hyperparams modes status emitted_at first_loss
            validation_parts baseline frozen change value previous title variants error unread)a
@@ -128,6 +130,10 @@ defmodule Tycho.Kino.Lines do
       # The last epoch that gave each metric, a number or not, and what it was there.
       given: %{},
       final: %{},
+      # What each of the last epochs gave, and the last values at its end, the newest first. The
+      # charts have no NaN and lose points: a training that goes on from an epoch is told
+      # by these what was last and best there.
+      log: [],
       # Those that at some point could not be read (`meta.unread`): their best is not known.
       unread: MapSet.new(),
       # What it reports, drawn or not.
@@ -193,13 +199,10 @@ defmodule Tycho.Kino.Lines do
         step: if(known?, do: step, else: run.step),
         epoch: if(known?, do: meta.epoch, else: run.epoch),
         epochs: if(known?, do: min(run.epochs, meta.epoch), else: run.epochs),
-        given: if(known?, do: %{}, else: run.given),
-        final: if(known?, do: finals(lines), else: run.final),
         marks: Enum.filter(run.marks, &(not known? or before?(&1, meta)))
     }
 
-    best = for b <- new.best, {_, %{}} = kept <- [kept_best(b, new, known?, meta)], do: kept
-    new = %{new | best: Map.new(best)}
+    new = if known?, do: as_of(new, meta), else: new
     state = %{state | next: state.next + 1, new: gone(state.new, run.key)}
     state = state |> put(told(new, meta)) |> sized()
 
@@ -210,37 +213,58 @@ defmodule Tycho.Kino.Lines do
   # Whether something was in an epoch that does not come again.
   defp before?(%{epoch: epoch}, meta), do: is_integer(epoch) and epoch <= meta.epoch
 
-  defp finals(lines),
-    do:
+  # The last and the best values as of the epoch it goes on from.
+  defp as_of(run, meta) do
+    whole? = length(run.log) < @log
+    log = Enum.filter(run.log, fn {epoch, _, _, _, _} -> epoch <= meta.epoch end)
+
+    # The charts first, for what is older than the log.
+    told =
       for(
-        {{:epoch, metric}, {_, [point | _]}} <- lines,
-        into: %{},
-        do: {metric, List.last(point)}
-      )
+        {{:epoch, m}, {_, ps}} <- run.lines,
+        [e, s, t, v] <- Enum.reverse(ps),
+        do: {m, e, s, t, v}
+      ) ++
+        for {e, s, t, metrics, _} <- Enum.reverse(log), {m, v} <- metrics, do: {m, e, s, t, v}
 
-  # The best value, found again if it is of an epoch to come again.
-  defp kept_best({metric, best} = kept, run, known?, meta) do
-    if known? and not before?(best, meta),
-      do: {metric, best_of(run, metric)},
-      else: kept
+    final = for {m, _, _, _, v} <- told, into: %{}, do: {m, v}
+    unread = for {m, _, _, _, %{under: _}} <- told, into: MapSet.new(), do: m
+    unread = if whole?, do: unread, else: run.unread
+
+    by_step =
+      for {{:step, m}, {_, points}} <- run.lines,
+          not is_map_key(final, m),
+          [s, t, v] <- Enum.reverse(points),
+          do: {m, epoch_at(run, s) || meta.epoch + 1, s, t, v}
+
+    best =
+      for {m, e, s, t, v} <- told ++ by_step,
+          is_number(v) and not MapSet.member?(unread, m),
+          reduce: Map.filter(run.best, &kept?(&1, unread, meta)) do
+        best ->
+          at = %{value: v, epoch: e, step: s, t: t}
+          Map.update(best, m, at, &better(&1, m, at, run.modes))
+      end
+
+    given = for {m, e, _, _, _} <- told, into: %{}, do: {m, e}
+
+    # What was last at the end of that epoch, and the steps after it, of a training that goes on
+    # from the middle of the next.
+    {ended, last} =
+      case log do
+        [{_, step, _, _, last} | _] -> {step || 0, last}
+        [] -> {-1, final}
+      end
+
+    last =
+      for {{:step, m}, {_, [[s, _, v] | _]}} <- run.lines, s > ended, into: last, do: {m, v}
+
+    %{run | log: log, given: given, final: final, last: last, unread: unread, best: best}
   end
 
-  defp best_of(run, metric) do
-    kind = if is_map_key(run.final, metric), do: :epoch, else: :step
-
-    run
-    |> points({kind, metric})
-    |> Enum.reverse()
-    |> Enum.reduce(nil, fn point, best ->
-      {step, epoch, t, v} =
-        case {kind, point} do
-          {:step, [step, t, v]} -> {step, epoch_at(run, step), t, v}
-          {:epoch, [epoch, step, t, v]} -> {step, epoch, t, v}
-        end
-
-      better(best, metric, %{value: v, epoch: epoch, step: step, t: t}, run.modes)
-    end)
-  end
+  # Whether the best value there was still counts: of an epoch that does not come again.
+  defp kept?({metric, best}, unread, meta),
+    do: not MapSet.member?(unread, metric) and before?(best, meta)
 
   # The epoch a step was in, by where the epochs ended.
   defp epoch_at(run, step) do
@@ -334,6 +358,7 @@ defmodule Tycho.Kino.Lines do
     run =
       reported(%{run | step: step, epoch: epoch, epochs: max(epochs, 1), last_t: t}, measurements)
 
+    gave = Map.merge(measurements, Tycho.Metric.unread(meta))
     {state, run} = draw(state, run, {:ends, ""}, [epoch, step, t])
 
     measurements
@@ -355,8 +380,12 @@ defmodule Tycho.Kino.Lines do
       end
     end)
     |> unread(:epoch, epoch, meta)
+    |> logged({epoch, step, t, gave})
     |> checked(measurements, meta)
   end
+
+  defp logged({state, run}, {epoch, step, t, gave}),
+    do: {state, %{run | log: Enum.take([{epoch, step, t, gave, run.last} | run.log], @log)}}
 
   # What could not be read: the last value of before is not that of now.
   defp unread({state, run}, kind, epoch, meta) do

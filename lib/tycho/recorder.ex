@@ -342,6 +342,7 @@ defmodule Tycho.Recorder do
             _ -> []
           end
         end)
+        |> Stream.transform(nil, &rate_of_part/2)
 
       _ ->
         run.path
@@ -353,18 +354,51 @@ defmodule Tycho.Recorder do
   defp of_part({t, m, meta}, name, part, first?) do
     type = Map.get(meta, :type)
 
-    if Map.get(meta, :run) != name or (type == :start and not first?) or
-         (type == :done and part.until != nil) or again?(part, meta) do
-      []
-    else
-      # (Between two parts nothing trained: that time is not the training's.)
-      meta =
-        for {k, by} <- [emitted_at: -part.gap, step: part.steps], reduce: meta do
-          %{^k => at} = meta when is_integer(at) -> %{meta | k => at + by}
-          meta -> meta
-        end
+    cond do
+      Map.get(meta, :run) != name or (type == :done and part.until != nil) ->
+        []
 
-      [{t && t + part.ms, m, meta}]
+      type == :start and not first? ->
+        [{t && t + part.ms, %{}, {:goes_on, moved(meta, part)}}]
+
+      again?(part, meta) ->
+        []
+
+      true ->
+        [{t && t + part.ms, m, moved(meta, part)}]
+    end
+  end
+
+  # (Between two parts nothing trained: that time is not the training's.)
+  defp moved(meta, part) do
+    for {k, by} <- [emitted_at: -part.gap, step: part.steps], reduce: meta do
+      %{^k => at} = meta when is_integer(at) -> %{meta | k => at + by}
+      meta -> meta
+    end
+  end
+
+  # The start of a later part is no start of the training, but it may have another learning
+  # rate than the part before it ended with: a change like those made while it trains.
+  defp rate_of_part({t, m, {:goes_on, meta}}, was) do
+    case Map.get(meta, :learning_rate) do
+      now when is_number(now) and is_number(was) and now != was ->
+        change =
+          meta
+          |> Map.take([:run, :epoch, :step, :emitted_at])
+          |> Map.merge(%{type: :change, change: :learning_rate, value: now, previous: was})
+
+        {[{t, m, change}], now}
+
+      now ->
+        {[], now || was}
+    end
+  end
+
+  defp rate_of_part({_, _, meta} = event, was) do
+    case meta do
+      %{type: :start, learning_rate: rate} -> {[event], rate}
+      %{type: :change, change: :learning_rate, value: rate} -> {[event], rate}
+      _ -> {[event], was}
     end
   end
 

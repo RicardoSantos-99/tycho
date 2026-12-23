@@ -276,6 +276,41 @@ defmodule Tycho.RunsTest do
     assert [[0, 1, 2, 3]] = Enum.map(Runs.list(path), epochs)
   end
 
+  test "a learning rate that a later session starts with is a change of the run", %{tmp_dir: dir} do
+    path = Path.join(dir, "rates.tycho")
+
+    session = fn from, rate, change ->
+      rec = Tycho.record(path, until: :stop, git: false)
+      meta = %{run: "a"}
+      start = %{type: :start, epoch: from, epochs: 6, learning_rate: rate}
+      Tycho.emit(%{}, Map.merge(meta, start))
+      done = Map.merge(meta, %{type: :epoch, epoch: from, step: 5 * from + 5})
+      Tycho.emit(%{"loss" => 1.0}, done)
+
+      if change do
+        change = %{type: :change, change: :learning_rate, value: change, previous: rate}
+        Tycho.emit(%{}, Map.merge(done, change))
+      end
+
+      Tycho.emit(%{"loss" => 0.9}, %{done | epoch: from + 1, step: 5 * from + 10})
+      Tycho.emit(%{}, Map.merge(meta, %{type: :done, status: :completed}))
+      :sys.get_state(rec)
+      Recorder.stop(rec)
+    end
+
+    session.(0, 0.01, 0.003)
+    session.(2, 0.01, nil)
+    session.(4, 0.01, nil)
+
+    assert [run] = Runs.list(path)
+    assert length(run.parts) == 3
+
+    changes =
+      for {_, _, %{type: :change} = m} <- Recorder.of_run(run), do: {m.previous, m.value, m.epoch}
+
+    assert changes == [{0.01, 0.003, 0}, {0.003, 0.01, 2}]
+  end
+
   test "a training that goes on from the middle of an epoch", %{tmp_dir: dir} do
     path = Path.join(dir, "long.tycho")
 

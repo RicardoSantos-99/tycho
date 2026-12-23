@@ -117,6 +117,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def apply_event(state, t, measurements, meta, pid \\ nil, asked \\ :run)
 
     def apply_event(state, t, measurements, %{type: :start} = meta, pid, asked) do
+      # One that goes on from an epoch has the epochs and the steps before it done.
+      from = if Tycho.Kino.Follow.goes_on?(meta), do: meta.epoch, else: 0
+
       %{
         fresh(state.fixed_total)
         | run: meta[:run] || state.run,
@@ -127,6 +130,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           status: "running",
           started: t,
           total: state.fixed_total || positive(meta[:epochs]),
+          epoch: if(from > 0, do: from - 1),
+          completed: from,
+          step: count(meta[:step]) || 0,
           hyperparams: Map.get(meta, :hyperparams, %{}),
           learning_rate: rate_value(meta[:learning_rate])
       }

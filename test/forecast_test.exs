@@ -301,7 +301,7 @@ defmodule Tycho.ForecastTest do
     test "draws the last rows of a long set, and says from which" do
       {x, y} = windows(daily(2600), 30, 24, 1)
       model = Axon.input("x", shape: {nil, 30}) |> Axon.dense(24)
-      first = connect(Tycho.Kino.Forecast.new(model, x, y, id: :fc_long))
+      first = connect(Tycho.Kino.Forecast.new(model, x, y, id: :fc_long), nil, 5_000)
       n = Nx.axis_size(y, 0)
       assert %{n: ^n, drawn: 416} = first
       assert first.first == n - 416 and length(first.along) == 416

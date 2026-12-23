@@ -39,6 +39,23 @@ defmodule Tycho.Kino.ProgressTest do
     assert %{status: "stopped", elapsed: 5000, eta: nil, step: 50} = v
   end
 
+  test "a training that goes on from an epoch has the ones before it done from the start" do
+    start = %{type: :start, epochs: 5, run: "a"}
+    now = fn meta -> Progress.fresh(nil) |> Progress.apply_event(0, %{}, meta) end
+
+    s = now.(Map.merge(start, %{epoch: 2, step: 74}))
+    assert %{completed: 2, epoch: 1, step: 74, total: 5} = Progress.view(s, 10)
+    s = Progress.apply_event(s, 1000, %{}, %{type: :epoch, epoch: 2, step: 111, run: "a"})
+    assert %{completed: 3, step: 111, eta: 2000} = Progress.view(s, 1000)
+
+    # From the middle of the first epoch, and from the start.
+    assert %{completed: 0, epoch: nil, step: 6} =
+             Progress.view(now.(Map.merge(start, %{epoch: 0, step: 6})), 10)
+
+    assert %{completed: 0, epoch: nil, step: 0} =
+             Progress.view(now.(Map.put(start, :epoch, 0)), 10)
+  end
+
   test "a loss that can no longer be read does not stay at its last value" do
     s = Progress.apply_event(Progress.fresh(nil), 0, %{}, %{type: :start, epochs: 3, run: "a"})
     step = %{type: :step, step: 10, epoch: 0, run: "a"}

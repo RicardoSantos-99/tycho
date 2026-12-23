@@ -24,6 +24,23 @@
     it takes more. When it cannot be read, all of them say the limit it is below ("< 13"), a run has
     no best loss, and Health has a new warning, `unread_loss`. The event carries the limit in
     `:unread`;
+  * the loss of an epoch that got no batches was 0.0, as of a training that learned everything: that
+    is what Axon has before the first one, and it happens when the data can be read only once. Such
+    an epoch has no training metrics, and the log says why;
+  * at the first step whose loss was NaN, the loss sent was still a number, the mean of all the ones
+    before it. It is NaN from there;
+  * a learning rate lowered by `Axon.Loop.reduce_lr_on_plateau/3` was not told: Progress went on
+    showing the one it started with. It is a `:change` event as those asked of `Tycho.Control`, and
+    the curves have a mark for it;
+  * the last line of `Tycho.Terminal` gave the best of all the trainings with the name of the one that
+    ended ("best val_loss 0.60" of one that never went below 1.74), and its drawing of the losses
+    and its time left mixed them too. Each has its own;
+  * of a training that goes on from a checkpoint, Progress said epoch 0 until its first epoch ended,
+    Curves and Compare counted the epochs "without improving" from one it had not kept and lost a
+    last value that was NaN, and the replay of its recording kept the learning rate of the session
+    before;
+  * Health waited one more step to say that a loss diverges when the third high one in a row was
+    also a hundred times the first, and said nothing when the training stopped there;
   * Labels, of a model with one class for each row, said to change the softmax and to keep it. It
     says to keep it;
   * Health advised a higher learning rate next to a warning that it was too high. It says another;
