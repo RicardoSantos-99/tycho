@@ -69,6 +69,9 @@
   slices that chance alone made, with 40 rows to a game, 4 came with the warning, and now all do.
   In `Tycho.Slices.observe/2`, `alike` is `%{size: rows, ratio: r}` or `nil`, and no longer a
   correlation.
+* `Tycho.Data`: a series of one channel (a sound, a sensor) is judged as one measure. "Extreme
+  values" named each step apart, over five thousand of them for spoken words that had nothing
+  wrong; now it tells the few rows that go far from the others, if any, and at which step.
 * **Models of text that answer at each place**, with the targets as indices (`{n, length}`): Health
   compares their accuracy with always giving the most common word. It said nothing of one that
   learned nothing.

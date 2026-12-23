@@ -216,6 +216,29 @@ defmodule Tycho.DataTest do
     assert find(Data.check(Nx.tensor(typo, type: :f32)), "outliers").level == "warning"
   end
 
+  test "a series of one channel is one measure, and not one for each step" do
+    # Quiet most of the time, and loud at a place of its own in each row, as a word is.
+    :rand.seed(:exsss, {3, 4, 5})
+    loud = for i <- 0..199, into: %{}, do: {i, :rand.uniform(280)}
+    at = fn i, t -> if t in loud[i]..(loud[i] + 3), do: 1.0, else: 0.03 end
+    sound = for i <- 0..199, do: for(t <- 0..299, do: [at.(i, t) * :rand.normal()])
+    r = Data.check(Nx.tensor(sound, type: :f32))
+    assert Enum.count(r.features, &(&1.far > 0)) > 100
+    assert r.series.far > 100 and find(r, "outliers") == nil
+
+    # A fault in two rows is told once, with the row and the step.
+    hum = for i <- 0..199, do: for(t <- 0..299, do: [:math.sin(t / 5 + i)])
+    fault = fn rows, i, t, v -> put_in(rows, [Access.at(i), Access.at(t)], [v]) end
+    assert find(Data.check(Nx.tensor(hum, type: :f32)), "outliers") == nil
+    r = Data.check(Nx.tensor(hum |> fault.(17, 40, 90.0) |> fault.(3, 8, -60.0), type: :f32))
+    assert [%{level: "warning", detail: detail}] = Enum.filter(r.findings, &(&1.id == "outliers"))
+
+    assert detail =~
+             "2 rows of 200 go more than 6 standard deviations from the mean of the series"
+
+    assert detail =~ "(row 17: 90.0 at step 40,"
+  end
+
   test "how far a target is far goes with the rows, and one huge value is no drift" do
     {y, key} = Nx.Random.normal(Nx.Random.key(4), shape: {10_000})
     x = Nx.iota({10_000, 1})

@@ -49,7 +49,8 @@ defmodule Tycho.Data do
       between train and test, and by more than chance does with so many rows. Of images, their
       pixels as a whole, and test images on another scale (one side divided by 255);
     * **outliers**: the rows furthest from the others (for tables, the largest |z| of
-      their values; for images, the distance to the mean image of their class);
+      their values; for images, the distance to the mean image of their class). A series of one
+      channel, `{rows, steps, 1}`, is judged as a whole, and few of its rows must go far;
     * **images**: the mean image per class, pixels outside 0 to 1, and images in color whose
       channels were read in the wrong order (a reshape where it takes a transpose), which
       scrambles them and makes nothing fail;
@@ -458,6 +459,11 @@ defmodule Tycho.Data do
       drift: test_stats && if(tokens, do: [], else: drift(stats, test_stats, names, image)),
       outliers:
         if(tokens, do: [], else: outliers(flat, stats, sample_labels || labels, image, picked)),
+      # A series of one channel (a sound, a sensor) is one measure, and not one for each step.
+      series:
+        if(image == nil and not tokens and match?({_, _, 1}, Nx.shape(x)),
+          do: series(flat, picked)
+        ),
       separations:
         cond do
           image != nil or tokens -> []
@@ -1222,6 +1228,43 @@ defmodule Tycho.Data do
       end)
     end
   end
+
+  # How many rows of a series go far from the mean of all its values, and the one that goes the
+  # furthest.
+  defp series(flat, picked) do
+    {rows, steps} = Nx.shape(flat)
+    bin = flat |> Nx.backend_copy(Nx.BinaryBackend) |> Nx.to_binary()
+
+    with {n, mean, m2, lo, hi} when n > 0 and hi > lo <-
+           welford(bin, 0, 0.0, 0.0, 1.0e300, -1.0e300),
+         false <- two_values?(bin, lo, hi) do
+      std = :math.sqrt(m2 / n)
+
+      far =
+        for i <- 0..(rows - 1),
+            {z, step, v} =
+              furthest(binary_part(bin, i * steps * 4, steps * 4), 0, mean, {0.0, 0, 0.0}),
+            z > @far * std,
+            do: %{
+              row: if(picked, do: Enum.at(picked, i), else: i),
+              step: step,
+              value: v,
+              z: z / std
+            }
+
+      %{rows: rows, far: length(far), top: Enum.max_by(far, & &1.z, fn -> nil end)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp furthest(<<v::float-32-native, rest::binary>>, i, mean, {far, _, _} = top) do
+    d = abs(v - mean)
+    furthest(rest, i + 1, mean, if(d > far, do: {d, i, v}, else: top))
+  end
+
+  defp furthest(<<_::32, rest::binary>>, i, mean, top), do: furthest(rest, i + 1, mean, top)
+  defp furthest(<<>>, _i, _mean, top), do: top
 
   # Count, mean, sum of squared deviations, minimum and maximum. NaN and infinities do
   # not match a float pattern and are skipped.
@@ -2479,6 +2522,30 @@ defmodule Tycho.Data do
 
   defp plain(v) when v == trunc(v) and abs(v) < 1.0e15, do: "#{trunc(v)}"
   defp plain(v), do: fmt(v)
+
+  # Of a series of one channel, few rows that go far are worth a look; when many do, it is how
+  # the series is (a sound is near zero most of the time, and its words are not).
+  @few_rows 0.05
+
+  defp far_findings(%{series: %{far: k, rows: n, top: top}, features: features}) do
+    coded? = Enum.any?(features, &(&1.code && &1.code.value == top[:value]))
+
+    if k == 0 or k > max(1, @few_rows * n) or coded? do
+      []
+    else
+      [
+        finding(
+          "outliers",
+          "warning",
+          "Extreme values",
+          "#{count(k, "row")} of #{n} #{if k == 1, do: "goes", else: "go"} more than #{trunc(@far)} standard deviations " <>
+            "from the mean of the series (row #{top.row}: #{fmt(top.value)} at step #{top.step}, #{round_ratio(top.z)} sd).",
+          "A fault of the sensor, a unit error, or a row far louder than the others. Look at the " <>
+            "rows (below); drop them, clip, or scale each row by its own values."
+        )
+      ]
+    end
+  end
 
   defp far_findings(%{image: nil, tokens: false, features: features}) do
     # Those that are the code of a missing value were told as such.
