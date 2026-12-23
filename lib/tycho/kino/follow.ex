@@ -30,7 +30,9 @@ defmodule Tycho.Kino.Follow do
       # Whether it said that it starts, and its last step and epoch.
       started: false,
       step: nil,
-      epoch: nil
+      epoch: nil,
+      # Whether an epoch of it has ended.
+      ended: false
     }
   end
 
@@ -86,7 +88,11 @@ defmodule Tycho.Kino.Follow do
   end
 
   defp at(f, %{type: :start} = meta), do: %{f | step: meta[:step], epoch: meta[:epoch]}
-  defp at(f, meta), do: %{f | step: meta[:step] || f.step, epoch: meta[:epoch] || f.epoch}
+
+  defp at(f, meta) do
+    ended = f.ended or meta.type == :epoch
+    %{f | step: meta[:step] || f.step, epoch: meta[:epoch] || f.epoch, ended: ended}
+  end
 
   @doc """
   Whether an event is of another training than the one it has the name of, which did not say
@@ -158,16 +164,33 @@ defmodule Tycho.Kino.Follow do
   if Code.ensure_loaded?(Kino.JS.Live) do
     @doc """
     When the training followed ends (the `meta` of its `:done`) and the widget has none of its
-    epochs (`none?`), what it says in place of waiting for the first: sent to the page as
-    "ended", and kept in `:ended` for a page opened later. Otherwise `ctx` as it was.
+    epochs (`none?`), what it says in place of waiting for the first: that there was none, or
+    that they came without what it draws (`unsent`: the weights, or something else). Sent to
+    the page as "ended", and kept in `:ended` for a page opened later. Otherwise `ctx` as it
+    was.
     """
-    def ended(ctx, %{type: :done}, true) do
-      text = "#{name(ctx.assigns.follow.run)} ended before the end of its first epoch."
+    def ended(ctx, meta, none?, unsent \\ nil)
+
+    def ended(ctx, %{type: :done}, true, unsent) do
+      text = name(ctx.assigns.follow.run) <> " ended" <> why(ctx.assigns, unsent)
       Kino.JS.Live.Context.broadcast_event(ctx, "ended", text)
       Kino.JS.Live.Context.assign(ctx, ended: text)
     end
 
-    def ended(ctx, _meta, _none?), do: ctx
+    def ended(ctx, _meta, _none?, _unsent), do: ctx
+
+    defp why(%{follow: %{ended: false}}, _), do: " before the end of its first epoch."
+
+    # The error is there, with what was wrong.
+    defp why(%{error: error}, _) when error != nil,
+      do: ", and none of its epochs could be shown."
+
+    defp why(_, nil),
+      do:
+        ", and sent no weights, so there is nothing to draw of its epochs: see params: of " <>
+          "Tycho.Axon.attach/2 or of Tycho.Loop."
+
+    defp why(_, unsent), do: ", and sent #{unsent}: there is nothing to draw of its epochs."
   end
 
   defp named(nil), do: "a run without a name"

@@ -118,7 +118,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           _measurements, %{type: :epoch, layers: [%{weights: _} | _] = layers} = meta ->
             weights(relay, meta, {:measured, layers})
 
-          _measurements, %{type: type} = meta when type in [:start, :done] ->
+          # (An epoch without weights too: at the end, it is said that there were none.)
+          _measurements, %{type: type} = meta when type in [:start, :epoch, :done] ->
             Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
 
           _, _ ->

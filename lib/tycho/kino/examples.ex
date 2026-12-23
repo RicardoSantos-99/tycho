@@ -104,7 +104,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         Keyword.get(opts, :id, :tycho_examples),
         fn _measurements, meta ->
           case meta do
-            %{type: type} when type in [:start, :done] -> follow(widget, meta, nil)
+            %{type: type} when type in [:start, :epoch, :done] -> follow(widget, meta, nil)
             %{type: type} when type in [:examples, :predictions] -> follow(widget, meta, meta)
             _ -> :ok
           end
@@ -172,7 +172,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         fn _measurements, meta ->
           case meta do
             %{type: type} when type in [:start, :done] -> follow(widget, meta, nil)
-            %{type: :epoch, params: params} -> follow(widget, meta, params)
+            %{type: :epoch} -> follow(widget, meta, meta[:params])
             _ -> :ok
           end
         end,
@@ -181,6 +181,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       widget
     end
+
+    # What a training that gave nothing to show did not send.
+    defp unsent(nil), do: "no examples, nor the predictions of a classifier"
+    defp unsent(_predict), do: nil
 
     # What the widget needs to know which training an event is of, and what it carries.
     defp follow(widget, meta, data) do
@@ -312,7 +316,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
         {:keep, follow} ->
           ctx =
-            ctx |> assign(follow: follow) |> Follow.ended(meta, ctx.assigns.observations == [])
+            ctx
+            |> assign(follow: follow)
+            |> Follow.ended(meta, ctx.assigns.observations == [], unsent(ctx.assigns.predict))
 
           {:noreply, take(ctx, meta, data)}
 

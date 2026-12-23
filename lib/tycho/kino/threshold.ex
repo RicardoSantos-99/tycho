@@ -80,8 +80,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             %{type: type} when type in [:start, :done] ->
               Tycho.Kino.Relay.cast(relay, {:event, brief(meta), self(), nil})
 
-            %{type: :epoch, params: params} ->
-              message = {:event, brief(meta), self(), params}
+            %{type: :epoch} ->
+              message = {:event, brief(meta), self(), meta[:params]}
               Tycho.Kino.Relay.cast(relay, message, {:epoch, meta[:run], self()})
 
             _ ->

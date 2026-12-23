@@ -57,6 +57,37 @@ defmodule Tycho.Kino.EndedEarlyTest do
     end
   end
 
+  test "one whose epochs came without weights is said to have sent none" do
+    for {{name, new}, i} <- Enum.with_index(widgets()) do
+      id = :"ended_bare_#{i}"
+      widget = new.(id)
+      connect(widget)
+      Tycho.emit(%{}, %{type: :start, run: "bare", epochs: 1})
+      Tycho.emit(%{"loss" => 0.5}, %{type: :epoch, run: "bare", epoch: 0})
+      Tycho.emit(%{}, %{type: :done, run: "bare", status: :completed, epoch: 0})
+      assert_broadcast_event(widget, "ended", text, 2000)
+      assert text =~ ~r/^bare ended, and sent no weights, so there is nothing to draw/, name
+      assert text =~ "see params: of Tycho.Axon.attach/2", name
+      assert connect(widget).ended == text, name
+      Tycho.stop(id)
+    end
+  end
+
+  test "Examples with no model, after a training that predicts a number" do
+    widget = Kino.Examples.new(run: "bare", id: :ended_examples)
+    connect(widget)
+    Tycho.emit(%{}, %{type: :start, run: "bare", epochs: 1})
+    Tycho.emit(%{"loss" => 0.5}, %{type: :epoch, run: "bare", epoch: 0})
+    Tycho.emit(%{}, %{type: :done, run: "bare", status: :completed, epoch: 0})
+    assert_broadcast_event(widget, "ended", text, 2000)
+
+    assert text ==
+             "bare ended, and sent no examples, nor the predictions of a classifier: " <>
+               "there is nothing to draw of its epochs."
+
+    Tycho.stop(:ended_examples)
+  end
+
   test "one that ended after an epoch is not said to" do
     {x, y} = data(40)
     widget = Kino.Confusion.new(classifier(), x, y, id: :ended_late)

@@ -296,11 +296,14 @@ defmodule Tycho.PerformanceTest do
       end
 
       # In the coming of the last eight batches of twenty; a wait of 3 ms is of the data.
+      waited = :counters.new(1, [])
+
       held =
         batches
         |> Enum.with_index()
         |> Stream.map(fn {batch, i} ->
-          Process.sleep(3)
+          {us, :ok} = :timer.tc(fn -> Process.sleep(3) end)
+          :counters.add(waited, 1, us)
           if i >= 12, do: busy.()
           batch
         end)
@@ -309,7 +312,7 @@ defmodule Tycho.PerformanceTest do
       assert t.steps == 20
       # Of the two epochs, the last one.
       assert_in_delta t.widgets, :counters.get(slept, 1) / 2 / 1.0e6, 0.03
-      assert t.data >= 19 * 0.003 and t.data < 0.12
+      assert t.data >= 19 * 0.003 and t.data < :counters.get(waited, 1) / 2 / 1.0e6 + 0.06
       assert_in_delta t.seconds, t.compute + t.data + t.widgets + t.overhead, 0.01
 
       # The same wait for something else is of the data.

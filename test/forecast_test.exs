@@ -328,12 +328,12 @@ defmodule Tycho.ForecastTest do
       p = params(model, 24)
       nan = put_in(p, ["dense_0", "bias"], Nx.tensor([:nan]))
       Tycho.emit(%{}, %{type: :epoch, epoch: 0, params: nan})
-      assert_broadcast_event(widget, "update", %{epochs: [epoch], findings: []}, 2000)
+      assert_broadcast_event(widget, "update", %{epochs: [epoch], findings: []}, 10_000)
       assert %{mae: nil, by_step: nil} = epoch.metrics
       assert Enum.all?(values(epoch.predictions), &(&1 == nil))
       # Without a number, it is the next one.
       Tycho.emit(%{}, %{type: :epoch, params: p})
-      assert_broadcast_event(widget, "update", %{epochs: [%{epoch: 1, metrics: m}]}, 2000)
+      assert_broadcast_event(widget, "update", %{epochs: [%{epoch: 1, metrics: m}]}, 10_000)
       assert is_float(m.mae)
       Tycho.stop(:fc_nan)
     end

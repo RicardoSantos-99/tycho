@@ -60,6 +60,9 @@
 * **Slices is up to 29 times faster when the answer is a number** and there are many columns. With
   3,060 rows of 81 columns it took 19 seconds at each epoch, 86 with `group:`, and was still behind
   long after the training had ended. It takes under 3, and finds the same slices.
+* **A panel that got no weights** (`params: false`) said that the training "ended before the end of
+  its first epoch", of one that had ended them all. It says that no weights were sent, and where to
+  ask for them. So does Examples of a training that predicts a number.
 * **Slices warned of the ends of a target.** For a rating of 1 to 5, "Served worst by target: 1" was a
   warning for any model: one that says all that can be known has its largest errors there too. It and
   a value of the target that got worse are now notes, with what they mean.
