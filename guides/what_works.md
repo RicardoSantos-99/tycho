@@ -21,20 +21,36 @@ or to be less exact, is in [Known limits](known_limits.md).
   refuses and says how to give it one.
 * **no**: it refuses, or says that this is not for it, on the panel or in the log.
 
-| The model answers | Confusion | Examples | Calibration | Threshold | Slices | Embeddings | Regression | Forecast | Labels | Anomaly |
-|---|---|---|---|---|---|---|---|---|---|---|
-| one of several classes | yes | yes | yes | one | yes | yes | no | no | no | no |
-| yes or no | yes | yes | yes | yes | yes | yes | no | no | yes | no |
-| yes or no, in two outputs | yes | yes | yes | yes | yes | yes | no | no | no | no |
-| a number | no | no | no | no | yes | yes | yes | yes | no | no |
-| several numbers | no | no | no | no | one | one | one | yes | no | no |
-| several labels | one | one | one | one | one | one | no | no | yes | no |
-| a copy of its input | no | no | no | no | one | one | one | no | no | yes |
-| a score with no limit | no | no | no | no | no | yes | no | no | no | no |
-| one for each position | no | no | no | no | no | no | no | no | no | no |
+The panels of classes and labels:
 
-The tests of Tycho read this table and hold every cell to it, a `yes` against numbers worked out
-without Tycho.
+| The model answers | Confusion | Examples | Calibration | Threshold | Labels |
+|---|---|---|---|---|---|
+| one of several classes | yes | yes | yes | one | no |
+| yes or no | yes | yes | yes | yes | yes |
+| yes or no, in two outputs | yes | yes | yes | yes | no |
+| a number | no | no | no | no | no |
+| several numbers | no | no | no | no | no |
+| several labels | one | one | one | one | yes |
+| a copy of its input | no | no | no | no | no |
+| a score with no limit | no | no | no | no | no |
+| one for each position | no | no | no | no | no |
+
+Those of numbers and of copies, and the two that take nearly all:
+
+| The model answers | Regression | Forecast | Anomaly | Slices | Embeddings |
+|---|---|---|---|---|---|
+| one of several classes | no | no | no | yes | yes |
+| yes or no | no | no | no | yes | yes |
+| yes or no, in two outputs | no | no | no | yes | yes |
+| a number | yes | yes | no | yes | yes |
+| several numbers | one | yes | no | one | one |
+| several labels | no | no | no | one | one |
+| a copy of its input | one | no | yes | one | one |
+| a score with no limit | no | no | no | no | yes |
+| one for each position | no | no | no | no | no |
+
+The tests of Tycho read these tables and hold every cell to them, a `yes` against numbers worked
+out without Tycho.
 
 * **One of several classes**: a `:softmax` at the end, or its logits.
 * **Yes or no**: a `:sigmoid` at the end, or its logit.

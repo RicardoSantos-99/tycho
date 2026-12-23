@@ -5,8 +5,8 @@ is in [What works with what](what_works.md).
 
 ## A finding that may be wrong
 
-* **Probabilities that are exactly 1.** A `:sigmoid` in 32 bits gives 1 for every logit above about
-  17. A model that sure of many rows ties them, and the AUC of Threshold and Labels, which is that of
+* **Probabilities that are exactly 1.** A `:sigmoid` in 32 bits gives 1 for every logit above 17 or
+  so. A model that sure of many rows ties them, and the AUC of Threshold and Labels, which is that of
   the ties, is lower than that of its logits. Without the sigmoid in the model, Tycho takes the
   logits and keeps the order.
 * **Series that change slowly.** When the error of a row is nearly that of the row before (a

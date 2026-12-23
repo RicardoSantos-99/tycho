@@ -32,7 +32,7 @@ defmodule Tycho.ContractTest do
     %{answers: Answers.all(), promised: promised()}
   end
 
-  test "the table of the guide has every widget and every kind of answer", context do
+  test "the tables of the guide have every widget and every kind of answer", context do
     assert context.promised |> Map.keys() |> Enum.map(&elem(&1, 1)) |> Enum.uniq() |> Enum.sort() ==
              Enum.sort(@panels)
 
@@ -55,18 +55,19 @@ defmodule Tycho.ContractTest do
     end
   end
 
+  # Of each table of the guide.
   defp promised do
-    [head | rows] =
-      for "|" <> _ = line <- @guide |> File.read!() |> String.split("\n"),
-          cells = line |> String.split("|", trim: true) |> Enum.map(&String.trim/1),
-          not String.starts_with?(hd(cells), "-"),
-          do: cells
-
-    for [kind | cells] <- rows,
-        {panel, cell} <- Enum.zip(tl(head), cells),
+    for table <- @guide |> File.read!() |> String.split("\n\n"),
+        String.starts_with?(table, "| The model answers"),
+        [[_ | panels], _line | rows] =
+          table |> String.split("\n", trim: true) |> Enum.map(&cells/1),
+        [kind | owed] <- rows,
+        {panel, cell} <- Enum.zip(panels, owed),
         into: %{},
         do: {{kind, panel}, cell}
   end
+
+  defp cells(line), do: line |> String.split("|", trim: true) |> Enum.map(&String.trim/1)
 
   # With the one that is asked for. (Of several labels, the column of the model has to be taken
   # out too: that is a yes or no.)
