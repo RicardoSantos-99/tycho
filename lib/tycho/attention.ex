@@ -97,6 +97,8 @@ defmodule Tycho.Attention do
   end
 
   defp check_opts!(opts) do
+    Tycho.Args.options!(opts, [:batch, :example, :length], "Tycho.Attention.normalize/2")
+
     case Keyword.get(opts, :example, 0) do
       i when is_integer(i) and i >= 0 -> :ok
       i -> raise ArgumentError, "example: must be a non-negative integer, got: #{inspect(i)}"

@@ -93,6 +93,7 @@ defmodule Tycho do
   a widget that stopped following the training says so.
   """
   def listen(id, fun, opts \\ []) when is_function(fun, 2) do
+    Tycho.Args.options!(opts, [:run, :replaced], "Tycho.listen/3")
     filter = Keyword.get(opts, :run)
     handler = if filter == nil, do: id, else: {id, {:run, to_string(filter)}}
     replaced = for %{id: ^handler, config: {_, _, f}} <- :telemetry.list_handlers(@event), do: f

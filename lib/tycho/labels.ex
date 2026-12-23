@@ -3,10 +3,6 @@ defmodule Tycho.Labels do
   How well a model answers when a row has several labels: a film that is a drama and a romance,
   a photo with a dog and a car, a text with all of its subjects.
 
-  > #### Experimental {: .warning}
-  >
-  > Its functions and options may still change in a 0.x version.
-
       probs = Axon.predict(model, state, x_val)          # {rows, labels}
       seen = Tycho.Labels.measure(probs, y_val, labels: genres)
 
@@ -89,7 +85,7 @@ defmodule Tycho.Labels do
     who = "Tycho.Labels.measure/3"
     Tycho.Args.options!(opts, @options, who)
     setup = setup!(y, opts, who)
-    seen = probs |> observe(setup, who) |> Map.delete(:softmax)
+    seen = probs |> observe(setup, who) |> Map.drop([:softmax, :scores])
     Map.update!(seen, :labels, fn labels -> Enum.map(labels, &Map.delete(&1, :points)) end)
   end
 
@@ -113,7 +109,7 @@ defmodule Tycho.Labels do
     goal = if opts != [], do: Threshold.goal!(opts, who)
     setup = setup!(y, [], who)
 
-    case probs |> read(setup, who) |> columns(setup) do
+    case probs |> read(setup, who) |> elem(0) |> columns(setup) do
       nil ->
         raise ArgumentError, "#{who}: the probabilities are not all numbers (NaN)"
 
@@ -135,6 +131,8 @@ defmodule Tycho.Labels do
   What stands out in the answers, as a list of `%{level, id, title, detail, hint}`, the worst
   first. `:id` is one of:
 
+    * `:scores`: the outputs are neither probabilities nor logits: none is below 0 and some are
+      above 1, as errors and distances are;
     * `:softmax`: the outputs of each row add up to 1, so a row cannot have two labels with a
       high probability;
     * `:never_said`: labels that some rows have and the model never answers;
@@ -152,8 +150,8 @@ defmodule Tycho.Labels do
     who = "Tycho.Labels.findings/3"
     Tycho.Args.options!(opts, @options, who)
     setup = setup!(y, opts, who)
-    outputs = read(probs, setup, who)
-    found(tell(outputs, setup), suggest(outputs, setup), setup)
+    {probs, _} = read = read(probs, setup, who)
+    found(tell(read, setup), suggest(probs, setup), setup)
   end
 
   ## What was given
@@ -161,7 +159,7 @@ defmodule Tycho.Labels do
   @doc false
   # The labels, checked: which rows have each, and from which probability on it is answered.
   def setup!(y, opts, who) do
-    y = Tycho.Args.tensor!(y, "y")
+    y = y |> Tycho.Args.tensor!("y") |> one_label()
 
     unless match?({_, _}, Nx.shape(y)),
       do:
@@ -192,6 +190,9 @@ defmodule Tycho.Labels do
       thresholds: thresholds!(opts[:threshold], k, who)
     }
   end
+
+  # One label may come without the axis of the labels.
+  defp one_label(t), do: if(Nx.rank(t) == 1, do: Nx.new_axis(t, 1), else: t)
 
   # The columns, as lists.
   defp across(t),
@@ -233,9 +234,10 @@ defmodule Tycho.Labels do
   end
 
   @doc false
-  # The probabilities, {rows, labels}, or nil when they are not all numbers.
+  # `{probabilities, scores?}`: {rows, labels}, or nil when they are not all numbers, and whether
+  # what was given looks like the size of something and not like a probability or a logit.
   def read(outputs, %{n: n, k: k}, who) do
-    outputs = Tycho.Args.tensor!(outputs, "probs")
+    outputs = outputs |> Tycho.Args.tensor!("probs") |> one_label()
 
     unless Nx.shape(outputs) == {n, k},
       do:
@@ -246,7 +248,16 @@ defmodule Tycho.Labels do
         )
 
     outputs = outputs |> Nx.as_type(:f32) |> Nx.backend_copy(Nx.BinaryBackend)
-    if Nx.to_number(Nx.any(Nx.is_nan(outputs))) == 0, do: probabilities(outputs)
+
+    if Nx.to_number(Nx.any(Nx.is_nan(outputs))) == 0,
+      do: {probabilities(outputs), scores?(outputs)},
+      else: {nil, false}
+  end
+
+  # Of a few rows it says nothing: the logits of three with the label are all above 0.
+  defp scores?(outputs) do
+    [low, high] = [Nx.reduce_min(outputs), Nx.reduce_max(outputs)] |> Enum.map(&Nx.to_number/1)
+    Nx.axis_size(outputs, 0) >= 10 and is_number(low) and low >= 0 and high > 1
   end
 
   @doc false
@@ -285,8 +296,10 @@ defmodule Tycho.Labels do
   def observe(outputs, setup, who), do: outputs |> read(setup, who) |> tell(setup)
 
   @doc false
-  # As measure/3 says it, with the points of the curve of each label.
-  def tell(nil, setup) do
+  # What `read/3` gives, as measure/3 says it, with the points of the curve of each label.
+  def tell({probs, scores?}, setup), do: probs |> told(setup) |> Map.put(:scores, scores?)
+
+  defp told(nil, setup) do
     labels =
       for {name, label, t, there} <- about(setup) do
         %{label: label, name: name, threshold: t, there: there, points: []}
@@ -305,7 +318,7 @@ defmodule Tycho.Labels do
     |> Map.put(:softmax, false)
   end
 
-  def tell(probs, setup) do
+  defp told(probs, setup) do
     labels =
       columns(probs, setup)
       |> Enum.zip(about(setup))
@@ -505,6 +518,7 @@ defmodule Tycho.Labels do
 
   def found(seen, suggested, setup) do
     [
+      no_probabilities(seen),
       softmax(seen),
       never_said(seen, suggested),
       by_chance(seen),
@@ -516,6 +530,22 @@ defmodule Tycho.Labels do
     |> Enum.reject(&is_nil/1)
     |> Enum.sort_by(&@levels[&1.level])
   end
+
+  defp no_probabilities(%{scores: true}) do
+    %{
+      level: :critical,
+      id: :scores,
+      title: Tycho.Predict.score_title(),
+      detail:
+        "None is below 0 and some are above 1: errors or distances? They are read as logits, " <>
+          "which answer a label from 0 on, so every label is answered in every row.",
+      hint:
+        "Give score / (score + 1), which is between 0 and 1 in the same order. A threshold t " <>
+          "is then a score of t / (1 - t)."
+    }
+  end
+
+  defp no_probabilities(_seen), do: nil
 
   defp softmax(%{softmax: true}) do
     %{

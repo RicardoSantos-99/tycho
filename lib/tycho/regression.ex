@@ -170,6 +170,8 @@ defmodule Tycho.Regression do
 
   defp observed(out, setup, opts, what) do
     inverse = opts[:inverse]
+    y = Nx.tensor(setup[:raw_targets] || setup.targets)
+    if setup.several == nil, do: one_number!(div(Nx.size(out), Nx.axis_size(out, 0)), y, opts)
 
     seen =
       out
@@ -220,6 +222,28 @@ defmodule Tycho.Regression do
   # when it is asked for.
   defp one_answer!(y, opts, who) do
     if opts[:output] == nil, do: Tycho.Args.one_answer!(Nx.shape(y), who, "y has shape")
+  end
+
+  @doc false
+  # A classifier, with the index of each class as `y`: the probability of class 0 would be
+  # compared with the number of the class. `k` is how many numbers the model gives for each row
+  # (nil: not known before it runs), of which the first is looked at when `:output` is not given.
+  def one_number!(k, y, opts, who \\ "Tycho.Regression") do
+    if is_integer(k) and k > 1 and opts[:output] == nil and Nx.size(y) == Nx.axis_size(y, 0) and
+         index?(y, k) do
+      raise ArgumentError,
+            "#{who}: the model gives #{k} numbers for each row, and y has a whole number from 0 " <>
+              "to #{k - 1}: the class of each row? A class is not a number to predict: see " <>
+              "Tycho.Kino.Confusion, Tycho.Kino.Calibration and Tycho.Kino.Slices. If it is one, " <>
+              "output: 0 says that it is the first that the model gives"
+    end
+
+    :ok
+  end
+
+  defp index?(y, k) do
+    whole = y |> Nx.equal(Nx.floor(y)) |> Nx.logical_and(Nx.greater_equal(y, 0))
+    whole |> Nx.logical_and(Nx.less(y, k)) |> Nx.all() |> Nx.to_number() == 1
   end
 
   defp column(t, output, what) do
@@ -528,6 +552,7 @@ defmodule Tycho.Regression do
     Tycho.Args.same_rows!(x, y)
     Tycho.Predict.check_input!(model, x)
     if opts[:output] == nil, do: Tycho.Predict.one_answer!(model, x, "Tycho.Regression")
+    one_number!(Tycho.Predict.outputs(model, x), y, opts)
     names!(opts[:features], x)
     {[x, y], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, 1000))
     {x, setup(y, x, opts, indices)}

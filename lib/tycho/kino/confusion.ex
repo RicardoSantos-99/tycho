@@ -116,7 +116,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Tycho.Args.same_rows!(x, y)
       Tycho.Predict.check_input!(model, x)
       Tycho.Predict.one_answer!(model, x, "Tycho.Kino.Confusion")
-      link = Tycho.Selection.link(x, opts)
+      link = Tycho.Selection.link(x, Keyword.take(opts, [:link]))
       samples = Keyword.get(opts, :samples, 2000)
       n = Tycho.Args.rows_of_data(x, samples)
       all = Tycho.Examples.labels!(y, "Tycho.Kino.Confusion")

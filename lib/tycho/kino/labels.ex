@@ -121,7 +121,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       samples = opts[:samples] || max(500, min(5000, div(@cells, k)))
       {[xs, ys], indices} = Tycho.Args.sample([x, y], samples)
       setup = Labels.setup!(ys, Keyword.take(opts, [:labels, :threshold]), @who)
-      link = Tycho.Selection.link(x, opts)
+      link = Tycho.Selection.link(x, Keyword.take(opts, [:link]))
       text = opts[:text] |> Text.rows!(xs, indices, n, @who) |> Text.for_client()
 
       %{
@@ -226,13 +226,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp take(ctx, %{type: :epoch} = meta, params) when params != nil do
       a = ctx.assigns
-      probs = params |> a.observe.(a.x) |> Labels.read(a.setup, @who)
-      seen = Labels.tell(probs, a.setup)
+      {probs, _} = read = params |> a.observe.(a.x) |> Labels.read(a.setup, @who)
+      seen = Labels.tell(read, a.setup)
 
       epoch = %{
         # (One that is not numbered is the next.)
         epoch: meta[:epoch] || a.seen,
-        metrics: Map.drop(seen, [:labels, :n, :softmax]),
+        metrics: Map.drop(seen, [:labels, :n, :softmax, :scores]),
         labels: for(l <- seen.labels, do: [l.said, l.found, l.average_precision, l.auc]),
         points: for(l <- seen.labels, do: pack(l.points))
       }

@@ -111,7 +111,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Predict.check_input!(model, x)
       if not is_integer(opts[:output]), do: Predict.one_answer!(model, x, @who)
       outputs = Predict.outputs(model, x)
-      link = Tycho.Selection.link(x, opts)
+      link = Tycho.Selection.link(x, Keyword.take(opts, [:link]))
       text = text(opts[:text], x)
       # Ids have no gradient. Of a function we cannot see what it does with them.
       ids? =

@@ -75,7 +75,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       y = Tycho.Args.tensor!(y, "y")
       Tycho.Args.same_rows!(hd(Inputs.tensors(x)), y)
       Tycho.Predict.check_input!(model, x)
-      link = Tycho.Selection.link(x, opts)
+      link = Tycho.Selection.link(x, Keyword.take(opts, [:link]))
       n = Inputs.rows(x)
       {x, [y], indices} = Inputs.sample(x, [y], Keyword.get(opts, :samples, 500))
       {x, y, indices, lost} = whole(x, y, indices)

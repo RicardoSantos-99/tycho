@@ -301,9 +301,15 @@ defmodule Tycho.Slices do
     if opts[:output] == nil and Tycho.Args.targets(y) == :columns,
       do: Tycho.Args.one_answer!(Nx.shape(y), who, "y has shape")
 
-    # Several labels are not numbers: the error of the first, as one, would say little.
-    if opts[:output] == nil and Keyword.get(opts, :task, :auto) == :auto and Tycho.Args.labels?(y),
-      do: Tycho.Examples.labels!(y, who)
+    # Several labels are not numbers: the error of one of them, as one, would say little.
+    if Keyword.get(opts, :task, :auto) == :auto and Tycho.Args.labels?(y) do
+      if opts[:output] == nil, do: Tycho.Examples.labels!(y, who)
+
+      raise ArgumentError,
+            "#{who}: output: is one of several numbers to predict, and y has several labels a row. " <>
+              "Give the label itself, y[[.., #{opts[:output]}]], with its column of the model's " <>
+              "output. To measure how far its probability is from 0 or 1, add task: :regression"
+    end
 
     case task!(y, Keyword.get(opts, :task, :auto), opts[:classes] != nil) do
       :classification -> {:classification, Tycho.Examples.labels!(y, who)}
@@ -2132,7 +2138,12 @@ defmodule Tycho.Slices do
     if opts[:output] == nil, do: Tycho.Predict.one_answer!(model, x, who)
     opts = task_of(opts, model, x, y)
     {[xs, ys], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, 4000))
-    {setup!(xs, ys, opts, who, indices), xs}
+    setup = setup!(xs, ys, opts, who, indices)
+
+    if setup.task == :regression,
+      do: Tycho.Regression.one_number!(Tycho.Predict.outputs(model, x), y, opts, who)
+
+    {setup, xs}
   end
 
   @doc """

@@ -161,7 +161,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         mode: Tycho.Metric.mode!(opts[:mode], "Tycho.Kino.WhatIf.new/2"),
         epochs: epochs,
         seeds: seeds,
-        link: x && Tycho.Selection.link(x, opts)
+        link: x && Tycho.Selection.link(x, Keyword.take(opts, [:link]))
       })
     end
 

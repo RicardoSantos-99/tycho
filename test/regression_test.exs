@@ -518,6 +518,40 @@ defmodule Tycho.RegressionTest do
       Regression.track(model, x, y, colour: 1)
     end
   end
+
+  test "the class of each row is not a number to predict" do
+    {x, _} = Nx.Random.normal(Nx.Random.key(2), shape: {40, 3})
+    y = Nx.argmax(x, axis: 1)
+    # Right every time, and the probability of class 0 is far from the number of the class.
+    probs = Nx.equal(Nx.new_axis(y, 1), Nx.iota({1, 3}))
+    refused = ~r/gives 3 numbers for each row, and y has a whole number from 0 to 2/
+    model = Axon.input("x", shape: {nil, 3}) |> Axon.dense(3, activation: :softmax)
+
+    for y <- [y, Nx.new_axis(y, 1), Nx.as_type(y, :f32)] do
+      assert_raise ArgumentError, refused, fn -> Regression.find(probs, y) end
+      assert_raise ArgumentError, refused, fn -> Regression.track(model, x, y) end
+
+      assert_raise ArgumentError, ~r/Tycho.Slices.* gives 3 numbers/, fn ->
+        Tycho.Slices.track(model, x, y, task: :regression)
+      end
+    end
+
+    # Of a function, it is only known once it answers: that epoch is left out, with a warning.
+    tracker = Regression.track(fn _params, x -> Nx.multiply(x, 2) end, x, y, run: "classes")
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        Tycho.emit(%{}, %{type: :epoch, run: "classes", epoch: 0, params: %{}})
+      end)
+
+    assert log =~ refused
+    assert Regression.result(tracker).epochs == []
+    Regression.stop(tracker)
+
+    # The first of several numbers, as it is by default, and a class asked for by its output.
+    assert Regression.find(x, Nx.multiply(x[[.., 0]], 2)).metrics != nil
+    assert Regression.find(probs, y, nil, output: 0).metrics != nil
+  end
 end
 
 defmodule Tycho.Kino.RegressionTest do

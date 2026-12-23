@@ -395,7 +395,7 @@ defmodule Tycho.TextTest do
       assert connect(K.Embeddings.new(m, x, y, o)).texts == text
       assert connect(K.Embeddings.new(m, x, y, id: :text_w)).texts == nil
 
-      r = connect(K.Regression.new(m, x, Nx.as_type(y, :f32), o))
+      r = connect(K.Regression.new(m, x, Nx.as_type(y, :f32), o ++ [output: 0]))
       assert r.texts == text and r.features == ["words"] and r.inputs == [[2, 3, 5, 1, 2]]
       Tycho.stop(:text_w)
     end

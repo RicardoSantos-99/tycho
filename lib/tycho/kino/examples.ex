@@ -135,7 +135,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       y = Tycho.Args.tensor!(y, "y")
       Tycho.Args.same_rows!(x, y)
       Tycho.Predict.one_answer!(model, x, "Tycho.Kino.Examples")
-      link = Tycho.Selection.link(x, opts)
+      link = Tycho.Selection.link(x, Keyword.take(opts, [:link]))
       n = Nx.axis_size(x, 0)
       {x, y, indices} = Examples.sample(x, y, Keyword.get(opts, :samples, 1000))
       labels = Examples.labels!(y, "Tycho.Kino.Examples")

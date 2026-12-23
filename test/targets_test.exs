@@ -114,7 +114,15 @@ defmodule Tycho.TargetsTest do
         Slices.find(p, y, x)
       end
 
-      assert %{metric: "mean absolute error (output 1 of 3)"} = Slices.find(p, y, x, output: 1)
+      assert_raise ArgumentError,
+                   ~r/several labels a row.*y\[\[\.\., 1\]\].*task: :regression/,
+                   fn ->
+                     Slices.find(p, y, x, output: 1)
+                   end
+
+      assert %{metric: "mean absolute error (output 1 of 3)"} =
+               Slices.find(p, y, x, output: 1, task: :regression)
+
       assert %{task: :regression} = Slices.find(p, y, x, task: :regression)
     end
 

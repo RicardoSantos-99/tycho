@@ -60,6 +60,15 @@ defmodule Tycho.LabelsTest do
     assert Enum.all?(seen.labels, &(not is_map_key(&1, :points)))
   end
 
+  test "one label, with or without an axis of its own" do
+    p = Nx.tensor([[0.9], [0.2], [0.6]])
+    y = Nx.tensor([[1], [0], [0]])
+    seen = Labels.measure(p, y)
+    assert {seen.said, seen.precision, seen.recall} == {2, 0.5, 1.0}
+    assert Labels.measure(p[[.., 0]], y[[.., 0]]) == seen
+    assert Labels.measure(p, [1, 0, 0]) == seen
+  end
+
   test "a threshold for each label, and logits" do
     p = Nx.tensor([[0.9, 0.1], [0.3, 0.3], [0.2, 0.05]])
     y = [[1, 0], [1, 1], [0, 0]]
@@ -137,6 +146,21 @@ defmodule Tycho.LabelsTest do
       refute :one_class in ids(Labels.findings(p, y))
     end
 
+    test "sizes that are neither probabilities nor logits: an error, a distance" do
+      {p, y} = several(200, [0.3, 0.2], 1)
+      # Never below 0, and above 1 for some: as logits, every row would have every label.
+      found = p |> Nx.multiply(5) |> Labels.findings(y) |> finding(:scores)
+      assert found.level == :critical and found.detail =~ "every label is answered in every row"
+      # The way out that it gives, logits, and too few rows to tell.
+      score = Nx.multiply(p, 5)
+      assert score |> Nx.divide(Nx.add(score, 1)) |> Labels.findings(y) |> finding(:scores) == nil
+
+      assert p |> Nx.subtract(0.5) |> Nx.multiply(9) |> Labels.findings(y) |> finding(:scores) ==
+               nil
+
+      assert finding(Labels.findings(score[0..8], y[0..8]), :scores) == nil
+    end
+
     test "a label by chance, one that is not there, and more answers than labels" do
       {p, y} = several(600, [0.4, 0.4, 0.4], 6)
       {q, _} = several(600, [0.4], 7)
@@ -167,7 +191,8 @@ defmodule Tycho.LabelsTest do
     p = Nx.tensor([[0.1, 0.2], [0.1, 0.9]])
     y = [[1, 0], [0, 1]]
     says = fn message, fun -> assert_raise ArgumentError, message, fun end
-    says.(~r/y has a column of 0 and 1/, fn -> Labels.measure(p, [1, 0]) end)
+    says.(~r/y has a column of 0 and 1/, fn -> Labels.measure(p, [[[1, 0]], [[0, 1]]]) end)
+    says.(~r/2 rows of 1 labels.*\{2, 2\}/, fn -> Labels.measure(p, [1, 0]) end)
     says.(~r/other values in it/, fn -> Labels.measure(p, [[1, 2], [0, 1]]) end)
     says.(~r/other values in it/, fn -> Labels.measure(p, [[1, 0.5], [0, 1]]) end)
     says.(~r/2 rows of 2 labels.*\{2, 1\}/, fn -> Labels.measure(p[[.., 0..0]], y) end)
@@ -325,7 +350,10 @@ defmodule Tycho.LabelsTest do
         new.(model(2), x, y, [])
       end)
 
-      says.(~r/y has a column of 0 and 1/, fn -> new.(model(), x, y[[.., 0]], []) end)
+      says.(~r/y has 1 label, and the model's output has shape/, fn ->
+        new.(model(), x, y[[.., 0]], [])
+      end)
+
       says.(~r/:classes/, fn -> new.(model(), x, y, classes: ~w(a b c)) end)
     end
   end

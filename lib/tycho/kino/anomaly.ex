@@ -140,7 +140,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         {copies, Anomaly.observe(copies, shuffled && copy.(params, shuffled), setup, @who)}
       end
 
-      set_up(setup, tell, indices, n, Tycho.Selection.link(x, opts), opts)
+      set_up(setup, tell, indices, n, Tycho.Selection.link(x, Keyword.take(opts, [:link])), opts)
     end
 
     @doc false
@@ -148,7 +148,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def setup(%Tycho.Predictions.Sent{}, sent, _y, opts) do
       setup = Anomaly.setup!(sent, Keyword.take(opts, @options), @who)
       # (The rows are not here for the other widgets to be known by.)
-      link = Tycho.Selection.link(nil, Keyword.put_new(opts, :link, false))
+      link = Tycho.Selection.link(nil, link: Keyword.get(opts, :link, false))
       opts = Keyword.put(opts, :anomalies, sent.y)
       tell = fn sent -> {sent, Anomaly.observe(sent, nil, setup, @who)} end
       set_up(setup, tell, sent.index, sent.rows, link, opts)

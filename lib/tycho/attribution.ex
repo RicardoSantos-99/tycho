@@ -121,6 +121,7 @@ defmodule Tycho.Attribution do
   the options of each call.
   """
   def explainer(model, opts \\ []) do
+    Tycho.Args.options!(opts, [:output, :task], "Tycho.Attribution.explainer/2")
     ids? = embeds?(model)
     {output, column} = output!(Keyword.get(opts, :task, :classification), opts[:output])
     compiled = compiled(model, output)
@@ -136,6 +137,7 @@ defmodule Tycho.Attribution do
       if is_struct(model, Axon), do: &Predict.model_state/1, else: &Tycho.Landscape.data/1
 
     explain = fn params, example, opts ->
+      Tycho.Args.options!(opts, ~w(baseline class method row steps)a, "Tycho.Attribution")
       method = Keyword.get(opts, :method, if(ids?, do: :occlusion, else: :integrated))
       if ids?, do: differentiable!(method)
 

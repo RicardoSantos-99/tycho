@@ -1,3 +1,5 @@
+Code.require_file("support/broken_training.exs", __DIR__)
+
 defmodule Tycho.ArgsTest do
   use ExUnit.Case, async: false
 
@@ -21,6 +23,38 @@ defmodule Tycho.ArgsTest do
     end
 
     assert_raise ArgumentError, ~r/must be a keyword list/, fn -> Args.options!(5, [], "f/1") end
+  end
+
+  test "each widget, and each function, refuses an option that it does not know" do
+    models = Tycho.BrokenTraining.models()
+
+    taken =
+      for {kind, _model, new} <- Tycho.BrokenTraining.widgets(models),
+          not refuses?(fn -> new.(id: {:options, kind}, run: "options", rnu: 1) end),
+          do: kind
+
+    assert taken == []
+
+    x = Nx.iota({4, 4}, type: :f32)
+
+    for {name, call} <- [
+          # Every run would be heard, and not the one named.
+          {"Tycho.listen/3", fn -> Tycho.listen(:options, fn _, _ -> :ok end, rnu: "a") end},
+          {"Tycho.Selection.link/2", fn -> Tycho.Selection.link(x, rnu: false) end},
+          {"Tycho.Attention.normalize/2", fn -> Tycho.Attention.normalize(x, rnu: 1) end},
+          {"Tycho.Attribution.explainer/2",
+           fn -> Tycho.Attribution.explainer(models.dense, rnu: 1) end},
+          {"Tycho.Attribution",
+           fn -> Tycho.Attribution.explainer(models.dense).(%{}, x[0..0], rnu: 1) end}
+        ],
+        do: assert_raise(ArgumentError, ~r/^#{Regex.escape(name)}: unknown option :rnu/, call)
+  end
+
+  defp refuses?(call) do
+    call.()
+    false
+  rescue
+    e in ArgumentError -> e.message =~ "unknown option :rnu"
   end
 
   test "a name in the middle of a sentence is quoted when it is only punctuation" do

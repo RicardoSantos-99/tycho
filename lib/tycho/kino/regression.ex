@@ -112,7 +112,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @doc false
     def setup(model, x, y, opts) do
       id = Keyword.get(opts, :id, :tycho_regression)
-      link = Tycho.Selection.link(Tycho.Args.tensor!(x, "x"), opts)
+      link = Tycho.Selection.link(Tycho.Args.tensor!(x, "x"), Keyword.take(opts, [:link]))
       {xs, setup} = Regression.prepare!(model, x, y, named(opts, Tycho.Args.tensor!(x, "x")))
       %{targets: targets, indices: indices} = setup
       n = x |> Tycho.Args.tensor!("x") |> Tycho.Args.rows_of_data(opts[:samples])

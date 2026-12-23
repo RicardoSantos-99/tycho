@@ -43,6 +43,8 @@ defmodule Tycho.Selection do
   name given, or (by default) a fingerprint of `x`.
   """
   def link(x, opts) do
+    Tycho.Args.options!(opts, [:link], "Tycho.Selection.link/2")
+
     case Keyword.get(opts, :link, :auto) do
       false -> nil
       nil -> nil
