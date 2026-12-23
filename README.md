@@ -168,7 +168,12 @@ download MNIST through `scidata`).
 
 ## Stability
 
-Tycho is at 0.4. Meant to stay, with a deprecation first if it has to change: the core
+Tycho is at 0.4. With a model in Axon that reads a table, images or text, a panel does not show
+a false number in silence: it measures what it can read, and refuses or warns of the rest.
+[What works with what](guides/what_works.md) says which panel takes which kind of answer, in a
+table that the tests check, and [Known limits](guides/known_limits.md) what is not told.
+
+Meant to stay, with a deprecation first if it has to change: the core
 (`Tycho.emit/2`, `Tycho.listen/3`, `Tycho.Axon.attach/2`, recording and replay,
 `Tycho.Runs`, `Tycho.Control`, `Tycho.Checkpoint`, `Tycho.diagnose/2`, `Tycho.Report`,
 `Tycho.Terminal`), the recording format (a newer Tycho reads older recordings), the
@@ -176,10 +181,10 @@ widgets and their shared options (`:run`, `:id`, `:classes`, `:features`, `:samp
 `:inputs`), and the analyses with their `track/4`, `result/1` and `stop/1`.
 
 **Experimental**, marked as such in their documentation, may still change in a 0.x version:
-what if, forks, `Tycho.Loop`, the flight recorder, the Python package, remote trainings,
-hyperparameter search, seeds, two models compared, landscapes and sharpness, optimizer
-races, genetic algorithms, attention and attribution, t-SNE and UMAP, and linked
-selections.
+what if, forks, `Tycho.Loop`, the flight recorder, the Python package, the predictions and
+samples that a training sends, remote trainings, hyperparameter search, seeds, two models
+compared, landscapes and sharpness, optimizer races, genetic algorithms, attention and
+attribution, t-SNE and UMAP, linked selections, and masks (one answer per pixel or word).
 
 ## Compatibility
 

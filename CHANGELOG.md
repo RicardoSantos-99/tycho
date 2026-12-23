@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+* **What Tycho promises is written, and the tests hold it to it.** The new guide
+  [What works with what](guides/what_works.md) has a table of which panel takes which kind of answer
+  (classes, yes or no, a number, several labels, a copy of the input...), and the suite reads that
+  table and checks each cell, the numbers against others worked out without Tycho.
+  [Known limits](guides/known_limits.md) has what is not told or is less exact. Labels, Forecast and
+  Anomaly are inside the promise: they are not experimental.
+* **What that table found**, all of it numbers that meant something else, shown without a word:
+  * Regression, and Slices with `task: :regression`, took a classifier with the class of each row
+    as `y`, and compared the probability of class 0 with the number of the class. They refuse it,
+    and name the panels for it;
+  * Slices with `output:` and several labels a row compared a probability with a 0 or 1 as if it
+    were a number. It is refused, with how to look at one label;
+  * Labels took the scores of a distance or an error (never below 0, some above 1) for logits, with
+    every label answered in every row. It says so. One label may come as `{n}`, as in the others;
+  * `Tycho.listen/3`, `Tycho.Selection.link/2`, `Tycho.Attention.normalize/2` and the explainers of
+    `Tycho.Attribution` ignored an option they do not know. With `rnu: "a"` in place of `run:`,
+    every training was heard. They refuse it, as the others do.
 * **A model with several inputs** was read by the shape of its input alone, and `Tycho.Axon.attach/2`
   could not tell what it answers. A recommender (a user and a film) that predicts a rating of 1 to 5
   with `predictions: true` stopped at the end of the first epoch with "a class is 5, and the model

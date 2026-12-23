@@ -67,7 +67,8 @@ defmodule Tycho.MixProject do
              can_its_confidence_be_trusted
              when_the_target_is_a_number one_answer_per_pixel
              convolutions why_this_prediction
-             record_and_replay training_elsewhere from_python outside_livebook without_axon)
+             record_and_replay training_elsewhere from_python outside_livebook without_axon
+             what_works known_limits)
 
   defp docs do
     [
