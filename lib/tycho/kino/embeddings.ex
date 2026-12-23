@@ -67,7 +67,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
 
       id = Keyword.get(opts, :id, :tycho_embeddings)
-      x = Tycho.Args.tensor!(x, "x")
+      x = Tycho.Args.inside!(x, "x")
       y = Tycho.Args.tensor!(y, "y")
       Tycho.Args.same_rows!(x, y)
       Tycho.Predict.check_input!(model, x)

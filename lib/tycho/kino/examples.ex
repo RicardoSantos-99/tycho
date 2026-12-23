@@ -159,7 +159,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       widget =
         Kino.JS.Live.new(__MODULE__, %{
           client: client,
-          predict: Tycho.Predict.build(model, indices),
+          predict: Tycho.Predict.build(model, indices, labels),
           x: x,
           labels: labels,
           indices: indices,

@@ -485,6 +485,44 @@ defmodule Tycho.Kino.AttributionStatesTest do
     assert {:error, "At epoch 1, there is no example 12"} = explain(widget, 12, 0)
   end
 
+  test "a function that looks up ids, and whose number is no class" do
+    [user, film] = for n <- ["user", "film"], do: Axon.input(n, shape: {nil})
+    model = Axon.add(Axon.embedding(user, 3, 1), Axon.embedding(film, 3, 1))
+    f = fn p, x -> Axon.predict(model, p, %{"user" => x[[.., 0]], "film" => x[[.., 1]]}) end
+    x = Nx.tensor(for u <- 0..2, m <- 0..2, do: [u, m])
+    kernels = [Nx.tensor([[0.0], [1.0], [-1.0]]), Nx.tensor([[1.0], [2.0], [4.0]])]
+
+    weights =
+      for {k, i} <- Enum.with_index(kernels), into: %{}, do: {"embedding_#{i}", %{"kernel" => k}}
+
+    asked = fn opts, more ->
+      widget = Attribution.new(f, x, [examples: 9, id: :attr_states] ++ opts)
+      epoch("r", 0, weights)
+      page = page(widget)
+      Tycho.stop(:attr_states)
+      {page, explain(widget, 8, 0, more)}
+    end
+
+    assert {_, {:error, "At epoch 1, the function looks its rows up in an embedding" <> how}} =
+             asked.([task: :regression], %{})
+
+    assert how =~ "baseline: :rows in Tycho.Kino.Attribution"
+
+    # (Of how many outputs it has, a function says nothing.)
+    assert {%{of: nil, methods: ["occlusion"]}, {:ok, %{score: 3.0, values: [a, b]}}} =
+             asked.([task: :regression, baseline: :rows], %{"method" => "occlusion"})
+
+    assert_in_delta a, -1.0, 1.0e-4
+    assert_in_delta b, 4 - 7 / 3, 1.0e-4
+
+    ratings = Nx.tensor(for i <- 0..8, do: rem(i, 5) + 1)
+
+    assert {_, {:error, wrong}} =
+             asked.([y: ratings, baseline: :rows], %{"method" => "occlusion"})
+
+    assert wrong =~ "a label is 5" and wrong =~ "task: :regression"
+  end
+
   test "the mean of x leaves out what is not a number" do
     m = Axon.input("x", shape: {nil, 2}) |> Axon.dense(2, activation: :softmax)
     x = Nx.tensor([[1.0, 2.0], [:nan, 4.0], [3.0, 6.0]])

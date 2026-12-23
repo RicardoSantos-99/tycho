@@ -179,7 +179,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         texts: all.text && Enum.map(indices, &said(all, &1)),
         indices: indices,
         labels: if(y, do: truth(y, task, output)),
-        of: if(task == :regression and outputs > 1, do: %{index: output, of: outputs}),
+        of: if(task == :regression, do: which(output, outputs, opts)),
         classes: classes,
         images: images,
         features: features,
@@ -256,6 +256,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Tycho.Args.targets(y) == :columns and
         y |> Nx.multiply(Nx.subtract(y, 1)) |> Nx.not_equal(0) |> Nx.any() |> Nx.to_number() == 1
     end
+
+    # Of how many, a function does not say.
+    defp which(output, nil, opts), do: if(opts[:output], do: %{index: output, of: nil})
+    defp which(output, outputs, _opts) when outputs > 1, do: %{index: output, of: outputs}
+    defp which(_output, _one, _opts), do: nil
 
     defp truth(y, :classification, _output),
       do: Tycho.Examples.labels!(y, "Tycho.Kino.Attribution")
@@ -485,6 +490,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           row = Enum.at(a.client.indices, i)
           opts = Keyword.merge(a.options, method: method, class: request["class"], row: row)
           result = a.explain.(snap.params, a.x[i..i], opts)
+
+          # What a function gives is known only now.
+          if a.task == :classification and a.client.labels,
+            do: Predict.check_classes!(a.client.labels, length(result.probabilities), @who)
 
           send_event(ctx, ctx.origin, "explained", %{
             example: i,

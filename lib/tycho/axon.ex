@@ -52,7 +52,9 @@ if Code.ensure_loaded?(Axon) do
         `[anomalies: marks, features: names]` say which rows are anomalies, for their
         `"validation_auc"`. In place of `true`, `[classes: names]` and
         `[inputs: true, features: names, categories: map]`: the rows themselves are sent, once,
-        only when asked. `task: :regression` for numbers, when they could be read as classes.
+        only when asked. Of a model with several inputs, `inputs:` takes those rows, a tensor
+        with the inputs side by side. `task: :regression` for numbers, when they could be read
+        as classes.
         See `Tycho.Predictions`.
       * `:gradients`: `{x, y}`: also emit, at the end of each epoch, the loss gradients
         on this fixed sample, in inference mode as the validation (no dropout; batch
@@ -1344,7 +1346,7 @@ if Code.ensure_loaded?(Axon) do
             if opts[:predictions] not in [nil, false],
               do: Tycho.Validation.sender!(model, x, y, opts[:predictions])
 
-          answers = if is_struct(x, Nx.Tensor), do: Tycho.Predict.output_shape(model, x)
+          answers = Tycho.Predict.output_shape(model, x)
 
           measure = fn %{step_state: step_state, metrics: train_metrics}, send ->
             weights = step_weights(step_state)

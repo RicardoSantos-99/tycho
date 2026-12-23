@@ -235,6 +235,33 @@ defmodule Tycho.AxonTest do
             end)
     end
 
+    defp recommender do
+      [user, film] = for n <- ["user", "film"], do: Axon.input(n, shape: {nil})
+      add = [Axon.embedding(user, 5, 1), Axon.embedding(film, 4, 1)]
+      both = Nx.tensor(for u <- 0..4, f <- 0..3, do: [u, f])
+      ratings = Nx.tensor(for(u <- 0..4, f <- 0..3, do: [rem(u + f, 5) + 1.0]))
+      {Axon.add(add), %{"user" => both[[.., 0]], "film" => both[[.., 1]]}, both, ratings}
+    end
+
+    test "of a model with several inputs, whose answers are numbers" do
+      {model, x, both, y} = recommender()
+      named = [inputs: both, features: ["user", "film"]]
+      state = fit(model, :mean_squared_error, {x, y}, predictions: named)
+      assert [%{task: :regression} = zero, %{task: :regression} = last] = sent()
+      assert zero.inputs == both and zero.features == ["user", "film"]
+      assert close?(last.outputs, Axon.predict(model, state, x))
+
+      for {inputs, message} <- [
+            {true, ~r/Of several, give the rows to send, the inputs side by side/},
+            {both[0..3], ~r/inputs: has 4 rows but y has 20/},
+            {:all, ~r/inputs: is true or a tensor with the rows to send, got: :all/}
+          ],
+          do:
+            assert_raise(ArgumentError, message, fn ->
+              fit(model, :mean_squared_error, {x, y}, predictions: [inputs: inputs])
+            end)
+    end
+
     test "what it cannot send is refused before the training" do
       x = Nx.iota({4, 2}, type: :f32)
       model = Axon.input("x", shape: {nil, 2}) |> Axon.dense(3, activation: :softmax)

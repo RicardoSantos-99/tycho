@@ -27,20 +27,22 @@ defmodule Tycho.Predict do
   @batch 1024
   @percent "the probabilities of each row add up to 100: they are percentages. Divide them by 100"
 
-  def build(model, rows \\ nil)
+  def build(model, rows \\ nil, labels \\ [])
 
   # Predicted where the training is: what comes in the place of the weights.
-  def build(%Tycho.Predictions.Sent{}, _rows), do: fn outputs, _x -> outputs end
+  def build(%Tycho.Predictions.Sent{}, _rows, _labels), do: fn outputs, _x -> outputs end
 
-  def build(model, rows) do
+  def build(model, rows, labels) do
     run = run(model, rows)
     kind = output_kind(model)
+    # Of numbers to predict, that they are no classes is what is told, by who has the labels.
+    classes? = Enum.all?(labels, &(&1 < 2))
 
     fn params, x ->
       out = run.(params, x)
 
       # Once: a widget reads the same model at every epoch.
-      if score?(out, kind) and Process.put(:tycho_score_said, true) == nil,
+      if classes? and score?(out, kind) and Process.put(:tycho_score_said, true) == nil,
         do: warn_score(out, "Tycho")
 
       probabilities(out, kind)
@@ -178,17 +180,22 @@ defmodule Tycho.Predict do
   end
 
   @doc false
-  # Of one row; nil for a model with several inputs or outputs.
+  # Of one row; nil for a model with several outputs. The `x` of several inputs is a map or a
+  # tuple of them.
   def output_shape(model, x) do
-    template = Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
-
-    case Axon.get_output_shape(model, template) do
+    case Axon.get_output_shape(model, one_row(x)) do
       %Nx.Tensor{shape: shape} -> shape
       shape when is_tuple(shape) -> shape
     end
   rescue
     _ -> nil
   end
+
+  defp one_row(%Nx.Tensor{} = x), do: Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
+  defp one_row(%{} = x), do: Map.new(x, fn {name, t} -> {name, one_row(t)} end)
+
+  defp one_row(x) when is_tuple(x),
+    do: x |> Tuple.to_list() |> Enum.map(&one_row/1) |> List.to_tuple()
 
   @doc false
   # Raises when the model gives an answer for each position of a row. What a function gives is
@@ -253,7 +260,8 @@ defmodule Tycho.Predict do
                 if(k == 2,
                   do:
                     ". If it gives one number per row, this is a regression: " <>
-                      "Tycho.Kino.Regression, or task: :regression in Tycho.Slices",
+                      "Tycho.Kino.Regression, or task: :regression in Tycho.Slices and " <>
+                      "Tycho.Kino.Attribution",
                   else: ""
                 )
 

@@ -57,7 +57,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           do: positive!(key, opts[key])
 
       id = Keyword.get(opts, :id, :tycho_conv)
-      x = Tycho.Args.tensor!(x, "x")
+      x = Tycho.Args.inside!(x, "x")
       y = opts[:y] && Tycho.Args.tensor!(opts[:y], "y:")
       Tycho.Args.same_rows!(x, y, {"x", "y:"})
       Predict.check_input!(model, x)

@@ -53,7 +53,7 @@ defmodule Tycho.Validation do
 
       if task != :labels and not Predict.positions?(model, x), do: one_answer!(y)
       kind = Predict.output_kind(model)
-      once = once!(x, opts)
+      once = once!(x, y, opts)
 
       cond do
         task == :regression -> numbers(y, opts, once)
@@ -117,11 +117,8 @@ defmodule Tycho.Validation do
   end
 
   # What is sent with the first epoch: the names, and the rows when asked.
-  defp once!(x, opts) do
-    if opts[:inputs] do
-      unless is_struct(x, Nx.Tensor),
-        do: raise(ArgumentError, "#{@who}: inputs: are of a model with one input")
-
+  defp once!(x, y, opts) do
+    if x = sent_rows!(opts[:inputs], x, y) do
       features = Args.names!(opts[:features], "features")
       Args.categories!(opts[:categories], features)
       {x, Keyword.take(opts, [:classes, :features, :categories])}
@@ -133,6 +130,30 @@ defmodule Tycho.Validation do
       {nil, Keyword.take(opts, [:classes])}
     end
   end
+
+  defp sent_rows!(asked, _x, _y) when asked in [nil, false], do: nil
+  defp sent_rows!(true, %Nx.Tensor{} = x, _y), do: x
+
+  defp sent_rows!(true, _x, _y),
+    do:
+      raise(
+        ArgumentError,
+        "#{@who}: inputs: true is of a model with one input. Of several, give the rows to " <>
+          "send, the inputs side by side: inputs: Nx.stack([a, b], axis: 1)"
+      )
+
+  defp sent_rows!(%Nx.Tensor{} = rows, _x, y) do
+    Args.same_rows!(rows, y, {"#{@who}: inputs:", "y"})
+    rows
+  end
+
+  defp sent_rows!(other, _x, _y),
+    do:
+      raise(
+        ArgumentError,
+        "#{@who}: inputs: is true or a tensor with the rows to send, got: " <>
+          inspect(other, limit: 5)
+      )
 
   defp classes(model, x, y, opts, {inputs, names}, kind) do
     labels = Tycho.Examples.labels!(y, @who)

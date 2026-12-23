@@ -196,6 +196,23 @@ defmodule Tycho.Args do
     do: raise(ArgumentError, "#{name} must be a tensor, got: #{inspect(other, limit: 5)}")
 
   @doc """
+  The same for what looks inside the layers of a model, where a function in its place has
+  nothing to show.
+  """
+  def inside!(%{} = inputs, name) when not is_struct(inputs) and map_size(inputs) > 0,
+    do:
+      raise(
+        ArgumentError,
+        "#{name} must be one tensor, got a map of #{map_size(inputs)} " <>
+          "(#{inputs |> Map.keys() |> Enum.map_join(", ", &inspect/1)}). This looks inside the " <>
+          "layers, of a model with one input. The same network on one tensor, its layers with " <>
+          "the same names, reads the weights of the one that trains: all = Axon.input(\"all\", " <>
+          "shape: {nil, 2}), and in place of each input Axon.nx(all, & &1[[.., 0]])"
+      )
+
+  def inside!(other, name), do: tensor!(other, name)
+
+  @doc """
   What the targets `y` hold: `:column` (one value per row), `:classes` (a column per class:
   one-hot rows, or rows of shares that add up to 1) or `:columns` (several values per row,
   that do not say one class: several labels, or several numbers).

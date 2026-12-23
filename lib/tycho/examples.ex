@@ -417,7 +417,7 @@ defmodule Tycho.Examples do
     {x, y, indices} = sample(x, y, Keyword.get(opts, :samples, 1000))
     labels = labels!(y)
     Tycho.Predict.check_classes!(labels, Tycho.Predict.outputs(model, x), "Tycho.Examples")
-    predict = Tycho.Predict.build(model, indices)
+    predict = Tycho.Predict.build(model, indices, labels)
     id = Keyword.get(opts, :id, {__MODULE__, make_ref()})
     {:ok, agent} = Agent.start(fn -> [] end)
 

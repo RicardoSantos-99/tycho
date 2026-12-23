@@ -135,7 +135,7 @@ defmodule Tycho.Attribution do
     prepare =
       if is_struct(model, Axon), do: &Predict.model_state/1, else: &Tycho.Landscape.data/1
 
-    fn params, example, opts ->
+    explain = fn params, example, opts ->
       method = Keyword.get(opts, :method, if(ids?, do: :occlusion, else: :integrated))
       if ids?, do: differentiable!(method)
 
@@ -177,6 +177,31 @@ defmodule Tycho.Attribution do
       })
       |> answered!(params)
     end
+
+    if is_function(model),
+      do: fn params, example, opts -> of_ids(fn -> explain.(params, example, opts) end) end,
+      else: explain
+  end
+
+  # That a function looks its rows up in an embedding is known when it is given one that is
+  # no id: what is derived takes floats.
+  defp of_ids(explain) do
+    explain.()
+  rescue
+    e ->
+      if Exception.message(e) =~ "indices must be an integer tensor" do
+        reraise ArgumentError,
+                [
+                  message:
+                    "the function looks its rows up in an embedding: x holds ids, and the " <>
+                      "gradient by an id does not exist. method: :occlusion takes each one out " <>
+                      "in turn, with other rows in its place: baseline: :rows in " <>
+                      "Tycho.Kino.Attribution, or some rows of x"
+                ],
+                __STACKTRACE__
+      else
+        reraise e, __STACKTRACE__
+      end
   end
 
   # The example and the baseline are numbers, so where there is none the weights are to blame.

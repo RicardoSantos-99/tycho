@@ -103,6 +103,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             {[taken], _} = Tycho.Args.sample([x], rows!(opts[:samples], x))
             taken
 
+          %{} = several when not is_struct(several) ->
+            Tycho.Args.inside!(several, "inputs:")
+
           other ->
             raise ArgumentError,
                   "inputs: must be an {n, features} tensor, got: #{inspect(other, limit: 5)}"
