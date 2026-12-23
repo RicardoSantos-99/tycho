@@ -274,9 +274,15 @@ defmodule Tycho.PerformanceTest do
       x = Nx.iota({200, 4}, type: :f32) |> Nx.divide(800)
       batches = Enum.zip(Nx.to_batched(x, 10), Nx.to_batched(Nx.broadcast(0.5, {200, 1}), 10))
 
-      busy = fn ->
-        Task.await(Task.async(fn -> Tycho.Busy.run(fn -> Process.sleep(15) end) end))
+      # A sleep takes longer on a busy machine: it is compared with what it took.
+      slept = :counters.new(1, [])
+
+      sleep = fn ->
+        {us, :ok} = :timer.tc(fn -> Process.sleep(15) end)
+        :counters.add(slept, 1, us)
       end
+
+      busy = fn -> Task.await(Task.async(fn -> Tycho.Busy.run(sleep) end)) end
 
       train = fn data, options ->
         Axon.input("x", shape: {nil, 4})
@@ -301,7 +307,8 @@ defmodule Tycho.PerformanceTest do
 
       t = train.(held, [])
       assert t.steps == 20
-      assert_in_delta t.widgets, 8 * 0.0155, 0.03
+      # Of the two epochs, the last one.
+      assert_in_delta t.widgets, :counters.get(slept, 1) / 2 / 1.0e6, 0.03
       assert t.data >= 19 * 0.003 and t.data < 0.12
       assert_in_delta t.seconds, t.compute + t.data + t.widgets + t.overhead, 0.01
 
