@@ -22,6 +22,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     so), and one that goes on from an epoch keeps the epochs before it. Give it `run:` to
     pick which. See `Tycho.Conv` for the computation.
 
+    Of a model with several inputs, `x` is the map Axon takes, `%{"photo" => photos, "age" =>
+    ages}`: the picture of an example is that of the input the first convolution reads.
+
     Options:
       * `:examples`: how many rows of `x` can be picked (default 12, evenly spaced);
       * `:y`: their targets (one-hot or class indices), to show the true class;
@@ -39,7 +42,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS.Live
     use Tycho.Kino.Assets, "conv.js"
 
-    alias Tycho.{Conv, History, Image, Predict}
+    alias Tycho.{Conv, History, Image, Inputs, Predict}
     alias Tycho.Kino.{Follow, Graph, Relay}
 
     @flush 200
@@ -57,9 +60,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           do: positive!(key, opts[key])
 
       id = Keyword.get(opts, :id, :tycho_conv)
-      x = Tycho.Args.inside!(x, "x")
+      x = Inputs.inputs!(x, model, "x")
       y = opts[:y] && Tycho.Args.tensor!(opts[:y], "y:")
-      Tycho.Args.same_rows!(x, y, {"x", "y:"})
+      Tycho.Args.same_rows!(hd(Inputs.tensors(x)), y, {"x", "y:"})
       Predict.check_input!(model, x)
       maps = Conv.map_layers(model, x)
       convs = Conv.convolutions(model, x)
@@ -74,7 +77,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
               )
       end
 
-      {[x, y], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :examples, 12))
+      {x, [y], indices} = Inputs.sample(x, [y], Keyword.get(opts, :examples, 12))
       # An answer for each pixel is no prediction for the picture: the maps alone.
       positions? = Predict.positions?(model, x)
       if y, do: Predict.one_answer!(model, x, @who)
@@ -86,11 +89,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         Predict.check_columns!(y, outputs, @who)
       end
 
+      image = Keyword.get(opts, :image, true)
+      # Of several inputs, the one that the first convolution reads.
+      picture = Inputs.picture(x, image, Conv.reads(model, hd(convs).name))
+
       client = %{
         indices: indices,
         labels: labels,
         classes: Tycho.Args.class_names!(opts[:classes], outputs),
-        images: Image.option(x, Keyword.get(opts, :image, true)),
+        images: picture && Image.option(picture, image),
         maps: Enum.map(maps, &Map.take(&1, [:name, :op, :h, :w, :channels, :source]))
       }
 
@@ -324,11 +331,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     # The maps of an example at a snapshot, and the prediction; what cannot be computed is
     # said in its place.
     defp maps(a, snap, i) do
-      example = a.x[i..i]
+      example = Inputs.slice(a.x, i, 1)
       at = if snap.start, do: "At the start", else: "At epoch #{snap.epoch + 1}"
       answer = %{example: i, key: snap.key, layers: [], probs: nil, note: nil}
 
-      if Tycho.Args.whole([example]) == [] do
+      if Tycho.Args.whole(Inputs.tensors(example)) == [] do
         row = Enum.at(a.client.indices, i)
         %{answer | note: "Row #{row} of x has a NaN or an infinite: it has no maps."}
       else

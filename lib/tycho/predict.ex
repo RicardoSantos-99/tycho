@@ -183,7 +183,7 @@ defmodule Tycho.Predict do
   # Of one row; nil for a model with several outputs. The `x` of several inputs is a map or a
   # tuple of them.
   def output_shape(model, x) do
-    case Axon.get_output_shape(model, one_row(x)) do
+    case Axon.get_output_shape(model, template(x)) do
       %Nx.Tensor{shape: shape} -> shape
       shape when is_tuple(shape) -> shape
     end
@@ -191,11 +191,13 @@ defmodule Tycho.Predict do
     _ -> nil
   end
 
-  defp one_row(%Nx.Tensor{} = x), do: Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
-  defp one_row(%{} = x), do: Map.new(x, fn {name, t} -> {name, one_row(t)} end)
+  @doc false
+  # That of one row.
+  def template(%Nx.Tensor{} = x), do: Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
+  def template(%{} = x), do: Map.new(x, fn {name, t} -> {name, template(t)} end)
 
-  defp one_row(x) when is_tuple(x),
-    do: x |> Tuple.to_list() |> Enum.map(&one_row/1) |> List.to_tuple()
+  def template(x) when is_tuple(x),
+    do: x |> Tuple.to_list() |> Enum.map(&template/1) |> List.to_tuple()
 
   @doc false
   # Raises when the model gives an answer for each position of a row. What a function gives is
@@ -205,7 +207,7 @@ defmodule Tycho.Predict do
       do:
         model
         |> output_shape(x)
-        |> put_elem(0, Nx.axis_size(x, 0))
+        |> put_elem(0, Tycho.Inputs.rows(x))
         |> Tycho.Args.one_answer!(who, "the model gives")
 
     :ok
@@ -295,6 +297,9 @@ defmodule Tycho.Predict do
     :ok
   end
 
+  # (Of several inputs, `Tycho.Inputs.inputs!/3` has.)
+  def check_input!(_model, x) when is_map(x) and not is_struct(x), do: :ok
+
   def check_input!(model, x) do
     with true <- Code.ensure_loaded?(Axon) and is_struct(model, Axon),
          [{_name, shape}] when is_tuple(shape) <- Map.to_list(Axon.get_inputs(model)),
@@ -360,14 +365,14 @@ defmodule Tycho.Predict do
   end
 
   defp output!(%Nx.Tensor{} = out, x) do
-    rows = Nx.axis_size(x, 0)
+    rows = Tycho.Inputs.rows(x)
 
     if Nx.rank(out) > 0 and Nx.axis_size(out, 0) == rows,
       do: out,
       else: wrong_output!("shape #{inspect(Nx.shape(out))}", rows)
   end
 
-  defp output!(other, x), do: wrong_output!(inspect(other, limit: 5), Nx.axis_size(x, 0))
+  defp output!(other, x), do: wrong_output!(inspect(other, limit: 5), Tycho.Inputs.rows(x))
 
   defp wrong_output!(got, rows),
     do:
@@ -414,14 +419,15 @@ defmodule Tycho.Predict do
   end
 
   def batched(x, fun) do
-    n = Nx.axis_size(x, 0)
+    n = Tycho.Inputs.rows(x)
 
     if n <= @batch do
       fun.(x)
     else
       x
-      |> Nx.to_batched(@batch, leftover: :repeat)
-      |> Enum.map(fun)
+      |> Tycho.Inputs.tensors()
+      |> Enum.map(&Nx.to_batched(&1, @batch, leftover: :repeat))
+      |> Enum.zip_with(&fun.(Tycho.Inputs.put(x, &1)))
       |> Nx.concatenate()
       |> Nx.slice_along_axis(0, n)
     end

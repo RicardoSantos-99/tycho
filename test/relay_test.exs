@@ -161,7 +161,7 @@ defmodule Tycho.Kino.RelayTest do
 
     before = %{"d" => %{"kernel" => Nx.tensor([[1.0, 0.0], [0.0, 1.0]])}}
     later = %{"d" => %{"kernel" => Nx.tensor([[1.0, 0.0], [0.0, 2.0]])}}
-    assigns = %{topology: nil, samples: nil, previous: %{}, group: false}
+    assigns = %{layers: [], measure: nil, previous: %{}, group: false}
     {_, kernels} = Histograms.snapshot(0, before, nil, assigns)
     assigns = Map.merge(assigns, %{previous: kernels, previous_epoch: 0})
 

@@ -22,7 +22,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     the points stay where they were.
 
     Works with any Axon model (dense, convolutional...) and with
-    `Tycho.Topology`. It needs the weights in the epoch events (the default of
+    `Tycho.Topology`. Of a model with several inputs, `x` is the map Axon takes,
+    `%{"user" => users, "film" => films}`, and each input with more than one number a row can
+    be picked as a layer, `"user (input)"`. It needs the weights in the epoch events (the default of
     `Tycho.Axon.attach/2`). It shows one training at a time: another that trains meanwhile
     is left out, and the widget says so; the next one starts over, and one that goes on from
     a checkpoint keeps the epochs before it. Rows with a NaN or an infinite are left out, and
@@ -37,9 +39,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         (2D only);
       * `:classes`: names for the classes, by index (of labels -1 and 1, that of -1 first);
       * `:text`: what each row of `x` says (a list with a string or a list of tokens per row,
-        or a function of a row), shown for the hovered example;
+        or a function of a row, given `%{"user" => [3], "film" => [7]}` of several inputs),
+        shown for the hovered example;
       * `:image`: show the hovered example as a picture: guessed when `x` is images,
-        `{h, w}` for flat rows, `false` for none (see `Tycho.Image`);
+        `{h, w}` for flat rows, `false` for none (see `Tycho.Image`). Of several inputs, the
+        first that is images;
       * `:link`: see `Tycho.Selection`: clicking a point (in 2D) picks its example in
         the other widgets on the same data, and an example picked in them is circled
         here;
@@ -51,7 +55,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS.Live
     use Tycho.Kino.Assets, "embeddings.js"
 
-    alias Tycho.{Embeddings, History, Manifold, PCA}
+    alias Tycho.{Embeddings, History, Inputs, Manifold, PCA}
     alias Tycho.Kino.{Follow, Graph, Relay}
 
     @neighbor [:tsne, :umap]
@@ -67,13 +71,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         if is_map(model) and not is_struct(model), do: Tycho.Topology.from(model), else: model
 
       id = Keyword.get(opts, :id, :tycho_embeddings)
-      x = Tycho.Args.inside!(x, "x")
+      x = Inputs.inputs!(x, model, "x")
       y = Tycho.Args.tensor!(y, "y")
-      Tycho.Args.same_rows!(x, y)
+      Tycho.Args.same_rows!(hd(Inputs.tensors(x)), y)
       Tycho.Predict.check_input!(model, x)
       link = Tycho.Selection.link(x, opts)
-      n = Nx.axis_size(x, 0)
-      {[x, y], indices} = Tycho.Args.sample([x, y], Keyword.get(opts, :samples, 500))
+      n = Inputs.rows(x)
+      {x, [y], indices} = Inputs.sample(x, [y], Keyword.get(opts, :samples, 500))
       {x, y, indices, lost} = whole(x, y, indices)
       text = Tycho.Text.rows!(opts[:text], x, indices, n, "Tycho.Kino.Embeddings.new/4")
 
@@ -85,6 +89,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       labels = Embeddings.labels(y, opts[:classes] != nil)
       names!(opts[:classes], y)
       methods = methods(Keyword.get(opts, :projections, [:pca]))
+      {inputs, input_names} = Inputs.first(x, 4)
+      picture = Inputs.picture(x, opts[:image])
 
       client = %{
         layers: Enum.map(layers, &Map.take(&1, [:name, :units, :op])),
@@ -92,16 +98,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         methods: methods,
         labels: %{kind: elem(labels, 0), values: elem(labels, 1), first_of: first_of(y)},
         classes: class_names(labels, Keyword.get(opts, :classes)),
-        inputs: inputs(x),
-        input_width: x |> Nx.shape() |> Tuple.delete_at(0) |> Tuple.product(),
+        inputs: inputs,
+        input_names: input_names,
+        input_width: Inputs.width(x),
         n: length(indices),
         rows: n,
         lost: lost,
         indices: indices,
         linked: link != nil,
-        images: Tycho.Image.option(x, opts[:image]),
+        images: picture && Tycho.Image.option(picture, opts[:image]),
         texts: Tycho.Text.for_client(text),
-        max: History.budget(Nx.axis_size(x, 0) * 5 * length(layers))
+        max: History.budget(length(indices) * 5 * length(layers))
       }
 
       widget =
@@ -146,7 +153,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     # A row with a NaN has no place in a projection, and would take that of all the others.
     defp whole(x, y, indices) do
-      kept = Tycho.Args.whole([x, y])
+      kept = Tycho.Args.whole(Inputs.tensors(x) ++ [y])
 
       cond do
         length(kept) == length(indices) ->
@@ -159,7 +166,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         true ->
           take = &Nx.take(&1, Nx.tensor(kept))
           all = List.to_tuple(indices)
-          {take.(x), take.(y), Enum.map(kept, &elem(all, &1)), length(indices) - length(kept)}
+
+          {Inputs.map(x, take), take.(y), Enum.map(kept, &elem(all, &1)),
+           length(indices) - length(kept)}
       end
     end
 
@@ -262,14 +271,6 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     defp class_names(_, _), do: nil
-
-    defp inputs(x) do
-      n = Nx.axis_size(x, 0)
-      flat = Nx.reshape(x, {n, :auto})
-      width = min(Nx.axis_size(flat, 1), 4)
-
-      Nx.to_list(flat[[.., 0..(width - 1)]])
-    end
 
     @impl true
     def init(opts, ctx) do

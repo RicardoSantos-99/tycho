@@ -121,7 +121,7 @@ defmodule Tycho.Kino.HistogramsTest do
     kernel = &%{"kernel" => Nx.broadcast(Nx.tensor(&1, type: :f32), {2, 2})}
     params = %{"z" => kernel.(1.0), "a" => kernel.(1.0)}
     gradients = %{"z" => kernel.(1.0e-5), "a" => kernel.(1.0)}
-    assigns = %{topology: nil, samples: nil, previous: %{}, order: Tycho.Topology.order(model)}
+    assigns = %{layers: [], measure: nil, previous: %{}, order: Tycho.Topology.order(model)}
     show = &Tycho.Kino.Histograms.snapshot(0, params, gradients, Map.merge(assigns, &1))
 
     # As Tycho.Health counts them: over 10,000 times below the largest.
@@ -138,7 +138,7 @@ defmodule Tycho.Kino.HistogramsTest do
       "norm" => %{"gamma" => Nx.iota({3})}
     }
 
-    assigns = %{topology: nil, samples: nil, previous: %{}}
+    assigns = %{layers: [], measure: nil, previous: %{}}
     {snap, kernels} = Histograms.snapshot(4, params, params, assigns)
 
     assert snap.epoch == 4
@@ -153,7 +153,7 @@ defmodule Tycho.Kino.HistogramsTest do
 
   test "with many layers, a panel per block summarizes its kernels together" do
     params = for i <- 0..19, into: %{}, do: {"blocks.#{i}.dense", dense(2, 3)}
-    assigns = %{topology: nil, samples: nil, previous: %{}, group: :auto}
+    assigns = %{layers: [], measure: nil, previous: %{}, group: :auto}
     {snap, kernels} = Histograms.snapshot(0, params, params, assigns)
 
     assert length(snap.layers) <= 16
@@ -184,16 +184,75 @@ defmodule Tycho.Kino.HistogramsTest do
     assert_in_delta Enum.at(s.pct, 4), 1_500_000, 30
   end
 
-  test "a convolutional model has weights but no activations" do
+  test "a convolutional model has activations: its units are the channels" do
     model =
-      Axon.input("img", shape: {nil, 4, 4, 1})
-      |> Axon.conv(2, kernel_size: 2)
+      Axon.input("img", shape: {nil, 2, 2, 1})
+      |> Axon.conv(2, kernel_size: 1, activation: :relu)
       |> Axon.flatten()
       |> Axon.dense(1)
 
-    w = Histograms.new(model, inputs: Nx.iota({2, 4, 4, 1}), id: :test_hist_conv)
-    assert Process.alive?(w.pid)
+    # The first channel is the picture, the second is below zero all over it.
+    params = %{
+      "conv_0" => %{"kernel" => Nx.tensor([[[[1.0, -1.0]]]]), "bias" => Nx.tensor([0.0, 0.0])},
+      "dense_0" => dense(8, 1)
+    }
+
+    x = Nx.iota({5, 2, 2, 1}, type: :f32)
+    w = Histograms.new(model, inputs: x, samples: 3, id: :test_hist_conv)
+    Tycho.emit(%{}, %{type: :epoch, epoch: 0, params: params})
+
+    assert_broadcast_event(
+      w,
+      "snapshot",
+      %{failed: nil, layers: [%{name: "conv_0"} = conv, %{name: "dense_0"} = last]},
+      2000
+    )
+
+    assert %{activation: "relu", activations: %{units: 2, dead: [1], rows: 3, hi: 19.0}} = conv
+    assert %{activation: nil, activations: %{units: 1, dead: []}} = last
+    assert %{opts: %{none: nil, asked: true, n_samples: 3, n_inputs: 5}} = connect(w)
     Tycho.stop(:test_hist_conv)
+
+    assert_raise ArgumentError, ~r/2, 2, 1/, fn ->
+      Histograms.new(model, inputs: Nx.iota({5, 3, 3, 1}), id: :test_hist_conv)
+    end
+  end
+
+  test "channels first, and a layer applied to each position" do
+    x = Nx.tensor([[[[1.0, 2.0]]], [[[3.0, 4.0]]]])
+
+    first =
+      Axon.input("img", shape: {nil, 1, 1, 2})
+      |> Axon.conv(3, kernel_size: 1, channels: :first, activation: :relu)
+
+    weights = %{
+      "conv_0" => %{
+        "kernel" => Nx.tensor([1.0, -1.0, 2.0]) |> Nx.reshape({3, 1, 1, 1}),
+        "bias" => Nx.broadcast(0.0, {3})
+      }
+    }
+
+    {[%{name: "conv_0"}], measure} = Activations.graph(first, x)
+    assert [%{units: 3, dead: [1], hi: 8.0}] = measure.(weights, x)
+
+    # Word by word: a unit at its end in half of the positions is not saturated.
+    words = Axon.input("w", shape: {nil, 4}) |> Axon.embedding(2, 2, name: "e") |> Axon.tanh()
+    ids = Nx.tensor([[0, 1, 0, 1], [1, 0, 1, 0]])
+    {[%{name: "e", activation: "tanh"}], measure} = Activations.graph(words, ids)
+    kernel = Nx.tensor([[9.0, 9.0], [0.0, 9.0]])
+    assert [%{units: 2, saturated: [1], rows: 2}] = measure.(%{"e" => %{"kernel" => kernel}}, ids)
+  end
+
+  test "a model with no layer to measure, and a recording of one that is no chain" do
+    x = Nx.iota({4, 2}, type: :f32)
+    bare = Axon.input("x", shape: {nil, 2}) |> Axon.softmax()
+    w = Histograms.new(bare, inputs: x, id: :test_hist_none)
+    assert connect(w).opts.none =~ "no layer with a kernel"
+
+    recorded = %{topology: nil, architecture: Tycho.Architecture.from_axon(bare)}
+    w = Histograms.new(recorded, inputs: x, id: :test_hist_none)
+    assert connect(w).opts.none =~ "a recording"
+    Tycho.stop(:test_hist_none)
   end
 
   test "the sample comes from all the units, and keeps small values apart" do
@@ -243,7 +302,7 @@ defmodule Tycho.Kino.HistogramsTest do
 
     for {model, opts, says} <- [
           {model, [group: "x"], ~r/group: must be :auto, false or a function/},
-          {model, [inputs: [[1, 2]]], ~r/inputs: must be an \{n, features\} tensor/},
+          {model, [inputs: "x"], ~r/inputs: must be a tensor/},
           {model, [inputs: Nx.iota({2})], ~r/2 columns/},
           {nil, [inputs: x], ~r/takes the model too/},
           {%{a: 1}, [], ~r/expected an Axon model/}

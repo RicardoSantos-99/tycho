@@ -30,6 +30,8 @@ defmodule Tycho.Selection do
   emit it with `publish/3`.
   """
 
+  require Tycho.Inputs
+
   @event [:tycho, :select]
   @fingerprint_rows 64
 
@@ -51,6 +53,9 @@ defmodule Tycho.Selection do
 
   # Shape, type and the first rows: cheap on any backend, and enough to tell datasets
   # apart in practice.
+  defp fingerprint(x) when Tycho.Inputs.several(x),
+    do: :erlang.phash2(for {name, t} <- x, do: {name, fingerprint(t)})
+
   defp fingerprint(%Nx.Tensor{} = x) do
     width = x |> Nx.shape() |> Tuple.delete_at(0) |> Tuple.product()
     rows = min(Nx.axis_size(x, 0), @fingerprint_rows)

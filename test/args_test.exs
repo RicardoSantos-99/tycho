@@ -97,18 +97,5 @@ defmodule Tycho.ArgsTest do
     assert_raise ArgumentError, ~r/one tensor, got a map of 2 \("movie", "user"\)/, fn ->
       Tycho.Args.tensor!(%{"user" => Nx.tensor([1]), "movie" => Nx.tensor([1])}, "x")
     end
-
-    # Of the layers, a function has nothing to show: it is not what is advised.
-    two = %{"user" => Nx.tensor([1]), "movie" => Nx.tensor([1])}
-    model = Axon.input("user", shape: {nil})
-
-    for new <- [
-          fn -> Tycho.Kino.Embeddings.new(model, two, Nx.tensor([1])) end,
-          fn -> Tycho.Kino.Histograms.new(model, inputs: two) end
-        ] do
-      error = assert_raise(ArgumentError, ~r/a map of 2 \("movie", "user"\)/, new)
-      assert error.message =~ "Axon.nx(all, & &1[[.., 0]])"
-      refute error.message =~ "a function"
-    end
   end
 end

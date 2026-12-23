@@ -130,7 +130,7 @@ is how each position gets its own moves. A function that does not need them take
 arguments, `fn params, x -> ... end`. It returns a tensor with a row per row of `x`: scores,
 which get a softmax, or probabilities; with some put to 0, they are divided by what is left.
 
-A model with several inputs goes in a function too. The widgets take rows of one tensor, so
+A model with several inputs goes in a function too. Most widgets take rows of one tensor, so
 join the inputs in its columns and take them apart inside:
 
 ```elixir
@@ -146,7 +146,8 @@ Tycho.Kino.Regression.new(predict, x_val, ratings_val, features: ["user", "movie
 training does.
 
 What draws the layers themselves (the graph, the decision map, the activations, embeddings,
-convolutions) still needs the model.
+convolutions) still needs the model. `Embeddings`, `Conv` and `Histograms` take the map of
+inputs with it: `Tycho.Kino.Embeddings.new(model, %{"user" => users, "movie" => movies}, ratings)`.
 
 ## Options and mistakes
 

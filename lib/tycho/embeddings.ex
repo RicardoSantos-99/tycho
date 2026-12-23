@@ -28,7 +28,8 @@ defmodule Tycho.Embeddings do
   a straight cut separates the classes in that layer (`linear/2`).
   """
 
-  alias Tycho.{Linalg, PCA, Predict, Topology}
+  alias Tycho.{Inputs, Linalg, PCA, Predict, Topology}
+  require Inputs
 
   # Layers that give the same values as their input at inference time.
   @same ~w(dropout alpha_dropout feature_alpha_dropout)a
@@ -41,12 +42,20 @@ defmodule Tycho.Embeddings do
   first (named `"input"`); `dims` is the shape of one example's output (`[units]` for a
   dense layer, `[h, w, channels]` for a convolution). Left out: layers with a single unit, dropout (the same as its input when
   predicting) and a layer whose only use is an activation right after it (the activation
-  is shown instead). `x` gives the input shape.
+  is shown instead). `x` gives the input shape. Of a model with several inputs it is the map
+  Axon takes, and each input is a layer, `"user (input)"` for that named `"user"`.
   """
   def layers(model, x) do
-    input = %{name: "input", units: units(x), dims: dims(x), op: :input, output: false}
-    [input | hidden(model, x)] |> Enum.filter(&(&1.units >= 2))
+    inputs =
+      for {name, t} <- inputs(x),
+          do: %{name: name, units: units(t), dims: dims(t), op: :input, output: false}
+
+    Enum.filter(inputs ++ hidden(model, x), &(&1.units >= 2))
   end
+
+  # A layer may have the name of an input.
+  defp inputs(x) when Inputs.several(x), do: for({name, t} <- x, do: {"#{name} (input)", t})
+  defp inputs(x), do: [{"input", x}]
 
   defp hidden(%{input: _, layers: layers}, _x) do
     last = length(layers) - 1
@@ -64,22 +73,18 @@ defmodule Tycho.Embeddings do
   defp hidden(model, x) do
     nodes = Topology.named_nodes(model)
 
-    children =
-      Enum.reduce(nodes, %{}, fn n, acc ->
-        Enum.reduce(n.parents, acc, &Map.update(&2, &1, [n], fn l -> [n | l] end))
-      end)
+    followed = activated(nodes)
 
     candidates =
       Enum.reject(nodes, fn n ->
         # A container only gathers the inputs of the layer after it, as Axon.add does.
         # The state a recurrent layer starts from says nothing of the example.
         n.op in [:input, :container, :recurrent_state] or n.op in @same or
-          match?([%{op: op}] when op in @activations, children[n.id])
+          is_map_key(followed, n.id)
       end)
 
-    template = Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
     {gathered, collect} = gather(model, candidates)
-    shapes = gathered |> Axon.get_output_shape(template) |> collect.()
+    shapes = gathered |> Axon.get_output_shape(Predict.template(x)) |> collect.()
 
     # A layer of one's own may give several tensors at once.
     for n <- candidates,
@@ -92,6 +97,19 @@ defmodule Tycho.Embeddings do
           op: n.op,
           output: n.id == model.output
         }
+  end
+
+  @doc false
+  # Of the nodes whose only use is an activation right after them, that one: `%{id => node}`.
+  def activated(nodes) do
+    nodes
+    |> Enum.flat_map(fn n -> for id <- Enum.uniq(n.parents), do: {id, n} end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.flat_map(fn
+      {id, [%{op: op} = n]} when op in @activations -> [{id, n}]
+      _ -> []
+    end)
+    |> Map.new()
   end
 
   defp units(%Nx.Tensor{} = t), do: units(Nx.shape(t))
@@ -121,7 +139,8 @@ defmodule Tycho.Embeddings do
 
   @doc false
   def outputs(model, names) do
-    nodes = model |> Topology.named_nodes() |> Enum.filter(&(&1.name in names))
+    nodes =
+      model |> Topology.named_nodes() |> Enum.filter(&(&1.op != :input and &1.name in names))
 
     inner =
       if nodes != [] do
@@ -130,11 +149,9 @@ defmodule Tycho.Embeddings do
         fn params, x -> Tycho.Busy.run(fn -> predict.(params, x) end) |> collect.() end
       end
 
-    input? = "input" in names
-
     fn params, x ->
       outputs = if inner, do: inner.(Predict.model_state(params), x), else: %{}
-      if input?, do: Map.put(outputs, "input", x), else: outputs
+      x |> inputs() |> Map.new() |> Map.take(names) |> Map.merge(outputs)
     end
   end
 

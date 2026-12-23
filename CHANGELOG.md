@@ -8,10 +8,15 @@
   gives 2". Its predictions are now sent as numbers, for Regression and Slices, and:
   * `predictions: [inputs: rows]` takes the rows to send with them, a tensor with the inputs side by
     side, where only `inputs: true` was taken, for one input;
-  * Embeddings, Conv and Histograms said to give a function in place of the model, which they do not
-    take. They now say how to have the same network on one tensor;
+  * Embeddings, Conv and Histograms take the map of inputs, `%{"user" => users, "film" => films}`.
+    Embeddings has each input as a layer and names the values of a row, Conv shows the picture that
+    the first convolution reads. A missing input, or one of another shape, is said by its name;
   * Attribution, given a function that looks up ids, says what to do in place of an error of the
     compiler, says that a number is no class, and no longer writes "output 0 of null".
+* **Histograms has the activations of any Axon model** given `inputs:`, where it had only those of a
+  chain of dense layers: convolutions (a unit is a channel, dead when it is zero all over every
+  image), embeddings, branches. They are computed at every epoch, so for a large network give fewer
+  `samples:`, or no `inputs:`, if the panel falls behind.
 * **Slices warned of the ends of a target.** For a rating of 1 to 5, "Served worst by target: 1" was a
   warning for any model: one that says all that can be known has its largest errors there too. It and
   a value of the target that got worse are now notes, with what they mean.

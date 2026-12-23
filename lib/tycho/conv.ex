@@ -71,16 +71,15 @@ defmodule Tycho.Conv do
       []
     else
       wanted =
-        for c <- convs, n <- [c, by_id[hd(c.parents)]], uniq: true, do: {n.name, n.id}
+        for c <- convs, n <- [c, by_id[hd(c.parents)]], uniq: true, do: {n.id, n.id}
 
-      template = Nx.template(put_elem(Nx.shape(x), 0, 1), Nx.type(x))
       {gathered, collect} = Topology.gather(model, wanted)
-      shapes = gathered |> Axon.get_output_shape(template) |> collect.()
+      shapes = gathered |> Axon.get_output_shape(Tycho.Predict.template(x)) |> collect.()
 
-      for %{name: name} = c <- convs, match?(%Nx.Tensor{shape: {_, _, _, _}}, shapes[name]) do
+      for %{name: name} = c <- convs, match?(%Nx.Tensor{shape: {_, _, _, _}}, shapes[c.id]) do
         parent = by_id[hd(c.parents)]
         layout = layout(c, by_id)
-        in_shape = Nx.shape(shapes[parent.name])
+        in_shape = Nx.shape(shapes[parent.id])
         in_channels = if layout == :first, do: elem(in_shape, 1), else: elem(in_shape, 3)
 
         %{
@@ -93,6 +92,18 @@ defmodule Tycho.Conv do
       end
     end
   end
+
+  @doc false
+  # Of several inputs, the name of the one that `layer` reads: what it goes up to.
+  def reads(model, layer) do
+    nodes = Topology.named_nodes(model)
+    by_id = Map.new(nodes, &{&1.id, &1})
+    nodes |> Enum.find(&(&1.op != :input and &1.name == layer)) |> up(by_id)
+  end
+
+  defp up(%{op: :input, name: name}, _by_id), do: name
+  defp up(%{parents: [parent | _]}, by_id), do: up(by_id[parent], by_id)
+  defp up(_, _by_id), do: nil
 
   @doc """
   The filters of a 2D kernel as `%{kh, kw, in, out, groups, shown_in, shown_out, scale,
@@ -191,8 +202,10 @@ defmodule Tycho.Conv do
   shape.
   """
   def map_layers(model, x) do
-    nodes = Map.new(Topology.named_nodes(model), &{&1.name, &1})
-    by_id = Map.new(nodes, fn {_, n} -> {n.id, n} end)
+    all = Topology.named_nodes(model)
+    by_id = Map.new(all, &{&1.id, &1})
+    # (A layer may have the name of an input.)
+    nodes = for n <- all, n.op != :input, into: %{}, do: {n.name, n}
 
     for %{name: name, op: op, dims: [a, b, c]} <- Embeddings.layers(model, x), op != :input do
       layout = layout(nodes[name], by_id)

@@ -17,10 +17,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       * **gradients** (if training emits them; see `Tycho.Axon.attach/2`, option
         `:gradients`): histogram and norm, with a warning when they vanish (as `Tycho.Health`
         counts it: practically zero, or over 10,000 times below the layer that gets the most);
-      * **activations** (with `:inputs`, for chains of dense layers): histogram of the
-        activations on those inputs, with the count of **dead** neurons (a ReLU that is
-        zero on all of them) and **saturated** ones (tanh or sigmoid stuck at the extremes
-        on 95% of them), and on how many rows.
+      * **activations** (with `:inputs`): histogram of what the layer gives on those inputs,
+        after the activation that follows it, with the count of **dead** units (a ReLU that
+        is zero on all of them) and **saturated** ones (tanh or sigmoid stuck at the extremes
+        in 95% of what they give), and on how many rows. The units of a convolution are its
+        channels: one is dead when it is zero all over every image.
 
     The statistics are computed on the server with Nx, outside the training process; the
     browser only gets a fixed-size summary per layer (percentiles and a sample of up to
@@ -28,11 +29,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     or 10 million. The epochs count from 1.
 
     Options:
-      * `:inputs`: an `{n, features}` tensor to compute the activations on. A line under
-        the panels says so when there are none to show: for a model that is not a chain of
-        dense layers, or with layers summarized together;
+      * `:inputs`: what to compute the activations on, a tensor with a row per example or,
+        of a model with several inputs, the map Axon takes, `%{"user" => users, "film" =>
+        films}`. A line under the panels says so when there are none to show: with layers
+        summarized together, or weights of another model;
       * `:samples`: how many rows of it, evenly spaced (default 500; `:all` for all). A
-        neuron is counted as dead when it is zero on all of those: one that only answers
+        unit is counted as dead when it is zero on all of those: one that only answers
         to a few rows is dead on 500 of them and alive on 20,000, so the count says how
         many it looked at;
       * `:group`: `:auto` (default): beyond 16 layers, one panel per block of layers,
@@ -56,6 +58,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS.Live
     use Tycho.Kino.Assets, "histograms.js"
 
+    alias Tycho.Inputs
     alias Tycho.Kino.Follow
 
     @max_history 300
@@ -82,45 +85,25 @@ if Code.ensure_loaded?(Kino.JS.Live) do
               "Histograms.new(model, inputs: x)"
           )
 
-      samples =
-        case opts[:inputs] do
-          nil ->
-            if opts[:samples],
-              do:
-                raise(
-                  ArgumentError,
-                  "samples: is how many rows of inputs: to use: give inputs: too"
-                )
+      if opts[:samples] && !opts[:inputs],
+        do: raise(ArgumentError, "samples: is how many rows of inputs: to use: give inputs: too")
 
-            nil
-
-          %Nx.Tensor{} = x ->
-            if topology && columns(x) != topology.input.units do
-              raise ArgumentError,
-                    ":inputs must have #{topology.input.units} columns, got: #{inspect(Nx.shape(x))}"
-            end
-
-            {[taken], _} = Tycho.Args.sample([x], rows!(opts[:samples], x))
-            taken
-
-          %{} = several when not is_struct(several) ->
-            Tycho.Args.inside!(several, "inputs:")
-
-          other ->
-            raise ArgumentError,
-                  "inputs: must be an {n, features} tensor, got: #{inspect(other, limit: 5)}"
-        end
+      x = opts[:inputs] && inputs!(opts[:inputs], model, topology)
+      samples = x && x |> Inputs.sample([], rows!(opts[:samples], x)) |> elem(0)
+      {layers, measure} = if samples, do: measured!(model, topology, samples), else: {[], nil}
 
       widget =
         Kino.JS.Live.new(__MODULE__, %{
-          topology: topology,
-          samples: topology && samples,
+          layers: if(samples, do: layers, else: (topology || %{layers: []}).layers),
+          samples: samples,
+          measure: measure,
           group: group,
           order: Tycho.Topology.order(model),
-          chain: topology != nil,
-          asked: opts[:inputs] != nil,
-          n_samples: if(topology && samples, do: Nx.axis_size(samples, 0), else: 0),
-          n_inputs: if(topology && samples, do: Nx.axis_size(opts[:inputs], 0), else: 0)
+          # Why there are none, when that is known from the start.
+          none: if(samples && !measure, do: none(model)),
+          asked: samples != nil,
+          n_samples: if(samples, do: Inputs.rows(samples), else: 0),
+          n_inputs: if(samples, do: Inputs.rows(x), else: 0)
         })
 
       relay = Tycho.Kino.Relay.start(widget)
@@ -155,8 +138,37 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp brief(meta), do: Map.take(meta, [:type, :run, :epoch, :frozen])
 
-    # A model that is not a chain of dense layers has weights and gradients to show, and no
-    # activations. What is no model at all is a mistake.
+    defp inputs!(x, model, topology) do
+      x = Inputs.inputs!(x, if(is_struct(model), do: model, else: topology || model), "inputs:")
+
+      cond do
+        topology == nil ->
+          Tycho.Predict.check_input!(model, x)
+
+        columns(x) != topology.input.units ->
+          raise ArgumentError,
+                "inputs: must have #{topology.input.units} columns, got: #{inspect(Nx.shape(x))}"
+
+        true ->
+          :ok
+      end
+
+      x
+    end
+
+    # The layers whose activations are measured, and `fn params, x -> one summary each end`.
+    defp measured!(_model, %{layers: layers} = topology, _x),
+      do: {layers, &Tycho.Activations.summarize(topology, &1, &2)}
+
+    defp measured!(model, nil, x) when is_struct(model), do: Tycho.Activations.graph(model, x)
+    defp measured!(_recorded, nil, _x), do: {[], nil}
+
+    defp none(model) when is_struct(model), do: "no layer with a kernel gives a tensor"
+
+    defp none(_recorded),
+      do: "a recording has the map of this model, and they take the Axon model itself"
+
+    # A model that is not a chain of dense layers has none. What is no model is a mistake.
     defp topology!(nil), do: nil
     defp topology!(%{topology: topology}), do: topology
 
@@ -267,7 +279,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @doc false
     def snapshot(epoch, params, gradients, assigns) do
       order = Map.get(assigns, :order)
-      activation = Map.new((assigns.topology || %{layers: []}).layers, &{&1.name, &1.activation})
+      activation = Map.new(assigns.layers, &{&1.name, &1.activation})
       prev = assigns.previous
       gap = Tycho.Kino.Relay.gap(epoch, Map.get(assigns, :previous_epoch))
       grads = if gradients, do: Map.new(Tycho.Topology.kernel_layers(gradients)), else: %{}
@@ -286,7 +298,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       groups = Tycho.Blocks.group(names, Map.get(assigns, :group, :auto))
 
       {acts, failed} =
-        if assigns.topology && assigns.samples && length(groups) == length(names),
+        if assigns.measure && length(groups) == length(names),
           do: activations(params, assigns),
           else: {%{}, nil}
 
@@ -448,8 +460,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     # The weights of another model (or of another shape) still have a histogram: only the
     # activations need the two to fit.
     defp activations(params, assigns) do
-      acts = Tycho.Activations.summarize(assigns.topology, params, assigns.samples)
-      {assigns.topology.layers |> Enum.map(& &1.name) |> Enum.zip(acts) |> Map.new(), nil}
+      acts = assigns.measure.(params, assigns.samples)
+      {assigns.layers |> Enum.map(& &1.name) |> Enum.zip(acts) |> Map.new(), nil}
     rescue
       e -> {%{}, reason(e)}
     end
@@ -497,7 +509,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
            n_samples: a.n_samples,
            n_inputs: a.n_inputs,
            max_history: @max_history,
-           chain: a.chain,
+           none: a.none,
            asked: a.asked
          },
          history: Enum.reverse(a.history),

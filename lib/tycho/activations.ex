@@ -1,11 +1,19 @@
 defmodule Tycho.Activations do
   @moduledoc false
-  # What the units of a chain of dense layers output over a set of rows: which are dead
+  # Axon is optional: these calls are only made with an Axon model.
+  @compile {:no_warn_undefined,
+            [Axon, {Tycho.Topology, :named_nodes, 1}, {Tycho.Topology, :gather, 2}]}
+
+  # What the units of the layers of a network output over a set of rows: which are dead
   # (a ReLU that is zero on every row), which are saturated (a tanh or a sigmoid at its
   # extremes on 95% of them), the range and a sample of the values. In batches, as a count
   # of dead units is only as good as the rows it looked at: on more of them, fewer are.
 
+  alias Tycho.{Embeddings, Inputs, Predict, Topology}
+
   @batch 1024
+  # Of the outputs of all the layers at once: 128 MB in f32.
+  @most 32_000_000
   @sample 1024
   @zero 1.0e-6
 
@@ -14,23 +22,98 @@ defmodule Tycho.Activations do
   `dead` and `saturated` the indices of those units, `broken` the first output that is no
   number (`:nan`, `:infinity`), or `nil`.
   """
-  def summarize(topology, params, x) do
-    rows = Nx.axis_size(x, 0)
-    starts = Enum.to_list(0..(rows - 1)//@batch)
+  def summarize(topology, params, x),
+    do: summarize(topology.layers, &Topology.forward(topology, params, &1), x, @batch)
+
+  defp summarize(layers, forward, x, size) do
+    rows = Inputs.rows(x)
+    starts = Enum.to_list(0..(rows - 1)//size)
     values = max(1, div(@sample, length(starts)))
 
     starts
     |> Enum.map(fn start ->
-      topology
-      |> Tycho.Topology.forward(params, batch(x, start, rows))
-      |> Enum.zip_with(topology.layers, &measure(&1, &2.activation, values))
+      x
+      |> batch(start, rows, size)
+      |> forward.()
+      |> Enum.zip_with(layers, &measure(&1, &2.activation, values))
     end)
     |> Enum.zip_with(fn parts -> parts |> Enum.reduce(&merge(&2, &1)) |> finish(rows) end)
-    |> Enum.zip_with(topology.layers, &Map.put(&1, :activation, &2.activation))
+    |> Enum.zip_with(layers, &Map.put(&1, :activation, &2.activation))
   end
 
-  defp batch(x, 0, rows) when rows <= @batch, do: x
-  defp batch(x, start, rows), do: Nx.slice_along_axis(x, start, min(@batch, rows - start))
+  defp batch(x, 0, rows, size) when rows <= size, do: x
+  defp batch(x, start, rows, size), do: Inputs.slice(x, start, min(size, rows - start))
+
+  @doc """
+  The same for any Axon model, of its layers with a kernel (dense, convolution, embedding...)
+  that give one tensor: `{[%{name, activation}], fn params, x -> summary end}`. An activation
+  right after a layer is part of it, and its output what is measured (`activation` is `nil`
+  without one). The units of a convolution are its channels, and a layer applied to each
+  position of a row (each word) counts every position. `x` gives the shapes.
+  """
+  def graph(model, x) do
+    nodes = Topology.named_nodes(model)
+    followed = Embeddings.activated(nodes)
+
+    found =
+      for n <- nodes, kernel?(model.nodes[n.id]) do
+        after_it = followed[n.id]
+
+        %{
+          name: n.name,
+          activation: after_it && to_string(after_it.op),
+          first: Keyword.get(n.opts || [], :channels) == :first,
+          gives: (after_it || n).id
+        }
+      end
+
+    {gathered, collect} = gather(model, found)
+
+    shapes =
+      if found == [],
+        do: %{},
+        else: gathered |> Axon.get_output_shape(Predict.template(x)) |> collect.()
+
+    layers = Enum.filter(found, &is_struct(shapes[&1.gives], Nx.Tensor))
+    {layers, if(layers != [], do: measuring(model, layers, shapes))}
+  end
+
+  defp measuring(model, layers, shapes) do
+    {gathered, collect} = gather(model, layers)
+    {_init, predict} = Axon.build(gathered, mode: :inference)
+    a_row = layers |> Enum.map(&Nx.size(shapes[&1.gives])) |> Enum.sum()
+    size = @most |> div(a_row) |> max(1) |> min(@batch)
+
+    fn params, x ->
+      state = Predict.model_state(params)
+
+      forward = fn x ->
+        out = Tycho.Busy.run(fn -> predict.(state, x) end) |> collect.()
+        Enum.map(layers, &by_unit(out[&1.gives], &1.first))
+      end
+
+      summarize(layers, forward, x, size)
+    end
+  end
+
+  defp gather(model, layers),
+    do: Topology.gather(model, layers |> Enum.map(&{&1.gives, &1.gives}) |> Enum.uniq())
+
+  defp kernel?(%{parameters: parameters}) when is_list(parameters),
+    do: Enum.any?(parameters, &match?(%{name: "kernel"}, &1))
+
+  defp kernel?(_), do: false
+
+  # `{rows, units}`: a unit is what a layer has of each position.
+  defp by_unit(t, first?) do
+    t = if first? and Nx.rank(t) > 2, do: channels_last(t), else: t
+    if Nx.rank(t) == 1, do: Nx.new_axis(t, 1), else: flat(t)
+  end
+
+  defp flat(t), do: Nx.reshape(t, {:auto, Nx.axis_size(t, Nx.rank(t) - 1)})
+
+  defp channels_last(t),
+    do: Nx.transpose(t, axes: [0 | Enum.to_list(2..(Nx.rank(t) - 1))] ++ [1])
 
   defp measure(a, activation, values) do
     %{
@@ -40,6 +123,7 @@ defmodule Tycho.Activations do
       peak: if(activation in ["relu", "relu6"], do: Nx.reduce_max(a, axes: [0])),
       extreme: with(%Nx.Tensor{} = mask <- extreme(activation, a), do: Nx.sum(mask, axes: [0])),
       units: Nx.axis_size(a, 1),
+      seen: Nx.axis_size(a, 0),
       sample: a |> Nx.flatten() |> sample(values)
     }
   end
@@ -51,6 +135,7 @@ defmodule Tycho.Activations do
         hi: most(a.hi, b.hi),
         peak: a.peak && Nx.max(a.peak, b.peak),
         extreme: a.extreme && Nx.add(a.extreme, b.extreme),
+        seen: a.seen + b.seen,
         sample: a.sample ++ b.sample
     }
   end
@@ -79,7 +164,7 @@ defmodule Tycho.Activations do
       dead: if(part.peak, do: part.peak |> Nx.less_equal(@zero) |> indices(), else: []),
       saturated:
         if(part.extreme,
-          do: part.extreme |> Nx.greater_equal(0.95 * rows) |> indices(),
+          do: part.extreme |> Nx.greater_equal(0.95 * part.seen) |> indices(),
           else: []
         )
     }

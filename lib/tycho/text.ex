@@ -4,6 +4,9 @@ defmodule Tycho.Text do
   # words. One entry per row, a string or the list of its tokens, or a function of a row
   # (its values, as a list) that gives either.
 
+  alias Tycho.Inputs
+  require Inputs
+
   # Punctuation and other names of a token are no words, but a question is worth telling
   # from a statement. A Chinese or Japanese character counts as one word: there are no
   # spaces to cut by.
@@ -18,6 +21,16 @@ defmodule Tycho.Text do
 
   # Of the sample already, sent with the predictions.
   def rows!({:rows, texts}, _xs, _indices, _n, who), do: Enum.map(texts, &entry!(&1, who))
+
+  # Of several inputs, the function takes the row of each by name, as the model does.
+  def rows!(fun, xs, _indices, _n, who) when is_function(fun, 1) and Inputs.several(xs) do
+    names = Map.keys(xs)
+
+    xs
+    |> Inputs.tensors()
+    |> Enum.map(&(&1 |> Nx.reshape({Nx.axis_size(&1, 0), :auto}) |> Nx.to_list()))
+    |> Enum.zip_with(&entry!(fun.(names |> Enum.zip(&1) |> Map.new()), who))
+  end
 
   def rows!(fun, xs, _indices, _n, who) when is_function(fun, 1) do
     xs
