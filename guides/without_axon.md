@@ -161,6 +161,24 @@ loop =
     with `validation_labels: y_val` in `Tycho.Loop.new/3`, `Tycho.Health` says when it is hardly
     better than always giving the most common class.
 
+### When the loss jumps
+
+With `flight: true` in `Tycho.Loop.new/3`, a step whose loss is far above those before it is
+kept, with what `Tycho.Loop.step/3` is given of it: its batch, and the weights it started from.
+
+```elixir
+{new, loss} = Net.step(p, x, y, lr)
+Tycho.Loop.step(run, %{"loss" => loss}, batch: {x, y}, params: p)
+```
+
+```elixir
+mse = fn y, predicted -> Nx.mean(Nx.pow(Nx.subtract(predicted, y), 2)) end
+Tycho.Kino.Flight.new(run: "mine", model: &Net.predict/2, loss: mse)
+```
+
+It shows how much of that step each example of the batch is responsible for: see
+[Loss spikes](something_broken.md#loss-spikes-which-examples).
+
 ## Two networks, as in a GAN
 
 A generator and a discriminator are two sets of weights and two losses, in one loop. Give the

@@ -93,6 +93,20 @@ defmodule Tycho.Loop do
         end
       end)
 
+  ## The flight recorder
+
+  With `flight: true`, a step whose loss jumps is a spike (see `Tycho.Flight` for when, and for
+  the options). It reads the `"loss"` of every step. Given to `step/3`, the batch of the step
+  and the weights it started from are kept when it is one, and tell which examples made it:
+
+      {new, loss} = my_step(params, {x, y}, lr)
+      Tycho.Loop.step(run, %{"loss" => loss}, batch: {x, y}, params: params)
+
+      Tycho.Kino.Flight.new(run: "base", model: &predict/2, loss: &my_loss/2)
+
+  `predict/2` takes the weights and the inputs, and `my_loss/2` the targets and what it
+  predicted; an Axon model and the name of one of its losses do as well.
+
   ## Where the time goes
 
   `Tycho.Kino.Performance` times what is between two calls of `step/2`: the getting of a batch
@@ -125,11 +139,6 @@ defmodule Tycho.Loop do
       best = Tycho.Checkpoint.load("runs/base.tycho", epoch: :last)
       Tycho.Loop.run(loop, from: best)
 
-  ## What it does not send
-
-  Next to `Tycho.Axon.attach/2`, its events lack the batches of a loss spike
-  (`Tycho.Flight`).
-
   ## Branches
 
   Each branch is a process of its own, with the base's `Nx` backend and compiler: the function
@@ -148,7 +157,8 @@ defmodule Tycho.Loop do
   @whole 16
   @free 24
   @waited 27
-  @counters 27
+  @steps_before 28
+  @counters 28
 
   @enforce_keys [:train, :state, :run, :epochs]
   defstruct [
@@ -162,6 +172,7 @@ defmodule Tycho.Loop do
     :baseline,
     :seed,
     :record,
+    :flight,
     hyperparams: %{},
     modes: %{},
     every: 10
@@ -172,7 +183,18 @@ defmodule Tycho.Loop do
     # What the function of a Tycho.Loop is given. `counter`: the steps done, whether the
     # epoch was cut short (and, for the end of a training that failed, its epoch), and the
     # times (see "Timing").
-    defstruct [:name, :epoch, :epochs, :hyperparams, :seed, :key, :about, :every, :counter]
+    defstruct [
+      :name,
+      :epoch,
+      :epochs,
+      :hyperparams,
+      :seed,
+      :key,
+      :about,
+      :every,
+      :counter,
+      :flight
+    ]
   end
 
   @doc """
@@ -200,6 +222,8 @@ defmodule Tycho.Loop do
       giving the most common class;
     * `:on_change`: `fn state, change -> state end`, see "What lives in the state";
     * `:modes`: which way a metric is better, when its name does not say (`[regret: :min]`);
+    * `:flight`: the flight recorder for loss spikes, `true` or
+      `[factor: 4.0, window: 50, keep: 5]`: see "The flight recorder";
     * `:every`: `step/2` emits one of every so many (default 10);
     * `:seed`: see "Randomness";
     * `:record`: a folder, a file or options, as in `Tycho.Axon.attach/2`, for the base and
@@ -208,7 +232,7 @@ defmodule Tycho.Loop do
   def new(train, state, opts) do
     Tycho.Args.options!(
       opts,
-      ~w(run epochs hyperparams params gradients validation_labels on_change modes every seed record)a,
+      ~w(run epochs hyperparams params gradients validation_labels on_change modes every seed record flight)a,
       "Tycho.Loop.new/3"
     )
 
@@ -252,6 +276,7 @@ defmodule Tycho.Loop do
       modes: Tycho.Metric.modes!(opts[:modes], "Tycho.Loop.new/3"),
       every: every,
       seed: opts[:seed],
+      flight: Tycho.Flight.prepare!(opts[:flight]),
       record: Tycho.Recorder.prepare(opts[:record], "Tycho.Loop.new/3")
     }
   end
@@ -400,25 +425,40 @@ defmodule Tycho.Loop do
 
   The function should then return what it has: the epoch is not reported, and the training
   ends with that state.
-  """
-  def step(run, metrics \\ %{})
 
-  def step(%Run{counter: c} = run, metrics) do
+  With the flight recorder (`flight:` in `new/3`) the metrics have the `"loss"`, read at every
+  step, and `taken` is what to keep of a step whose loss jumps: `:batch`, its `{x, y}`, and
+  `:params`, the weights it started from (a map).
+  """
+  def step(run, metrics \\ %{}, taken \\ [])
+
+  def step(%Run{counter: c} = run, metrics, taken) do
+    taken!(taken)
     :counters.add(c, 1, 1)
     step = :counters.get(c, 1)
+    out? = rem(step, run.every) == 0
 
-    if rem(step, run.every) == 0 do
-      metrics = if is_function(metrics, 0), do: metrics.(), else: metrics
-      # Reading a loss may be waiting for the step to be computed: it is time of the step.
-      numbers = numbers!(metrics, "Tycho.Loop.step/2")
-      ended = step_ended(c)
+    # Reading a loss may be waiting for the step to be computed: it is time of the step.
+    numbers =
+      if out? or run.flight != nil do
+        metrics = if is_function(metrics, 0), do: metrics.(), else: metrics
+        numbers!(metrics, "Tycho.Loop.step/2")
+      end
+
+    ended = step_ended(c)
+
+    if run.flight do
+      watch(run, step, numbers, taken)
+      add(c, 2, now() - ended)
+    end
+
+    if out? do
+      began = now()
       meta = %{type: :step, epoch: run.epoch, step: step, run: run.name}
       meta = Map.put(meta, :timing, timing(c, @interval))
       for i <- 0..7, do: :counters.put(c, @interval + i, 0)
       Tycho.emit(numbers, Map.merge(run.about, meta))
-      add(c, 2, now() - ended)
-    else
-      step_ended(c)
+      add(c, 2, now() - began)
     end
 
     asked = now()
@@ -431,7 +471,71 @@ defmodule Tycho.Loop do
     answer
   end
 
-  def step(other, _metrics), do: not_a_run!("step/2", other)
+  def step(other, _metrics, _taken), do: not_a_run!("step/2", other)
+
+  defp taken!(taken) do
+    Tycho.Args.options!(taken, ~w(batch params)a, "Tycho.Loop.step/3")
+
+    unless match?({_, _}, taken[:batch]) or taken[:batch] == nil,
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Loop.step/3: batch: must be {x, y}, got: #{inspect(taken[:batch], limit: 3)}"
+        )
+
+    params = taken[:params]
+
+    unless params == nil or (is_map(params) and not is_struct(params, Nx.Tensor)),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Loop.step/3: params: must be a map of the weights the step started from, got: " <>
+            inspect(params, limit: 3)
+        )
+  end
+
+  ## The flight recorder (see Tycho.Flight)
+
+  # What it has seen of the losses is kept by the process that trains.
+  defp watch(%Run{counter: c} = run, step, numbers, taken) do
+    unless is_map_key(numbers, "loss"),
+      do:
+        raise(
+          ArgumentError,
+          "Tycho.Loop.step/2: flight: watches the \"loss\" of each step, and the metrics have " <>
+            if(numbers == %{},
+              do: "none",
+              else: Enum.map_join(numbers, ", ", &inspect(elem(&1, 0)))
+            )
+        )
+
+    key = {__MODULE__, c, :flight}
+    about = Map.merge(run.about, %{run: run.name, epoch: run.epoch, step: step})
+    kept = fn -> taken(taken, step - 1 - :counters.get(c, @steps_before)) end
+    seen = Process.get(key) || Tycho.Flight.none_seen()
+    Process.put(key, Tycho.Flight.seen(seen, run.flight, numbers["loss"], about, kept))
+  end
+
+  defp taken(taken, index) do
+    case {taken[:batch], taken[:params]} do
+      {batch, params} when batch == nil or params == nil ->
+        missing = if batch == nil, do: "batch: {x, y}", else: "params:, the weights before it"
+        %{index: index, error: "Tycho.Loop.step/3 was not given #{missing}"}
+
+      {batch, params} ->
+        %{index: index, batch: Checkpoint.copy(batch), model_state: before(params)}
+    end
+  rescue
+    e in RuntimeError ->
+      %{index: index, error: "its batch or the weights it started from are gone (#{e.message})"}
+  end
+
+  defp before(params) do
+    case Checkpoint.copy(params) do
+      %{__struct__: Axon.ModelState} = state -> state
+      weights -> %{data: weights}
+    end
+  end
 
   @doc """
   Times the getting of the data, for `Tycho.Kino.Performance` to show it apart from the steps
@@ -557,6 +661,7 @@ defmodule Tycho.Loop do
     for i <- 0..7, do: :counters.put(c, @whole + i, 0)
     # What was waited for after the last step, as the rows of a validation, is of no step.
     :counters.put(c, @waited, 0)
+    :counters.put(c, @steps_before, :counters.get(c, 1))
     :counters.put(c, @epoch_start, t)
     :counters.put(c, @last_end, t)
   end
@@ -637,6 +742,8 @@ defmodule Tycho.Loop do
         done(c, state, :counters.get(counter, 3), :failed)
         :erlang.raise(kind, reason, __STACKTRACE__)
     after
+      Process.delete({__MODULE__, counter, :flight})
+
       if borrowed,
         do: if(mine == :undefined, do: Process.delete(:rand_seed), else: :rand.seed(mine))
     end
@@ -707,7 +814,8 @@ defmodule Tycho.Loop do
       key: c.loop.seed || 0,
       about: c.about,
       every: c.loop.every,
-      counter: c.counter
+      counter: c.counter,
+      flight: c.loop.flight
     }
   end
 

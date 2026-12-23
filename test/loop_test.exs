@@ -373,6 +373,124 @@ defmodule Tycho.LoopTest do
       assert steps == [{0, 4, 4}, {0, 8, 8}, {1, 12, 2}, {1, 16, 6}, {1, 20, 10}]
     end
 
+    # The same regression in Nx, in batches of 10, one target 40 times too large: row 3 of the
+    # batch at `at` of each epoch.
+    defp spiky(run, opts, taken) do
+      {xs, ys} = Enum.unzip(for {x, y} <- Enum.concat(List.duplicate(rows(), 10)), do: {x, [y]})
+      {xs, ys} = {Nx.tensor(xs), Nx.tensor(ys)}
+      ys = Nx.indexed_put(ys, Nx.tensor([[253, 0]]), Nx.tensor([80.0]))
+      batches = Enum.zip(Nx.to_batched(xs, 10), Nx.to_batched(ys, 10))
+
+      train = fn w, run ->
+        w =
+          for {x, y} = batch <- batches, reduce: w do
+            w ->
+              error = Nx.subtract(Nx.dot(x, w["w"]), y)
+              loss = error |> Nx.pow(2) |> Nx.mean()
+              Loop.step(run, fn -> %{"loss" => loss} end, taken.(batch, w))
+              %{"w" => Nx.subtract(w["w"], Nx.multiply(0.002, Nx.dot(Nx.transpose(x), error)))}
+          end
+
+        {w, %{"loss" => 1.0}}
+      end
+
+      opts = Keyword.merge([run: run, epochs: 2, every: 7], opts)
+      Loop.run(Loop.new(train, %{"w" => Nx.broadcast(0.0, {2, 1})}, opts))
+    end
+
+    test "flight: a step whose loss jumps, and the examples that made it" do
+      collector = Tycho.Flight.collect(run: "spiky", id: :loop_flight)
+      listen(run: "spiky")
+      spiky("spiky", [flight: [keep: 1]], fn batch, w -> [batch: batch, params: w] end)
+
+      # Seen at every step, though one of 7 goes out.
+      assert [first, second] = Tycho.Flight.spikes(collector)
+      assert %{step: 26, epoch: 0, flight: %{index: 25}} = first
+      assert %{step: 66, epoch: 1, flight: nil} = second
+      seen = events("spiky")
+      assert Enum.count(seen, &(elem(&1, 0) == :step)) == 11
+      assert Enum.any?(seen, fn {type, _, meta} -> type == :findings and meta.epoch == 1 end)
+
+      mse = fn y, p -> Nx.mean(Nx.pow(Nx.subtract(y, p), 2)) end
+      r = Tycho.Flight.explain(first, fn w, x -> Nx.dot(x, w["w"]) end, mse)
+
+      assert %{n: 10, batch: 25, carry: %{k: 1}, examples: [%{row: 3, target: 80.0} = top | _]} =
+               r
+
+      assert_in_delta r.examples |> Enum.map(& &1.share) |> Enum.sum(), 1.0, 1.0e-3
+
+      # By hand: the gradient of an example is its error times its input.
+      {x, y} = first.flight.batch
+      g = Nx.multiply(x, Nx.subtract(Nx.dot(x, first.flight.model_state.data["w"]), y))
+      all = Nx.sum(g, axes: [0])
+      share = Nx.divide(Nx.dot(g[3], all), Nx.dot(all, all)) |> Nx.to_number()
+      assert_in_delta top.share, share, 1.0e-4
+
+      # The panel does the same, and the weights of a model of Axon are read as its own.
+      w = Tycho.Kino.Flight.new(run: "none", model: fn w, x -> Nx.dot(x, w["w"]) end, loss: mse)
+      connect(w)
+      Kino.JS.Live.cast(w, {:spike, first})
+
+      assert_broadcast_event(
+        w,
+        "update",
+        %{spikes: [%{explain: %{state: "done", examples: [%{row: 3} | _]}}]},
+        5000
+      )
+
+      layer = %{
+        "d" => %{"kernel" => first.flight.model_state.data["w"], "bias" => Nx.tensor([0.0])}
+      }
+
+      axon = Axon.input("x", shape: {nil, 2}) |> Axon.dense(1, name: "d")
+      spike = put_in(first.flight.model_state, %{data: layer})
+      r = Tycho.Flight.explain(spike, axon, :mean_squared_error)
+      assert [%{row: 3} | _] = r.examples
+      Tycho.stop(:loop_flight)
+      Tycho.stop(:tycho_flight)
+    end
+
+    test "flight: without its batch or weights it is told and not taken apart; what it refuses" do
+      collector = Tycho.Flight.collect(id: :loop_flight)
+      spiky("bare", [flight: true], fn _batch, _w -> [] end)
+      spiky("half", [flight: true, epochs: 1], fn batch, _w -> [batch: batch] end)
+      spiky("off", [epochs: 1], fn batch, w -> [batch: batch, params: w] end)
+
+      assert [%{run: "bare"} = bare, _, %{run: "half"} = half] = Tycho.Flight.spikes(collector)
+
+      for {s, missing} <- [{bare, "batch:"}, {half, "params:"}] do
+        assert %{examples: nil, text: text} = Tycho.Flight.explain(s, &Nx.dot/2, fn _, _ -> 0 end)
+        assert text =~ "was not given #{missing}"
+      end
+
+      Tycho.stop(:loop_flight)
+      refute Enum.any?(Process.get_keys(), &match?({Loop, _, :flight}, &1))
+
+      for {taken, message} <- [
+            {[bath: 1], ~r/did you mean :batch/},
+            {[batch: Nx.iota({3})], ~r/batch: must be \{x, y\}/},
+            {[params: Nx.iota({3})], ~r/params: must be a map of the weights/}
+          ],
+          do:
+            assert_raise(ArgumentError, message, fn ->
+              spiky("refused", [flight: true], fn _, _ -> taken end)
+            end)
+
+      assert_raise ArgumentError, ~r/window: must be an integer of 20 or more/, fn ->
+        loop("refused", flight: [window: 3])
+      end
+
+      assert_raise ArgumentError,
+                   ~r/watches the "loss" of each step, and the metrics have "mse"/,
+                   fn ->
+                     train = fn state, run ->
+                       {state, %{"loss" => Loop.step(run, %{"mse" => 1.0})}}
+                     end
+
+                     Loop.run(loop("refused", flight: true, train: train))
+                   end
+    end
+
     # 6 steps of 20 ms, each after 10 ms for its batch, and 40 ms at the end of the epoch.
     defp timed(run, opts) do
       train = fn state, run ->

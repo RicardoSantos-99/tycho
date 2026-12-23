@@ -25,8 +25,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     `:loss`, and without Axon.
 
     Options:
-      * `:model`, `:loss`: to take the spikes of an Axon training apart (without them,
-        the widget shows the spikes only);
+      * `:model`, `:loss`: to take the spikes of a training in Elixir apart (without them,
+        the widget shows the spikes only): an Axon model, or `fn weights, x -> predicted end`
+        for one of `Tycho.Loop`, and the name of a loss of Axon or `fn y, predicted -> loss end`;
       * `:classes`: class names, for targets that are classes;
       * `:run`: only this run's spikes;
       * `:recording`: the spikes of a recording (a `.tycho` file) instead of a live
@@ -54,8 +55,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       if is_nil(opts[:model]) != is_nil(opts[:loss]),
         do: raise(ArgumentError, "Tycho.Kino.Flight.new/1: model: and loss: go together")
 
-      if opts[:model] != nil and not Code.ensure_loaded?(Axon.Loop),
-        do: raise(ArgumentError, "Tycho.Kino.Flight.new/1: model: needs Axon")
+      if is_atom(opts[:loss]) and opts[:loss] != nil and not Code.ensure_loaded?(Axon.Losses),
+        do:
+          raise(
+            ArgumentError,
+            "Tycho.Kino.Flight.new/1: loss: is the name of a loss of Axon, which is not here: " <>
+              "give a function, fn y, predicted -> loss end"
+          )
 
       spikes =
         case opts[:recording] do
@@ -160,21 +166,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       end
     end
 
-    if Code.ensure_loaded?(Axon.Loop) do
-      defp explain_away(spike, i, a) do
-        me = self()
-        opts = if a.classes, do: [classes: a.classes], else: []
+    defp explain_away(spike, i, a) do
+      me = self()
+      opts = if a.classes, do: [classes: a.classes], else: []
 
-        {_pid, ref} =
-          spawn_monitor(fn ->
-            send(me, {:explained, i, Flight.explain(spike, a.model, a.loss, opts)})
-          end)
+      {_pid, ref} =
+        spawn_monitor(fn ->
+          send(me, {:explained, i, Flight.explain(spike, a.model, a.loss, opts)})
+        end)
 
-        ref
-      end
-    else
-      # Without Axon there is no model (new/1 refuses one): never called.
-      defp explain_away(_spike, _i, _a), do: make_ref()
+      ref
     end
 
     defp payload(a) do

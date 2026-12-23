@@ -272,7 +272,7 @@ if Code.ensure_loaded?(Axon) do
       loop = if timing?, do: timing(loop, counter), else: loop
 
       loop =
-        case prepare_flight(Keyword.get(opts, :flight)) do
+        case Tycho.Flight.prepare!(Keyword.get(opts, :flight)) do
           nil -> loop
           flight -> flight(loop, flight, counter, run)
         end
@@ -1548,51 +1548,11 @@ if Code.ensure_loaded?(Axon) do
 
     ## The flight recorder (see Tycho.Flight)
 
-    defp prepare_flight(nil), do: nil
-    defp prepare_flight(false), do: nil
-    defp prepare_flight(true), do: prepare_flight([])
-
-    defp prepare_flight(opts) when is_list(opts) do
-      Tycho.Args.options!(opts, ~w(factor window keep)a, "flight:")
-
-      flight = %{
-        factor: opts[:factor] || 4.0,
-        window: opts[:window] || 50,
-        keep: opts[:keep] || 5
-      }
-
-      unless is_number(flight.factor) and flight.factor > 1,
-        do:
-          raise(
-            ArgumentError,
-            "flight: factor: must be a number above 1, got: #{inspect(flight.factor)}"
-          )
-
-      # The rule needs 20 steps before it: a shorter window never found a spike.
-      for {k, least} <- [window: 20, keep: 0],
-          v = flight[k],
-          not (is_integer(v) and v >= least),
-          do:
-            raise(
-              ArgumentError,
-              "flight: #{k}: must be an integer of #{least} or more, got: #{inspect(v)}"
-            )
-
-      flight
-    end
-
-    defp prepare_flight(other),
-      do:
-        raise(
-          ArgumentError,
-          "flight: expects true or [factor: x, window: n, keep: n], got: #{inspect(other)}"
-        )
-
     # Before each step: the state it starts from and its batch (references, no copy).
     # After it: the loss of that step alone, from Axon's running mean; when it is
     # `factor` times the median of the last `window` steps, a spike, kept (copied) with
     # the batch and the state before the step, the first `keep` times.
-    defp flight(loop, flight, counter, {name, _} = run) do
+    defp flight(loop, flight, counter, {name, about}) do
       key = {__MODULE__, counter, :flight}
 
       loop
@@ -1605,11 +1565,8 @@ if Code.ensure_loaded?(Axon) do
         Process.delete({Tycho.Flight, :batch})
 
         Process.put(key, %{
-          losses: [],
+          seen: Tycho.Flight.none_seen(),
           prev: prev,
-          kept: 0,
-          last: nil,
-          steps: [],
           before: nil,
           batch: nil
         })
@@ -1635,31 +1592,9 @@ if Code.ensure_loaded?(Axon) do
         # The steps done so far, as step events count them.
         step = with {i, _} <- prev, do: i
 
-        f =
-          if is_number(loss) do
-            median = quantile(f.losses, 0.5)
-
-            # Far above the steps before: `factor` times their median, and `factor` times
-            # the usual change from one step to the next (its 80th percentile). The losses
-            # of a classifier's batches are skewed (a batch with a hard example costs
-            # several times the median one): the median alone called one step in twenty a
-            # spike. Changes, not the spread of the losses, so that the fall of the loss
-            # early on does not hide a spike.
-            changes =
-              f.losses
-              |> Enum.chunk_every(2, 1, :discard)
-              |> Enum.map(fn [a, b] -> abs(a - b) end)
-
-            spike? =
-              length(f.losses) >= 20 and median > 0 and loss > flight.factor * median and
-                loss - median > flight.factor * quantile(changes, 0.8) and
-                (f.last == nil or step - f.last > 3)
-
-            f = if spike?, do: spike(f, state, flight, loss, median, step, name, run), else: f
-            %{f | losses: Enum.take([loss | f.losses], flight.window)}
-          else
-            f
-          end
+        about = Map.merge(about, %{run: name, epoch: state.epoch, step: step})
+        kept = fn -> taken(f.batch || {nil, nil}, weights_before(f.before)) end
+        f = %{f | seen: Tycho.Flight.seen(f.seen, flight, loss, about, kept)}
 
         Process.put(key, %{f | before: nil, batch: nil})
         Process.delete({Tycho.Flight, :batch})
@@ -1688,67 +1623,10 @@ if Code.ensure_loaded?(Axon) do
 
     defp step_loss(_, _), do: {nil, nil}
 
-    defp spike(f, state, flight, loss, median, step, name, {_, about}) do
-      kept? = f.kept < flight.keep
-      steps = f.steps ++ [step]
+    defp taken({index, batch}, {:ok, before}),
+      do: %{batch: batch && Tycho.Checkpoint.copy(batch), index: index, model_state: before}
 
-      recorded =
-        if kept? do
-          {index, batch} = f.batch || {nil, nil}
-
-          case weights_before(f.before) do
-            {:ok, before} ->
-              batch = batch && Tycho.Checkpoint.copy(batch)
-              %{batch: batch, index: index, model_state: before}
-
-            {:error, error} ->
-              %{index: index, error: error}
-          end
-        end
-
-      meta =
-        Map.merge(about, %{
-          type: :spike,
-          run: name,
-          epoch: state.epoch,
-          step: step,
-          median: median,
-          ratio: loss / median,
-          window: Enum.reverse(f.losses),
-          flight: recorded
-        })
-
-      Tycho.emit(%{"loss" => loss}, meta)
-
-      Tycho.Diagnosis.report(
-        :flight,
-        [
-          %{
-            id: "loss_spike",
-            level: "warning",
-            title:
-              if(steps == [step],
-                do: "Loss spike at step #{step}",
-                else: "#{length(steps)} loss spikes, the last at step #{step}"
-              ),
-            detail:
-              "The loss of step #{step} was #{Float.round(loss / median, 1)}× the median of " <>
-                "the #{length(f.losses)} steps before it" <>
-                if(steps == [step],
-                  do: ".",
-                  else: "; spikes at steps #{Enum.join(Enum.take(steps, -8), ", ")}."
-                ),
-            hint: "Tycho.Kino.Flight shows which examples of its batch carry the step's gradient."
-          }
-        ],
-        run: name,
-        epoch: state.epoch,
-        # on: %{"loss_spike" => :break} pauses right after the step, not a few later.
-        wait: true
-      )
-
-      %{f | kept: f.kept + if(kept?, do: 1, else: 0), last: step, steps: steps}
-    end
+    defp taken({index, _batch}, {:error, error}), do: %{index: index, error: error}
 
     @doc false
     # The weights the step started from, read after it. With `donate_state?: true` (Axon
@@ -1769,17 +1647,6 @@ if Code.ensure_loaded?(Axon) do
         {:error,
          "the weights it started from are gone, as Axon.Loop.run/4 does with " <>
            "donate_state?: true; run without it to see the examples (#{e.message})"}
-    end
-
-    # Between the two nearest values (as NumPy's default): the median at 0.5.
-    defp quantile([], _p), do: 0.0
-
-    defp quantile(xs, p) do
-      sorted = Enum.sort(xs)
-      at = p * (length(sorted) - 1)
-      i = trunc(at)
-      low = Enum.at(sorted, i)
-      low + (at - i) * (Enum.at(sorted, min(i + 1, length(sorted) - 1)) - low)
     end
 
     defp prepare_gradients(opts) do

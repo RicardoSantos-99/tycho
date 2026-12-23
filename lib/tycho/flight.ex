@@ -48,6 +48,9 @@ defmodule Tycho.Flight do
   compiler that honors it, such as EXLA, each step writes over the weights it started
   from. Spikes are still found, but not taken apart: `explain/4` says why.
 
+  A training you wrote yourself has the same recorder: `flight: true` in `Tycho.Loop.new/3`,
+  with the batch of each step and the weights it started from given to `Tycho.Loop.step/3`.
+
   A training in Python (PyTorch) finds its spikes the same way and takes them apart
   itself (`flight=` in `run.start()`: see `guides/from_python.md`); its spikes carry
   the shares already, and `explain/2` reads them, without Axon. `spikes/1`,
@@ -64,6 +67,9 @@ defmodule Tycho.Flight do
   small ones. The shares are computed with the weights before the step, in inference
   mode (no dropout).
   """
+
+  # Axon is optional: it is only called with one of its models.
+  @compile {:no_warn_undefined, Axon}
 
   @doc """
   Passes the batches of `data` through, telling the training process which one it is
@@ -185,220 +191,359 @@ defmodule Tycho.Flight do
     |> Map.put(:batch, get_in(spike, [:flight, :index]))
   end
 
+  ## What a training calls at every step (Tycho.Axon and Tycho.Loop)
+
+  @doc false
+  # The option `flight:`, checked.
+  def prepare!(off) when off in [nil, false], do: nil
+  def prepare!(true), do: prepare!([])
+
+  def prepare!(opts) when is_list(opts) do
+    Tycho.Args.options!(opts, ~w(factor window keep)a, "flight:")
+
+    flight = %{
+      factor: opts[:factor] || 4.0,
+      window: opts[:window] || 50,
+      keep: opts[:keep] || 5
+    }
+
+    unless is_number(flight.factor) and flight.factor > 1,
+      do:
+        raise(
+          ArgumentError,
+          "flight: factor: must be a number above 1, got: #{inspect(flight.factor)}"
+        )
+
+    # The rule needs 20 steps before it: a shorter window never found a spike.
+    for {k, least} <- [window: 20, keep: 0],
+        v = flight[k],
+        not (is_integer(v) and v >= least),
+        do:
+          raise(
+            ArgumentError,
+            "flight: #{k}: must be an integer of #{least} or more, got: #{inspect(v)}"
+          )
+
+    flight
+  end
+
+  def prepare!(other),
+    do:
+      raise(
+        ArgumentError,
+        "flight: expects true or [factor: x, window: n, keep: n], got: #{inspect(other)}"
+      )
+
+  @doc false
+  def none_seen, do: %{losses: [], kept: 0, last: nil, steps: []}
+
+  @doc false
+  # A step was done, with this loss. `about`: what goes with its event, its run, epoch and
+  # step; `kept` gives the batch and the weights before it, and is only called for a spike.
+  def seen(seen, _flight, loss, _about, _kept) when not is_number(loss), do: seen
+
+  def seen(seen, flight, loss, %{step: step} = about, kept) do
+    median = quantile(seen.losses, 0.5)
+
+    # Far above the steps before: `factor` times their median, and `factor` times
+    # the usual change from one step to the next (its 80th percentile). The losses
+    # of a classifier's batches are skewed (a batch with a hard example costs
+    # several times the median one): the median alone called one step in twenty a
+    # spike. Changes, not the spread of the losses, so that the fall of the loss
+    # early on does not hide a spike.
+    changes =
+      seen.losses
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.map(fn [a, b] -> abs(a - b) end)
+
+    spike? =
+      length(seen.losses) >= 20 and median > 0 and loss > flight.factor * median and
+        loss - median > flight.factor * quantile(changes, 0.8) and
+        (seen.last == nil or step - seen.last > 3)
+
+    seen = if spike?, do: spiked(seen, flight, loss, median, about, kept), else: seen
+    %{seen | losses: Enum.take([loss | seen.losses], flight.window)}
+  end
+
+  defp spiked(seen, flight, loss, median, %{step: step} = about, kept) do
+    kept? = seen.kept < flight.keep
+    steps = seen.steps ++ [step]
+
+    meta =
+      Map.merge(about, %{
+        type: :spike,
+        median: median,
+        ratio: loss / median,
+        window: Enum.reverse(seen.losses),
+        flight: if(kept?, do: kept.())
+      })
+
+    Tycho.emit(%{"loss" => loss}, meta)
+
+    Tycho.Diagnosis.report(
+      :flight,
+      [
+        %{
+          id: "loss_spike",
+          level: "warning",
+          title:
+            if(steps == [step],
+              do: "Loss spike at step #{step}",
+              else: "#{length(steps)} loss spikes, the last at step #{step}"
+            ),
+          detail:
+            "The loss of step #{step} was #{Float.round(loss / median, 1)}× the median of " <>
+              "the #{length(seen.losses)} steps before it" <>
+              if(steps == [step],
+                do: ".",
+                else: "; spikes at steps #{Enum.join(Enum.take(steps, -8), ", ")}."
+              ),
+          hint: "Tycho.Kino.Flight shows which examples of its batch carry the step's gradient."
+        }
+      ],
+      run: about.run,
+      epoch: about.epoch,
+      # on: %{"loss_spike" => :break} pauses right after the step, not a few later.
+      wait: true
+    )
+
+    %{seen | kept: seen.kept + if(kept?, do: 1, else: 0), last: step, steps: steps}
+  end
+
+  # Between the two nearest values (as NumPy's default): the median at 0.5.
+  defp quantile([], _p), do: 0.0
+
+  defp quantile(xs, p) do
+    sorted = Enum.sort(xs)
+    at = p * (length(sorted) - 1)
+    i = trunc(at)
+    low = Enum.at(sorted, i)
+    low + (at - i) * (Enum.at(sorted, min(i + 1, length(sorted) - 1)) - low)
+  end
+
   defp limit!(limit) do
     unless limit == nil or (is_integer(limit) and limit > 0),
       do: raise(ArgumentError, "limit: must be a positive integer, got: #{inspect(limit)}")
   end
 
-  if Code.ensure_loaded?(Axon.Loop) do
-    @doc """
-    Takes a spike apart: the loss and the share of the step's gradient of each example
-    of its batch (see the moduledoc), with `model` (the Axon model trained) and `loss`
-    (an `Axon.Losses` function's name, or `fn y, predicted -> loss end`).
+  @doc """
+  Takes a spike apart: the loss and the share of the step's gradient of each example
+  of its batch (see the moduledoc), with `model` (the Axon model trained, or
+  `fn weights, x -> predicted end`) and `loss` (an `Axon.Losses` function's name, or
+  `fn y, predicted -> loss end`).
 
-    Options: `:classes` (names, for targets that are classes), `:limit` (examples
-    returned, the largest shares first; default all).
+  Options: `:classes` (names, for targets that are classes), `:limit` (examples
+  returned, the largest shares first; default all).
 
-    Returns `%{step, epoch, batch, loss, median, ratio, n, examples, carry, layers,
-    text}`: `batch` is the batch's position in its epoch (from 0: with data that is not
-    shuffled, example `row` of batch `b` is row `b * batch_size + row` of the data);
-    `examples` are `%{row, loss, share, norm, target, prediction, input}` (`row` in the
-    batch, `norm` the length of its own gradient, `input` its first 8 input values),
-    `carry` is `%{k, share}`, the fewest
-    examples whose shares add up to half the step or more, `layers` the length of the
-    step's gradient in each layer. Without a recorded batch, `examples` is `nil` and the
-    text says why.
-    """
-    def explain(spike, model, loss, opts \\ []) do
-      Tycho.Args.options!(opts, ~w(classes limit)a, "Tycho.Flight.explain/4")
+  Returns `%{step, epoch, batch, loss, median, ratio, n, examples, carry, layers,
+  text}`: `batch` is the batch's position in its epoch (from 0: with data that is not
+  shuffled, example `row` of batch `b` is row `b * batch_size + row` of the data);
+  `examples` are `%{row, loss, share, norm, target, prediction, input}` (`row` in the
+  batch, `norm` the length of its own gradient, `input` its first 8 input values),
+  `carry` is `%{k, share}`, the fewest
+  examples whose shares add up to half the step or more, `layers` the length of the
+  step's gradient in each layer. Without a recorded batch, `examples` is `nil` and the
+  text says why.
+  """
+  def explain(spike, model, loss, opts \\ []) do
+    Tycho.Args.options!(opts, ~w(classes limit)a, "Tycho.Flight.explain/4")
 
-      limit!(opts[:limit])
-      head = head(spike)
+    limit!(opts[:limit])
+    head = head(spike)
 
-      case spike[:flight] do
-        # Taken apart in Python already.
-        %{} = f when not is_map_key(f, :model_state) ->
-          explain(spike, Keyword.take(opts, [:limit]))
+    case spike[:flight] do
+      # Taken apart in Python already.
+      %{} = f when not is_map_key(f, :model_state) ->
+        explain(spike, Keyword.take(opts, [:limit]))
 
-        %{batch: {x, y}, model_state: %{} = state} when not is_nil(x) ->
-          head
-          |> Map.merge(take_apart(state, x, y, model, loss, opts))
-          |> with_text()
-          |> limited(opts[:limit])
+      %{batch: {x, y}, model_state: %{} = state} when not is_nil(x) ->
+        head
+        |> Map.merge(take_apart(state, x, y, model, loss, opts))
+        |> with_text()
+        |> limited(opts[:limit])
 
-        %{batch: nil} ->
-          Map.merge(head, %{
-            examples: nil,
-            text:
-              "The batch of this step was not recorded: give the data to Axon.Loop.run/4 " <>
-                "through Tycho.Flight.batches/1."
-          })
+      %{batch: nil} ->
+        Map.merge(head, %{
+          examples: nil,
+          text:
+            "The batch of this step was not recorded: give the data to Axon.Loop.run/4 " <>
+              "through Tycho.Flight.batches/1."
+        })
 
-        _ ->
-          Map.merge(head, %{
-            examples: nil,
-            text:
-              "Only the first spikes of a training keep their batch and weights " <>
-                "(flight: [keep: n])."
-          })
-      end
+      _ ->
+        Map.merge(head, %{
+          examples: nil,
+          text:
+            "Only the first spikes of a training keep their batch and weights " <>
+              "(flight: [keep: n])."
+        })
     end
-
-    defp take_apart(state, x, y, model, loss, opts) do
-      state = Tycho.Checkpoint.copy(state)
-      {_init, predict} = Axon.build(model)
-      per_example = per_example(loss)
-      summed = fn y, p -> per_example.(y, p) |> Nx.sum() end
-
-      # The batch goes in as arguments: captured, its tensors would clash with the traced
-      # ones under a compiler such as EXLA.
-      grad =
-        Nx.Defn.jit(fn state, x, y ->
-          Nx.Defn.grad(state.data, fn p -> summed.(y, predict.(%{state | data: p}, x)) end)
-        end)
-
-      predicted = predict.(state, x)
-      classes = opts[:classes] && Enum.map(opts[:classes], &to_string/1)
-      classes? = match?(%Nx.Tensor{shape: {_, k}} when k > 1, predicted)
-      # Several labels or several numbers a row are not one answer.
-      one? = not match?(%Nx.Tensor{}, y) or Tycho.Args.targets(y) != :columns
-      losses = per_example.(y, predicted) |> Nx.to_flat_list()
-      n = length(losses)
-      total = leaves(grad.(state, x, y))
-      # In units of its largest number: the square of a huge one (that of an outlier of
-      # the inputs) is more than 32 bits hold.
-      unit = largest!(total)
-      total = scaled(total, unit)
-      length2 = dot(total, total)
-
-      examples =
-        for i <- 0..(n - 1) do
-          g = grad.(state, row(x, i), row(y, i)) |> leaves() |> scaled(unit)
-
-          %{
-            row: i,
-            loss: Enum.at(losses, i),
-            input: input(x, i),
-            share: if(length2 > 0, do: dot(g, total) / length2, else: 0.0),
-            norm: unit * :math.sqrt(dot(g, g)),
-            target: if(one?, do: y |> answer(i, classes) |> as_class(classes?, classes)),
-            prediction: if(one?, do: answer(predicted, i, classes))
-          }
-        end
-
-      ranked = Enum.sort_by(examples, &(-&1.share))
-
-      %{
-        n: n,
-        examples: ranked,
-        carry: carry(ranked),
-        median_loss: losses |> Enum.sort() |> Enum.at(div(n, 2)),
-        layers:
-          total
-          |> Enum.group_by(fn {[layer | _], _} -> layer end, fn {_, t} -> t end)
-          |> Enum.map(fn {layer, ts} ->
-            %{name: layer, norm: unit * :math.sqrt(Enum.sum(Enum.map(ts, &sum_sq/1)))}
-          end)
-          |> Enum.sort_by(&(-&1.norm))
-      }
-    end
-
-    # The loss of each example: an Axon.Losses function without reduction, or a function
-    # of two tensors applied row by row.
-    defp per_example(name) when is_atom(name) do
-      fn y, p ->
-        l = apply(Axon.Losses, name, [y, p, [reduction: :none]])
-        if Nx.rank(l) > 1, do: Nx.mean(l, axes: Enum.to_list(1..(Nx.rank(l) - 1))), else: l
-      end
-    end
-
-    defp per_example(fun) when is_function(fun, 2) do
-      fn y, p ->
-        n = Nx.axis_size(y, 0)
-        Nx.stack(for i <- 0..(n - 1), do: fun.(y[i..i], p[i..i]) |> Nx.reshape({}))
-      end
-    end
-
-    defp row(%Nx.Tensor{} = t, i), do: t[i..i]
-    defp row(%{} = m, i) when not is_struct(m), do: Map.new(m, fn {k, v} -> {k, row(v, i)} end)
-
-    defp row(t, i) when is_tuple(t),
-      do: t |> Tuple.to_list() |> Enum.map(&row(&1, i)) |> List.to_tuple()
-
-    # A class (with its name) when the tensor has a column per class, else a number.
-    defp answer(%Nx.Tensor{} = t, i, classes) do
-      case Nx.shape(t) do
-        {_, k} when k > 1 ->
-          c = t[i] |> Nx.argmax() |> Nx.to_number()
-          if classes, do: to_string(Enum.at(classes, c, c)), else: c
-
-        _ ->
-          t[i] |> Nx.reshape({:auto}) |> Nx.to_flat_list() |> hd()
-      end
-    end
-
-    defp answer(_, _, _), do: nil
-
-    defp input(%Nx.Tensor{} = x, i) do
-      row = Nx.flatten(x[i])
-      row |> Nx.slice([0], [min(8, Nx.size(row))]) |> Nx.to_flat_list()
-    end
-
-    defp input(_, _), do: nil
-
-    # A target given as the index of its class, when the model's answer is a class.
-    defp as_class(v, true, classes) when is_number(v) and v == trunc(v),
-      do: (classes && Enum.at(classes, trunc(v))) || trunc(v)
-
-    defp as_class(v, _, _), do: v
-
-    # The float tensors of a gradient, by path, in a fixed order.
-    defp leaves(tree, path \\ [])
-
-    defp leaves(%Nx.Tensor{} = t, path),
-      do: if(Nx.Type.float?(Nx.type(t)), do: [{Enum.reverse(path), t}], else: [])
-
-    defp leaves(%{} = m, path) when not is_struct(m) do
-      m
-      |> Enum.sort_by(fn {k, _} -> to_string(k) end)
-      |> Enum.flat_map(fn {k, v} -> leaves(v, [to_string(k) | path]) end)
-    end
-
-    defp leaves(_, _), do: []
-
-    defp largest!(leaves) do
-      largest =
-        for {_, t} <- leaves, Nx.size(t) > 0, reduce: 0.0 do
-          m ->
-            case t |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number() do
-              v when is_number(v) and is_number(m) -> max(v, m)
-              _ -> :nan
-            end
-        end
-
-      cond do
-        largest == :nan ->
-          raise ArgumentError,
-                "the step's gradient is not all numbers (NaN or infinite): no example has a " <>
-                  "share of it. Look at the largest losses of its batch, and for NaN in its rows"
-
-        largest > 0 ->
-          largest
-
-        true ->
-          1.0
-      end
-    end
-
-    defp scaled(leaves, unit), do: for({path, t} <- leaves, do: {path, Nx.divide(t, unit)})
-
-    defp dot(a, b) do
-      Enum.zip_with(a, b, fn {_, x}, {_, y} -> Nx.sum(Nx.multiply(x, y)) |> Nx.to_number() end)
-      |> Enum.sum()
-    end
-
-    defp sum_sq(t), do: t |> Nx.multiply(t) |> Nx.sum() |> Nx.to_number()
   end
+
+  defp take_apart(state, x, y, model, loss, opts) do
+    state = state |> Tycho.Checkpoint.copy() |> readable(model)
+    predict = predictor(model)
+    per_example = per_example(loss)
+    summed = fn y, p -> per_example.(y, p) |> Nx.sum() end
+
+    # The batch goes in as arguments: captured, its tensors would clash with the traced
+    # ones under a compiler such as EXLA.
+    grad =
+      Nx.Defn.jit(fn state, x, y ->
+        Nx.Defn.grad(state.data, fn p -> summed.(y, predict.(%{state | data: p}, x)) end)
+      end)
+
+    predicted = predict.(state, x)
+    classes = opts[:classes] && Enum.map(opts[:classes], &to_string/1)
+    classes? = match?(%Nx.Tensor{shape: {_, k}} when k > 1, predicted)
+    # Several labels or several numbers a row are not one answer.
+    one? = not match?(%Nx.Tensor{}, y) or Tycho.Args.targets(y) != :columns
+    losses = per_example.(y, predicted) |> Nx.to_flat_list()
+    n = length(losses)
+    total = leaves(grad.(state, x, y))
+    # In units of its largest number: the square of a huge one (that of an outlier of
+    # the inputs) is more than 32 bits hold.
+    unit = largest!(total)
+    total = scaled(total, unit)
+    length2 = dot(total, total)
+
+    examples =
+      for i <- 0..(n - 1) do
+        g = grad.(state, row(x, i), row(y, i)) |> leaves() |> scaled(unit)
+
+        %{
+          row: i,
+          loss: Enum.at(losses, i),
+          input: input(x, i),
+          share: if(length2 > 0, do: dot(g, total) / length2, else: 0.0),
+          norm: unit * :math.sqrt(dot(g, g)),
+          target: if(one?, do: y |> answer(i, classes) |> as_class(classes?, classes)),
+          prediction: if(one?, do: answer(predicted, i, classes))
+        }
+      end
+
+    ranked = Enum.sort_by(examples, &(-&1.share))
+
+    %{
+      n: n,
+      examples: ranked,
+      carry: carry(ranked),
+      median_loss: losses |> Enum.sort() |> Enum.at(div(n, 2)),
+      layers:
+        total
+        |> Enum.group_by(fn {[layer | _], _} -> layer end, fn {_, t} -> t end)
+        |> Enum.map(fn {layer, ts} ->
+          %{name: layer, norm: unit * :math.sqrt(Enum.sum(Enum.map(ts, &sum_sq/1)))}
+        end)
+        |> Enum.sort_by(&(-&1.norm))
+    }
+  end
+
+  # Weights that came from Tycho.Loop, for a model of Axon.
+  defp readable(%{__struct__: _} = state, _model), do: state
+  defp readable(state, model) when is_function(model), do: state
+  defp readable(%{data: weights}, _model), do: Tycho.Predict.model_state(weights)
+
+  defp predictor(model) when is_function(model, 2),
+    do: fn %{data: weights}, x -> model.(weights, x) end
+
+  defp predictor(model), do: model |> Axon.build() |> elem(1)
+
+  # The loss of each example: an Axon.Losses function without reduction, or a function
+  # of two tensors applied row by row.
+  defp per_example(name) when is_atom(name) do
+    fn y, p ->
+      l = apply(Axon.Losses, name, [y, p, [reduction: :none]])
+      if Nx.rank(l) > 1, do: Nx.mean(l, axes: Enum.to_list(1..(Nx.rank(l) - 1))), else: l
+    end
+  end
+
+  defp per_example(fun) when is_function(fun, 2) do
+    fn y, p ->
+      n = Nx.axis_size(y, 0)
+      Nx.stack(for i <- 0..(n - 1), do: fun.(y[i..i], p[i..i]) |> Nx.reshape({}))
+    end
+  end
+
+  defp row(%Nx.Tensor{} = t, i), do: t[i..i]
+  defp row(%{} = m, i) when not is_struct(m), do: Map.new(m, fn {k, v} -> {k, row(v, i)} end)
+
+  defp row(t, i) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.map(&row(&1, i)) |> List.to_tuple()
+
+  # A class (with its name) when the tensor has a column per class, else a number.
+  defp answer(%Nx.Tensor{} = t, i, classes) do
+    case Nx.shape(t) do
+      {_, k} when k > 1 ->
+        c = t[i] |> Nx.argmax() |> Nx.to_number()
+        if classes, do: to_string(Enum.at(classes, c, c)), else: c
+
+      _ ->
+        t[i] |> Nx.reshape({:auto}) |> Nx.to_flat_list() |> hd()
+    end
+  end
+
+  defp answer(_, _, _), do: nil
+
+  defp input(%Nx.Tensor{} = x, i) do
+    row = Nx.flatten(x[i])
+    row |> Nx.slice([0], [min(8, Nx.size(row))]) |> Nx.to_flat_list()
+  end
+
+  defp input(_, _), do: nil
+
+  # A target given as the index of its class, when the model's answer is a class.
+  defp as_class(v, true, classes) when is_number(v) and v == trunc(v),
+    do: (classes && Enum.at(classes, trunc(v))) || trunc(v)
+
+  defp as_class(v, _, _), do: v
+
+  # The float tensors of a gradient, by path, in a fixed order.
+  defp leaves(tree, path \\ [])
+
+  defp leaves(%Nx.Tensor{} = t, path),
+    do: if(Nx.Type.float?(Nx.type(t)), do: [{Enum.reverse(path), t}], else: [])
+
+  defp leaves(%{} = m, path) when not is_struct(m) do
+    m
+    |> Enum.sort_by(fn {k, _} -> to_string(k) end)
+    |> Enum.flat_map(fn {k, v} -> leaves(v, [to_string(k) | path]) end)
+  end
+
+  defp leaves(_, _), do: []
+
+  defp largest!(leaves) do
+    largest =
+      for {_, t} <- leaves, Nx.size(t) > 0, reduce: 0.0 do
+        m ->
+          case t |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number() do
+            v when is_number(v) and is_number(m) -> max(v, m)
+            _ -> :nan
+          end
+      end
+
+    cond do
+      largest == :nan ->
+        raise ArgumentError,
+              "the step's gradient is not all numbers (NaN or infinite): no example has a " <>
+                "share of it. Look at the largest losses of its batch, and for NaN in its rows"
+
+      largest > 0 ->
+        largest
+
+      true ->
+        1.0
+    end
+  end
+
+  defp scaled(leaves, unit), do: for({path, t} <- leaves, do: {path, Nx.divide(t, unit)})
+
+  defp dot(a, b) do
+    Enum.zip_with(a, b, fn {_, x}, {_, y} -> Nx.sum(Nx.multiply(x, y)) |> Nx.to_number() end)
+    |> Enum.sum()
+  end
+
+  defp sum_sq(t), do: t |> Nx.multiply(t) |> Nx.sum() |> Nx.to_number()
 
   defp carry(ranked) do
     Enum.reduce_while(ranked, {0, 0.0}, fn e, {k, sum} ->

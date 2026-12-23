@@ -246,7 +246,8 @@ Tycho.Diagnosis.act(%{"loss_spike" => :break}, run: "r")
 pauses the training right after the step, with the weights it left.
 
 A training in Python finds its spikes and takes them apart itself (`flight=` in
-`run.start()`, `batch=` in `run.step()`): see `guides/from_python.md`.
+`run.start()`, `batch=` in `run.step()`): see `guides/from_python.md`. One written by hand in
+Elixir has it in `Tycho.Loop`: see [Without Axon](without_axon.md#when-the-loss-jumps).
 
 ## Everything in one place
 

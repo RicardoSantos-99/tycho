@@ -357,9 +357,9 @@ defmodule Tycho.Diagnosis do
   to another process.
 
   Findings that the training reports itself, as it goes, are decided the same way: a
-  `"loss_spike"` of `Tycho.Flight` (`flight: true` in `Tycho.Axon.attach/2`)
-  with `:break` pauses the training right after the step whose loss jumped, with the
-  weights it left. (A `:what_if` asked there starts at the end of that epoch.)
+  `"loss_spike"` of `Tycho.Flight` (`flight: true` in `Tycho.Axon.attach/2` or
+  `Tycho.Loop.new/3`) with `:break` pauses the training right after the step whose loss
+  jumped, with the weights it left. (A `:what_if` asked there starts at the end of that epoch.)
 
   `{:what_if, fork, change}` asks `Tycho.WhatIf.ask/3` on `fork` (a
   `Tycho.Fork` process following the run, or, for a training in Python that
