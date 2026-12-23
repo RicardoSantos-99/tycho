@@ -3,6 +3,10 @@ defmodule Tycho.Forecast do
   A model that predicts what comes next in a series: how its error grows with the steps ahead,
   and whether it does better than an answer that needs no model.
 
+  > #### Experimental {: .warning}
+  >
+  > Its functions and options may still change in a 0.x version.
+
       state = Tycho.Axon.model_state(trained)   # trained: what Axon.Loop.run/4 returned
       r = Tycho.Forecast.find(Axon.predict(model, state, x_test), y_test, x: x_test)
 

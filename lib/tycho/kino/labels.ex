@@ -4,6 +4,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     A model that gives several labels to a row, live: how well it tells each of them, all in one
     table, and one looked at up close (`Tycho.Labels`).
 
+    > #### Experimental {: .warning}
+    >
+    > Its functions and options may still change in a 0.x version.
+
         Tycho.Kino.Labels.new(model, x_val, y_val, labels: genres)
 
     `y_val` has a column of 0 and 1 for each label, and the model an output for each.

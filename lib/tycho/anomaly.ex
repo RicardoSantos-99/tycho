@@ -4,6 +4,10 @@ defmodule Tycho.Anomaly do
   was trained on: a payment that is a fraud, a machine about to break, a picture of something
   else. It learns to copy normal rows, and a row that it copies badly is a suspect.
 
+  > #### Experimental {: .warning}
+  >
+  > Its functions and options may still change in a 0.x version.
+
       copies = Axon.predict(model, state, x_val)
       seen = Tycho.Anomaly.measure(copies, x_val, features: names, anomalies: fraud_val)
 

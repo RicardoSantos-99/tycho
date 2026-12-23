@@ -9,6 +9,7 @@ defmodule Tycho.ContractTest do
   #   * no: it refuses, or says that this is not for it.
   #
   # A widget that shows numbers of an answer that it does not read, and says nothing, fails.
+  # Forecast, Labels and Anomaly are experimental, and are held to their columns all the same.
   use ExUnit.Case, async: false
 
   import Kino.Test
@@ -63,6 +64,28 @@ defmodule Tycho.ContractTest do
 
     assert context.promised |> Map.keys() |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort() ==
              context.answers |> Enum.map(& &1.kind) |> Enum.uniq() |> Enum.sort()
+  end
+
+  # README.md says that what is experimental is marked so in its documentation.
+  test "the docs agree on what is experimental" do
+    {:ok, modules} = :application.get_key(:tycho, :modules)
+    group = Mix.Project.config()[:docs][:groups_for_modules][:Experimental]
+
+    assert Enum.sort(group) ==
+             Enum.sort(for m <- modules, doc(m) =~ "> #### Experimental {: .warning}", do: m)
+
+    [_, listed] = String.split(doc(Tycho.Kino), "**Experimental**")
+    [listed | _] = String.split(listed, "\n\n")
+
+    assert Enum.sort(for [_, name] <- Regex.scan(~r/`(Tycho\.Kino\.\w+)`/, listed), do: name) ==
+             Enum.sort(for m <- group, "Tycho.Kino." <> _ = name <- [inspect(m)], do: name)
+  end
+
+  defp doc(module) do
+    case Code.fetch_docs(module) do
+      {:docs_v1, _, _, _, %{"en" => doc}, _, _} -> doc
+      _ -> ""
+    end
   end
 
   for panel <- @panels do

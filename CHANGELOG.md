@@ -99,8 +99,8 @@
 
   The options they had are the same. `new/1` returns the widget, where it returned a layout of
   charts.
-* **A panel for forecasts**, `Tycho.Kino.Forecast`, and `Tycho.Forecast` without a notebook: for a model
-  that predicts the next values of a series:
+* **A panel for forecasts** (experimental), `Tycho.Kino.Forecast`, and `Tycho.Forecast` without a
+  notebook: for a model that predicts the next values of a series:
   * its error at each step ahead and at each epoch, its forecasts over the actual values, and one
     forecast at a time, with what was known when it was made;
   * the comparison with answers that need no model: the last value, the value of a season before
@@ -109,8 +109,8 @@
   * in words, inputs that have the answer, a model that repeats the last value, errors that lean
     to one side, drift, or come back at the same point of the season. They are in
     `Tycho.Kino.Diagnosis` too.
-* **A panel for several labels a row**, `Tycho.Kino.Labels`, and `Tycho.Labels` without a notebook (a
-  film that is a drama and a romance):
+* **A panel for several labels a row** (experimental), `Tycho.Kino.Labels`, and `Tycho.Labels`
+  without a notebook (a film that is a drama and a romance):
   * a table with how well each label is told, found and right, and by epoch. A click on one opens
     what each threshold would find, and the rows where the model is most surely wrong;
   * a threshold for each label (`Tycho.Labels.thresholds/3`): of 18 film genres, 5 were never
@@ -121,8 +121,8 @@
     callback of the Hugging Face Trainer), without the model: `Tycho.Kino.Labels.new(run: "films")`,
     and in the report of a recording. Each epoch gets the `validation_f1` and the
     `validation_average_precision`.
-* **A panel for anomalies**, `Tycho.Kino.Anomaly`, and `Tycho.Anomaly` without a notebook: for a model
-  that copies its input (an autoencoder), on tables, series and images:
+* **A panel for anomalies** (experimental), `Tycho.Kino.Anomaly`, and `Tycho.Anomaly` without a
+  notebook: for a model that copies its input (an autoencoder), on tables, series and images:
   * the error of each row, with a threshold to drag, and what it flags. It is chosen by a goal, or
     by how many rows can be looked at when no anomaly is known;
   * which columns are copied and which are not, and the rows copied worst, each with the values

@@ -5,6 +5,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     forecasts over the actual values, and whether it does better than an answer that needs no
     model (`Tycho.Forecast`).
 
+    > #### Experimental {: .warning}
+    >
+    > Its functions and options may still change in a 0.x version.
+
         Tycho.Kino.Forecast.new(model, x_val, y_val, times: times)
 
     Each row of `y_val` has the next values of the series (`{rows, steps}`, or `{rows}` for one

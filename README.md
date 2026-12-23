@@ -179,7 +179,8 @@ widgets and their shared options (`:run`, `:id`, `:classes`, `:features`, `:samp
 what if, forks, `Tycho.Loop`, the flight recorder, the Python package, the predictions and
 samples that a training sends, remote trainings, hyperparameter search, seeds, two models
 compared, landscapes and sharpness, optimizer races, genetic algorithms, attention and
-attribution, t-SNE and UMAP, linked selections, and masks (one answer per pixel or word).
+attribution, t-SNE and UMAP, linked selections, masks (one answer per pixel or word), and the
+panels for forecasts, several labels and anomalies.
 
 ## Compatibility
 

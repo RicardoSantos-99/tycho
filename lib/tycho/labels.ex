@@ -3,6 +3,10 @@ defmodule Tycho.Labels do
   How well a model answers when a row has several labels: a film that is a drama and a romance,
   a photo with a dog and a car, a text with all of its subjects.
 
+  > #### Experimental {: .warning}
+  >
+  > Its functions and options may still change in a 0.x version.
+
       probs = Axon.predict(model, state, x_val)          # {rows, labels}
       seen = Tycho.Labels.measure(probs, y_val, labels: genres)
 

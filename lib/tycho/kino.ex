@@ -33,9 +33,7 @@ defmodule Tycho.Kino do
   `Tycho.Kino.Examples` (the hard and forgotten examples), `Tycho.Kino.Slices` (groups
   where errors concentrate), `Tycho.Kino.Calibration` (whether its confidence can be
   trusted), `Tycho.Kino.Threshold` (from which probability on to answer yes),
-  `Tycho.Kino.Regression` (a numeric target), `Tycho.Kino.Forecast` (what comes next in a
-  series), `Tycho.Kino.Labels` (several labels a row), `Tycho.Kino.Anomaly` (rows that are not
-  like the others), `Tycho.Kino.Samples` (what it produces).
+  `Tycho.Kino.Regression` (a numeric target), `Tycho.Kino.Samples` (what it produces).
 
   **Before training and between runs.** `Tycho.Kino.Data` (the data, checked),
   `Tycho.Kino.LRFinder` (the learning-rate range test), `Tycho.Kino.Compare` (runs
@@ -46,9 +44,11 @@ defmodule Tycho.Kino do
   training), `Tycho.Kino.Flight` (the examples behind a loss spike),
   `Tycho.Kino.Seeds` (is the difference real), `Tycho.Kino.Versus` (two models on the same
   examples), `Tycho.Kino.Search` (a hyperparameter search), `Tycho.Kino.Attention`,
-  `Tycho.Kino.Attribution` (which inputs pushed a prediction), `Tycho.Kino.Landscape` and `Tycho.Kino.Sharpness` (the loss around the
-  weights), `Tycho.Kino.Race` (optimizers on a 2D function), `Tycho.Kino.Generations`
-  (genetic algorithms).
+  `Tycho.Kino.Attribution` (which inputs pushed a prediction), `Tycho.Kino.Landscape` and
+  `Tycho.Kino.Sharpness` (the loss around the weights), `Tycho.Kino.Race` (optimizers on a 2D
+  function), `Tycho.Kino.Generations` (genetic algorithms), `Tycho.Kino.Forecast` (what comes
+  next in a series), `Tycho.Kino.Labels` (several labels a row), `Tycho.Kino.Anomaly` (rows that
+  are not like the others).
 
   A widget that works on the weights of each epoch (the histograms, gradient flow,
   embeddings, convolution filters, confusion matrix, calibration, threshold, regression and slices)

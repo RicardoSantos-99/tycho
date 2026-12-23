@@ -4,6 +4,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     A model that copies its input (an autoencoder), live: which rows it copies badly, from which
     error on a row is flagged, and what in a row does not fit (`Tycho.Anomaly`).
 
+    > #### Experimental {: .warning}
+    >
+    > Its functions and options may still change in a 0.x version.
+
         Tycho.Kino.Anomaly.new(model, x_val, features: names)
         Tycho.Kino.Anomaly.new(model, x_val, features: names, anomalies: fraud_val)
 
