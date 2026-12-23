@@ -229,8 +229,8 @@ defmodule Tycho.SlicesTest do
     # The ends of a target are the worst of a model that says all there is to know, too.
     ends = for i <- 0..99, do: div(i, 20) + 1
     r = Slices.find(Nx.tensor(for _ <- ends, do: 3.0), Nx.tensor(ends), x, task: :regression)
-    assert %{level: "info", hint: hint} = Enum.find(r.findings, &(&1.id == "served_worst"))
-    assert hint =~ "Expected at the ends of a target"
+    assert %{level: "info", detail: detail} = Enum.find(r.findings, &(&1.id == "served_worst"))
+    assert detail =~ "Expected at the ends of a target"
 
     for {opts, message} <- [
           {[by: [{:feature, "nope"}], features: ["a", "b"]], ~r/no feature named "nope"/},

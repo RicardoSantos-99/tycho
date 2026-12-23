@@ -1679,20 +1679,23 @@ defmodule Tycho.Slices do
             " against #{value(setup, overall)} overall#{setup[:output]}" <>
             if(length(top) > 3, do: ", and #{length(top) - 3} more.", else: ".")
       }
-      |> Map.merge(ends(g))
+      |> ends(g)
     end
   end
 
   # Of a model that says all that can be known, the ends of the target are the worst too: what
   # it says of a 1 is the average of the rows like it, and few of those are a 1.
-  defp ends(%{var: "target"}),
-    do: %{
-      hint:
-        "Expected at the ends of a target: a model that knows part of it says something nearer " <>
-          "the average. Whether it could say better, Tycho.Kino.Regression shows by what it says."
-    }
+  defp ends(%{detail: detail} = finding, %{var: "target"}) do
+    Map.merge(finding, %{
+      detail:
+        detail <>
+          " Expected at the ends of a target: a model that knows part of it says something " <>
+          "nearer the average.",
+      hint: "Tycho.Kino.Regression shows whether it could say better, by what it says."
+    })
+  end
 
-  defp ends(_g), do: %{}
+  defp ends(finding, _g), do: finding
 
   defp found_findings([], _setup, _last), do: []
 
