@@ -72,6 +72,10 @@
 * `Tycho.Data`: a series of one channel (a sound, a sensor) is judged as one measure. "Extreme
   values" named each step apart, over five thousand of them for spoken words that had nothing
   wrong; now it tells the few rows that go far from the others, if any, and at which step.
+* `Tycho.Kino.Performance` counted a computation of a widget only as it ended: one that lasted
+  many steps of the training (the projection of `Tycho.Kino.Embeddings`, 290 ms) looked free. It is
+  now seen in all of them: in two trainings it cost 38 and 11 ms an epoch, of which 21 and 11 are
+  told, and 1 and 2 were.
 * **Models of text that answer at each place**, with the targets as indices (`{n, length}`): Health
   compares their accuracy with always giving the most common word. It said nothing of one that
   learned nothing.

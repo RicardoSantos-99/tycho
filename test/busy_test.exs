@@ -54,4 +54,37 @@ defmodule Tycho.BusyTest do
     assert Busy.overlap(t, System.monotonic_time()) >=
              System.convert_time_unit(5, :millisecond, :native)
   end
+
+  test "one that goes on is seen before it ends, and not once its process is killed" do
+    test = self()
+    long = fn -> send(test, :on) && Process.sleep(:infinity) end
+    {pid, ref} = spawn_monitor(fn -> Busy.run(long) end)
+    assert_receive :on
+    from = System.monotonic_time()
+    Process.sleep(5)
+    to = System.monotonic_time()
+    assert Busy.overlap(from, to) == to - from
+    # Not one's own: only the other's counts, once.
+    Busy.run(fn -> assert Busy.overlap(from, to) == to - from end)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    assert Busy.overlap(from, to) == 0
+  end
+
+  test "one that fails leaves nothing behind" do
+    test = self()
+
+    task =
+      Task.async(fn ->
+        catch_error(Busy.run(fn -> raise "no" end))
+        send(test, :failed)
+        Process.sleep(50)
+      end)
+
+    assert_receive :failed
+    from = System.monotonic_time()
+    Process.sleep(2)
+    assert Busy.overlap(from, System.monotonic_time()) == 0
+    Task.await(task)
+  end
 end

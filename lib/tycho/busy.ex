@@ -5,19 +5,82 @@ defmodule Tycho.Busy do
   # next batch. Neither its data nor its model is slow then.
   #
   # The last computations are kept in a ring of `{from, to, who}` that any process writes to,
-  # without a process or a table that would have to be started and could end.
+  # without a process or a table that would have to be started and could end. Those going on now
+  # are in places of their own, `{who, from}`: one that lasts hundreds of steps is in the way of
+  # each of them, and not of the last only.
 
   @slots 4096
   # Entries are written as they end, but by several processes: a few may be out of order.
   @old 16
+  # Computations at the same time; of one more than these, only the end is seen. How many there
+  # are now comes before their places: a training looks at each step, and most have none.
+  @running 64
+  @how_many 2 + 3 * @slots
+  @first_running @how_many + 1
+  @never 0x7FFFFFFFFFFFFFFF
 
   @doc "Runs `fun`, a computation of a widget, and takes note of when it ran."
   def run(fun) do
     began = System.monotonic_time()
-    result = fun.()
-    note(began, System.monotonic_time())
-    result
+    place = begin(ring(), began, pid_number(self()), 0)
+
+    try do
+      result = fun.()
+      note(began, System.monotonic_time())
+      result
+    after
+      if place, do: free(ring(), place, pid_number(self()))
+    end
   end
+
+  # A place is taken by its `who` and has no time until then: nobody reads that of the one before.
+  defp begin(_ring, _began, _me, @running), do: nil
+
+  defp begin(ring, began, me, i) do
+    place = @first_running + 2 * i
+
+    case :atomics.compare_exchange(ring, place, 0, me) do
+      :ok ->
+        :atomics.put(ring, place + 1, began)
+        :atomics.add(ring, @how_many, 1)
+        place
+
+      _taken ->
+        begin(ring, began, me, i + 1)
+    end
+  end
+
+  defp free(ring, place, who) do
+    :atomics.put(ring, place + 1, @never)
+
+    if :atomics.compare_exchange(ring, place, who, 0) == :ok,
+      do: :atomics.sub(ring, @how_many, 1)
+  end
+
+  # `{from, to, who}` of those going on, up to now. A process that was killed did not free its place.
+  defp running(ring, to),
+    do: if(:atomics.get(ring, @how_many) > 0, do: running(ring, to, pid_number(self())), else: [])
+
+  defp running(ring, to, me) do
+    for i <- 0..(@running - 1),
+        place = @first_running + 2 * i,
+        who = :atomics.get(ring, place),
+        who != 0 and who != me,
+        from = :atomics.get(ring, place + 1),
+        from < to,
+        Process.alive?(pid(who)) or (free(ring, place, who) && false),
+        do: {from, to, who}
+  end
+
+  # A local pid as a number, and back.
+  @ids 0x10000000
+
+  defp pid_number(pid) do
+    [_, id, serial] = pid |> :erlang.pid_to_list() |> :string.lexemes(~c"<.>")
+    List.to_integer(id) + @ids * List.to_integer(serial)
+  end
+
+  defp pid(number), do: :c.pid(0, rem(number, @ids), div(number, @ids))
 
   @doc false
   def note(from, to, who \\ self()) do
@@ -37,6 +100,7 @@ defmodule Tycho.Busy do
     ring
     |> read(last, max(last - @slots, 0), from, @old, [])
     |> Enum.filter(fn {a, b, who} -> who != me and a < to and b > from end)
+    |> Enum.concat(running(ring, to))
     |> Enum.sort()
     |> Enum.reduce({0, from}, fn {a, b, _}, {sum, reached} ->
       a = max(a, reached)
@@ -60,7 +124,8 @@ defmodule Tycho.Busy do
   defp ring do
     case :persistent_term.get(__MODULE__, nil) do
       nil ->
-        ring = :atomics.new(1 + 3 * @slots, signed: true)
+        ring = :atomics.new(@how_many + 2 * @running, signed: true)
+        for i <- 0..(@running - 1), do: :atomics.put(ring, @first_running + 2 * i + 1, @never)
         :persistent_term.put(__MODULE__, ring)
         ring
 
