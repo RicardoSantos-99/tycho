@@ -2,13 +2,7 @@
 
 ## Unreleased
 
-* **What Tycho promises is written, and the tests hold it to it.** The new guide
-  [What works with what](guides/what_works.md) has tables of which panel takes which kind of answer
-  (classes, yes or no, a number, several labels, a copy of the input...), and the suite reads
-  them and checks each cell, the numbers against others worked out without Tycho.
-  [Known limits](guides/known_limits.md) has what is not told or is less exact. Labels, Forecast and
-  Anomaly are inside the promise: they are not experimental.
-* **What those tables found**, all of it numbers that meant something else, shown without a word:
+* **Numbers that meant something else** were shown without a word:
   * Regression, and Slices with `task: :regression`, took a classifier with the class of each row
     as `y`, and compared the probability of class 0 with the number of the class. They refuse it,
     and name the panels for it;

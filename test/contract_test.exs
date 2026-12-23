@@ -1,7 +1,7 @@
 Code.require_file("support/answers.exs", __DIR__)
 
 defmodule Tycho.ContractTest do
-  # What each widget owes to each kind of answer, as guides/what_works.md promises it:
+  # What each widget owes to each kind of answer, as the tables below say:
   #
   #   * yes: it measures it, and its numbers are those worked out here, without Tycho;
   #   * one: it takes one column at a time. Not told which, it says that it took one, or refuses
@@ -18,7 +18,32 @@ defmodule Tycho.ContractTest do
   @moduletag :capture_log
   setup :configure_livebook_bridge
 
-  @guide Path.expand("../guides/what_works.md", __DIR__)
+  @tables """
+  | The model answers | Confusion | Examples | Calibration | Threshold | Labels |
+  |---|---|---|---|---|---|
+  | one of several classes | yes | yes | yes | one | no |
+  | yes or no | yes | yes | yes | yes | yes |
+  | yes or no, in two outputs | yes | yes | yes | yes | no |
+  | a number | no | no | no | no | no |
+  | several numbers | no | no | no | no | no |
+  | several labels | one | one | one | one | yes |
+  | a copy of its input | no | no | no | no | no |
+  | a score with no limit | no | no | no | no | no |
+  | one for each position | no | no | no | no | no |
+
+  | The model answers | Regression | Forecast | Anomaly | Slices | Embeddings |
+  |---|---|---|---|---|---|
+  | one of several classes | no | no | no | yes | yes |
+  | yes or no | no | no | no | yes | yes |
+  | yes or no, in two outputs | no | no | no | yes | yes |
+  | a number | yes | yes | no | yes | yes |
+  | several numbers | one | yes | no | one | one |
+  | several labels | no | no | no | one | one |
+  | a copy of its input | one | no | yes | one | one |
+  | a score with no limit | no | no | no | no | yes |
+  | one for each position | no | no | no | no | no |
+  """
+
   @panels ~w(Confusion Examples Calibration Threshold Slices Embeddings Regression Forecast
              Labels Anomaly)
 
@@ -32,7 +57,7 @@ defmodule Tycho.ContractTest do
     %{answers: Answers.all(), promised: promised()}
   end
 
-  test "the tables of the guide have every widget and every kind of answer", context do
+  test "the tables have every widget and every kind of answer", context do
     assert context.promised |> Map.keys() |> Enum.map(&elem(&1, 1)) |> Enum.uniq() |> Enum.sort() ==
              Enum.sort(@panels)
 
@@ -41,7 +66,7 @@ defmodule Tycho.ContractTest do
   end
 
   for panel <- @panels do
-    test "#{panel} does what the guide says with each kind of answer", context do
+    test "#{panel} does what its table says with each kind of answer", context do
       Process.register(self(), :contract)
 
       broken =
@@ -55,9 +80,8 @@ defmodule Tycho.ContractTest do
     end
   end
 
-  # Of each table of the guide.
   defp promised do
-    for table <- @guide |> File.read!() |> String.split("\n\n"),
+    for table <- String.split(@tables, "\n\n"),
         String.starts_with?(table, "| The model answers"),
         [[_ | panels], _line | rows] =
           table |> String.split("\n", trim: true) |> Enum.map(&cells/1),

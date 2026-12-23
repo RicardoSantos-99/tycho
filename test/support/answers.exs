@@ -5,8 +5,8 @@ defmodule Tycho.Answers do
   @n 60
 
   @doc """
-  `[%{kind, name, model, params, x, y, out, activation, truth}]`: `kind` is a row of the table in
-  guides/what_works.md, `out` what the model answers before its `activation` and `truth` the
+  `[%{kind, name, model, params, x, y, out, activation, truth}]`: `kind` is a row of the tables
+  of test/contract_test.exs, `out` what the model answers before its `activation` and `truth` the
   targets, both as lists of rows.
   """
   def all do

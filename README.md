@@ -168,12 +168,7 @@ download MNIST through `scidata`).
 
 ## Stability
 
-Tycho is at 0.4. With a model in Axon that reads a table, images or text, a panel does not show
-a false number in silence: it measures what it can read, and refuses or warns of the rest.
-[What works with what](guides/what_works.md) says which panel takes which kind of answer, in
-tables that the tests check, and [Known limits](guides/known_limits.md) what is not told.
-
-Meant to stay, with a deprecation first if it has to change: the core
+Tycho is at 0.4. Meant to stay, with a deprecation first if it has to change: the core
 (`Tycho.emit/2`, `Tycho.listen/3`, `Tycho.Axon.attach/2`, recording and replay,
 `Tycho.Runs`, `Tycho.Control`, `Tycho.Checkpoint`, `Tycho.diagnose/2`, `Tycho.Report`,
 `Tycho.Terminal`), the recording format (a newer Tycho reads older recordings), the
