@@ -543,6 +543,9 @@ defmodule Tycho.BrowserTest do
     widgets = widgets ++ [runs: runs]
     first = Map.put(first, :runs, connect(runs, nil, 30_000))
 
+    # A check of data can take longer than the silence `collect` waits for.
+    for {kind, w} <- widgets, match?(%{status: "checking"}, first[kind]), do: checked(w)
+
     events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
     last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
 
@@ -1940,6 +1943,14 @@ defmodule Tycho.BrowserTest do
       {:event, _, _, _} -> flush()
     after
       0 -> :ok
+    end
+  end
+
+  defp checked(widget, tries \\ 1_200) do
+    if match?(%{status: "checking"}, connect(widget, nil, 30_000)) do
+      assert tries > 0, "a check of data did not end"
+      Process.sleep(50)
+      checked(widget, tries - 1)
     end
   end
 
