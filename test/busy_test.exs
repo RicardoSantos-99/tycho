@@ -3,6 +3,17 @@ defmodule Tycho.BusyTest do
 
   alias Tycho.Busy
 
+  # What a widget of another test was computing may go on after it.
+  setup do
+    quiet(System.monotonic_time())
+  end
+
+  defp quiet(from) do
+    Process.sleep(20)
+    now = System.monotonic_time()
+    if Busy.overlap(from, now) > 0, do: quiet(now), else: :ok
+  end
+
   # Times of their own, far from what other tests take note of.
   defp at,
     do:
@@ -64,6 +75,8 @@ defmodule Tycho.BusyTest do
     Process.sleep(5)
     to = System.monotonic_time()
     assert Busy.overlap(from, to) == to - from
+    # Up to now: what is to come is of nobody.
+    assert Busy.overlap(at(), at()) == 0
     # Not one's own: only the other's counts, once.
     Busy.run(fn -> assert Busy.overlap(from, to) == to - from end)
     Process.exit(pid, :kill)

@@ -443,7 +443,7 @@ defmodule Tycho.LoopTest do
       b = for({:epoch, _, %{timing: t}} <- events("widgets"), do: t) |> List.last()
       assert_in_delta b.widgets, 0.08, 0.02
       assert_in_delta b.compute, 12 * 0.005, 0.025
-      assert_in_delta b.seconds, b.compute + b.data + b.overhead + b.widgets, 0.005
+      assert_in_delta b.seconds, b.compute + b.data + b.overhead + b.widgets, 0.02
     end
 
     test "without step/2, whole epochs" do

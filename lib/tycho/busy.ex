@@ -59,7 +59,11 @@ defmodule Tycho.Busy do
 
   # `{from, to, who}` of those going on, up to now. A process that was killed did not free its place.
   defp running(ring, to),
-    do: if(:atomics.get(ring, @how_many) > 0, do: running(ring, to, pid_number(self())), else: [])
+    do:
+      if(:atomics.get(ring, @how_many) > 0,
+        do: running(ring, min(to, System.monotonic_time()), pid_number(self())),
+        else: []
+      )
 
   defp running(ring, to, me) do
     for i <- 0..(@running - 1),
