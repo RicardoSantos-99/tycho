@@ -226,6 +226,12 @@ defmodule Tycho.SlicesTest do
     assert [%{name: "target", errors: [1.0, 1.0, 1.0, last]}] = r.groupings
     assert_in_delta last, (25 * 10 + 1) / 26, 1.0e-9
 
+    # The ends of a target are the worst of a model that says all there is to know, too.
+    ends = for i <- 0..99, do: div(i, 20) + 1
+    r = Slices.find(Nx.tensor(for _ <- ends, do: 3.0), Nx.tensor(ends), x, task: :regression)
+    assert %{level: "info", hint: hint} = Enum.find(r.findings, &(&1.id == "served_worst"))
+    assert hint =~ "Expected at the ends of a target"
+
     for {opts, message} <- [
           {[by: [{:feature, "nope"}], features: ["a", "b"]], ~r/no feature named "nope"/},
           {[by: [{:feature, 5}]], ~r/there is no feature 5/},

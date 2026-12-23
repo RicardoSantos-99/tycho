@@ -131,7 +131,8 @@ defmodule Tycho.Slices do
 
     * a group that got worse while the average held or improved (`got_worse`);
     * groups served much worse than the average at the last epoch, and than chance puts the
-      worst of as many groups (`served_worst`);
+      worst of as many groups (`served_worst`). By the values of a target, the ends of it are
+      the worst for any model, so these two are told and are no warning;
     * the slices found (`concentrated`), or that none held on the rows kept to check
       (`not_confirmed`);
     * nothing that stands out (`even`).
@@ -1520,7 +1521,7 @@ defmodule Tycho.Slices do
 
       %{
         id: "got_worse",
-        level: "warning",
+        level: if(g.var == "target", do: "info", else: "warning"),
         title: "#{Args.shown(top.label)} got worse#{while_the_average(top, setup, last)}",
         detail:
           "Its #{setup.metric} went from #{value(setup, top.before)} (epochs " <>
@@ -1531,19 +1532,30 @@ defmodule Tycho.Slices do
               do: " Also: #{also |> Enum.take(2) |> Enum.map_join(", ", from_to)}.",
               else: ""
             ) <> if(gained, do: " Meanwhile #{from_to.(gained)} improved.", else: ""),
-        hint:
-          if(gained || top.overall_now <= top.overall_before,
-            do: "The others improve at its expense",
-            else: "The last epochs did not help, and it least of all"
-          ) <>
-            ": more examples of it, a weight in the loss" <>
-            if(g.var == "class", do: ", another threshold for the decision", else: "") <>
-            ", or stopping earlier."
+        hint: worse_hint(g, gained != nil or top.overall_now <= top.overall_before)
       }
     end
   end
 
   defp worse_findings(_, _), do: []
+
+  # A network starts by saying about the average, which is right for the values near it: to
+  # tell the others apart is paid by those.
+  defp worse_hint(%{var: "target"}, true),
+    do:
+      "What it learned of the other values cost this one, as it does when a model leaves the " <>
+        "average, where a network starts. It matters if this value matters more: give it a " <>
+        "weight in the loss."
+
+  defp worse_hint(g, others?) do
+    if(others?,
+      do: "The others improve at its expense",
+      else: "The last epochs did not help, and it least of all"
+    ) <>
+      ": more examples of it, a weight in the loss" <>
+      if(g.var == "class", do: ", another threshold for the decision", else: "") <>
+      ", or stopping earlier."
+  end
 
   defp while_the_average(%{overall_before: before, overall_now: now}, setup, last) do
     cond do
@@ -1655,7 +1667,8 @@ defmodule Tycho.Slices do
 
       %{
         id: "served_worst",
-        level: if(h.error - overall >= typical, do: "warning", else: "info"),
+        level:
+          if(g.var != "target" and h.error - overall >= typical, do: "warning", else: "info"),
         title:
           "Served worst by #{g.name}: " <>
             (top |> Enum.take(3) |> Enum.map_join(", ", &Args.shown(&1.label))),
@@ -1666,8 +1679,20 @@ defmodule Tycho.Slices do
             " against #{value(setup, overall)} overall#{setup[:output]}" <>
             if(length(top) > 3, do: ", and #{length(top) - 3} more.", else: ".")
       }
+      |> Map.merge(ends(g))
     end
   end
+
+  # Of a model that says all that can be known, the ends of the target are the worst too: what
+  # it says of a 1 is the average of the rows like it, and few of those are a 1.
+  defp ends(%{var: "target"}),
+    do: %{
+      hint:
+        "Expected at the ends of a target: a model that knows part of it says something nearer " <>
+          "the average. Whether it could say better, Tycho.Kino.Regression shows by what it says."
+    }
+
+  defp ends(_g), do: %{}
 
   defp found_findings([], _setup, _last), do: []
 

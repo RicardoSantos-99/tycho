@@ -12,6 +12,9 @@
     take. They now say how to have the same network on one tensor;
   * Attribution, given a function that looks up ids, says what to do in place of an error of the
     compiler, says that a number is no class, and no longer writes "output 0 of null".
+* **Slices warned of the ends of a target.** For a rating of 1 to 5, "Served worst by target: 1" was a
+  warning for any model: one that says all that can be known has its largest errors there too. It and
+  a value of the target that got worse are now notes, with what they mean.
 * **Curves and Compare are redone**, as panels of their own instead of Vega-Lite charts:
   * controls on the panel: by step, by epoch or by time, the smoothing (Curves had none),
     a log scale, and a zoom by dragging over a chart. The new `by:` picks the axis they open
