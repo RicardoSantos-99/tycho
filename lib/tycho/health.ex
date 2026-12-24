@@ -1200,7 +1200,7 @@ defmodule Tycho.Health do
   # then throw away answers.
   defp overfitting_advice(before, now) do
     stop =
-      "Stop earlier (Axon.Loop.early_stop(\"validation_loss\")), get more data, add dropout or weight decay, or use a smaller model."
+      "Stop earlier (Axon.Loop.early_stop(\"validation_loss\"), run with Tycho.Axon.run/4), get more data, add dropout or weight decay, or use a smaller model."
 
     cond do
       not is_number(before) or not is_number(now) ->
@@ -1208,7 +1208,7 @@ defmodule Tycho.Health do
           " For a classifier, look at the validation accuracy first: it can still be improving."
 
       now > before + 0.005 ->
-        "If the answers are what matters, do not stop there: the probabilities got worse, not the answers. Temperature scaling fixes those (Tycho.Kino.Calibration). If the probabilities matter, stop earlier (Axon.Loop.early_stop(\"validation_loss\")), or add dropout or weight decay."
+        "If the answers are what matters, do not stop there: the probabilities got worse, not the answers. Temperature scaling fixes those (Tycho.Kino.Calibration). If the probabilities matter, stop earlier (Axon.Loop.early_stop(\"validation_loss\"), run with Tycho.Axon.run/4), or add dropout or weight decay."
 
       true ->
         stop

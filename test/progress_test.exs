@@ -331,6 +331,65 @@ defmodule Tycho.Kino.ProgressTest do
     assert %{status: "done", quiet: nil} = Progress.view(ended, 100_000)
   end
 
+  test "a pause is believed for as long as the training holds" do
+    start = %{type: :start, epochs: 3, run: "a"}
+    told = %{type: :change, change: :pause, run: "a"}
+    s = Progress.fresh(nil) |> Progress.apply_event(0, %{}, start)
+    quiet = fn s -> Progress.view(s, 100_000).quiet end
+
+    # Asked for, and not seen by the training: it may be gone.
+    asked = Progress.asked(s, :pause)
+    assert quiet.(asked) == 100_000 and not Progress.view(asked, 0).holding
+
+    # It said that it holds; so did one played back, of which nobody asked it here; and of one
+    # elsewhere that is all there is to know.
+    held = Progress.apply_event(s, 1000, %{}, told, nil, :pause)
+    assert quiet.(held) == nil and Progress.view(held, 0).holding
+    assert quiet.(Progress.apply_event(s, 1000, %{}, told, nil, :run)) == 99_000
+    far = Map.put(told, :remote, :other@far)
+    assert quiet.(Progress.apply_event(s, 1000, %{}, far, self(), :run)) == nil
+
+    # Resumed here, the panel knows before the training says so: that is no silence either.
+    on = Progress.asked(held, :run)
+    on = Progress.apply_event(on, 900_000, %{}, %{told | change: :resume}, nil, :run)
+    assert %{patience: 30_000, quiet: 0, holding: false} = Progress.view(on, 900_000)
+  end
+
+  test "a training killed while it was paused is not said to be paused" do
+    w = Progress.new(id: :paused_gone, run: "gone")
+    view = fn -> Progress.view(:sys.get_state(w.pid).ctx.assigns.state, 9.0e15) end
+    Tycho.Control.reset("gone")
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Tycho.emit(%{}, %{type: :start, run: "gone", epochs: 3})
+        Tycho.Control.request("gone", :pause)
+        Tycho.Control.check("gone")
+      end)
+
+    shown(w, "pause")
+    Process.sleep(700)
+    assert %{control: "pause", holding: true, quiet: nil} = view.()
+    connect(w)
+
+    said = fn said ->
+      receive(do: ({:runtime_broadcast, _, _, _} -> said.(said)), after: (0 -> :ok))
+    end
+
+    said.(said)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}
+
+    # The page is told, with nothing else happening.
+    assert_broadcast_event(w, "state", %{control: "pause", quiet: quiet}, 2000)
+    assert is_number(quiet)
+    # Nor does resuming it bring it back.
+    push_event(w, "control", %{"action" => "resume"})
+    assert view.().quiet > 1.0e9
+    Tycho.stop(:paused_gone)
+    Tycho.Control.reset("gone")
+  end
+
   test "the recording of a training that was cut, played back, is not said to run" do
     w = Progress.new(id: :test_progress_cut)
     ago = System.os_time(:millisecond) - 3_600_000

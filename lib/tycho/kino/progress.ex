@@ -33,7 +33,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     recording of either played back. So a training that is silent for longer than it uses to be
     (30 s, or three times its longest silence so far) is no longer said to be running: the
     panel says for how long there has been no news of it, with no time left, until the next
-    event.
+    event. A pause is no silence while the training holds: once it said that it does, until its
+    process is gone. Asked for and not seen by the training yet, it is "pausing…".
 
     It follows one training at a time: the run named in `:run`, or else the latest one that
     started. Another training at the same time is left out, even once the one it shows
@@ -152,7 +153,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     def apply_event(state, t, measurements, meta, pid, asked) do
       run = meta[:run]
-      meta = Map.put(meta, :asked, asked)
+      # Who says that it is held, when it does: from here, or what a training elsewhere says.
+      holder = if Map.has_key?(meta, :remote), do: :far, else: pid || :unknown
+      meta = Map.merge(meta, %{asked: asked, holder: holder})
 
       cond do
         # Under the same name, from another process while the one shown trains: a second
@@ -206,11 +209,26 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     # When the training was last heard of, and its longest silence. Held, it is silent because
     # it was asked to be.
-    defp heard(%{last: last, control: control} = state, t) when last == nil or control == "pause",
-      do: %{state | last: t}
+    defp heard(%{last: last, control: control, holder: holder} = state, t)
+         when last == nil or control == "pause" or holder != nil,
+         do: %{state | last: t}
 
     defp heard(state, t),
       do: %{state | last: max(t, state.last), silence: max(state.silence, t - state.last)}
+
+    # Held: it said so itself, and nothing says otherwise. A process that is gone holds nothing,
+    # nor does a recording played back, of which nobody asked for a pause here. Of a training
+    # elsewhere, what it said is all there is.
+    defp held?(%{control: "pause", holder: :far}), do: true
+
+    defp held?(%{control: "pause", holder: holder, asked: :pause}) when holder != nil,
+      do: holder == :unknown or alive?(holder)
+
+    defp held?(_), do: false
+
+    # Let go: the time it was held is no silence of the training.
+    defp let_go(new, state),
+      do: if(held?(state) and new.control != "pause", do: %{new | last: now()}, else: new)
 
     defp event(state, t, measurements, meta) do
       state = heard(state, t)
@@ -221,8 +239,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         %{type: :change, change: change} = m when change in [:pause, :resume] ->
           cond do
             state.control == "stop" -> state
-            change == :pause -> control(%{state | asked: m.asked}, "pause")
-            true -> control(%{state | asked: m.asked}, "run")
+            change == :pause -> control(%{state | asked: m.asked, holder: m.holder}, "pause")
+            true -> control(%{state | asked: m.asked, holder: nil}, "run")
           end
 
         %{type: :change} = m ->
@@ -233,7 +251,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
               # A breakpoint paused the run: the button resumes it.
               %{change: :break} ->
-                control(%{state | asked: m.asked}, "pause")
+                control(%{state | asked: m.asked, holder: m.holder}, "pause")
 
               _ ->
                 state
@@ -250,7 +268,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           |> ensure_started(t)
           |> Map.merge(%{
             step: count(m[:step]) || state.step,
-            epoch: count(m[:epoch]) || state.epoch
+            epoch: count(m[:epoch]) || state.epoch,
+            holder: nil
           })
           |> rate(t, m[:step])
           |> metrics(measurements, m)
@@ -349,6 +368,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         hyperparams: %{},
         control: "run",
         asked: :run,
+        # The process that said that the training is held, until it goes on; `:far` of one
+        # elsewhere.
+        holder: nil,
         learning_rate: nil,
         changes: [],
         checkpoints: [],
@@ -472,7 +494,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         rate: state.rate,
         elapsed: elapsed,
         eta: eta,
-        quiet: if(state.status == "running" and state.last, do: max(0, now - state.last)),
+        quiet:
+          if(state.status == "running" and state.last != nil and not held?(state),
+            do: max(0, now - state.last)
+          ),
         patience: max(@patience, @silences * state.silence),
         metrics:
           state.metrics
@@ -480,6 +505,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           |> Enum.take(@shown_metrics * 2)
           |> Enum.map(fn {k, v} -> [k, v] end),
         control: state.control,
+        holding: state.holder != nil,
         learning_rate: state.learning_rate,
         changes: state.changes,
         checkpoints: length(state.checkpoints),
@@ -489,7 +515,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @impl true
     def init(opts, ctx) do
-      {:ok, assign(ctx, state: %{fresh(opts.total) | run: opts.run}, asking: false)}
+      {:ok, assign(ctx, state: %{fresh(opts.total) | run: opts.run}, asking: false, held: false)}
     end
 
     @impl true
@@ -499,11 +525,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def handle_cast({:event, t, measurements, meta, pid, asked}, ctx) do
       state = apply_event(ctx.assigns.state, t, measurements, meta, pid, asked)
       broadcast_event(ctx, "state", view(state, now()))
-      {:noreply, ctx |> assign(state: state) |> ask_later()}
+      {:noreply, ctx |> assign(state: state, held: held?(state)) |> ask_later()}
     end
 
     # The training says that it is held only once it looks (at its next step), and that it will
-    # stop, never: what was asked of it is read here, while it trains.
+    # stop, never: what was asked of it is read here, while it trains. So is whether one that is
+    # held is still there.
     defp ask_later(%{assigns: %{asking: false, state: %{status: "running"}}} = ctx) do
       Process.send_after(self(), :asked, @asked_every)
       assign(ctx, asking: true)
@@ -520,14 +547,13 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           do: asked(state, Tycho.Control.status(state.run)),
           else: state
 
-      # Let go: the time it was held is no silence of the training.
-      new =
-        if state.control == "pause" and new.control != "pause",
-          do: %{new | last: now()},
-          else: new
+      new = let_go(new, state)
+      held = held?(new)
 
-      if new.control != state.control, do: broadcast_event(ctx, "state", view(new, now()))
-      {:noreply, ctx |> assign(state: new, asking: false) |> ask_later()}
+      if new.control != state.control or held != ctx.assigns.held,
+        do: broadcast_event(ctx, "state", view(new, now()))
+
+      {:noreply, ctx |> assign(state: new, held: held, asking: false) |> ask_later()}
     end
 
     def handle_info(_message, ctx), do: {:noreply, ctx}
@@ -551,9 +577,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Tycho.Control.request(state.run, String.to_existing_atom(action))
 
       asked = Tycho.Control.status(state.run)
-      state = control(%{state | asked: asked}, Atom.to_string(asked))
+      state = %{state | asked: asked} |> control(Atom.to_string(asked)) |> let_go(state)
       broadcast_event(ctx, "state", view(state, now()))
-      {:noreply, assign(ctx, state: state)}
+      {:noreply, assign(ctx, state: state, held: held?(state))}
     end
 
     # Anything else from the page (an older version of it, a value out of range) is not an

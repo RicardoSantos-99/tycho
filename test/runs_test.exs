@@ -158,6 +158,30 @@ defmodule Tycho.RunsTest do
     assert listed.() == [{:interrupted, 3}, {:interrupted, 2}, {:completed, 5}]
   end
 
+  test "a training that raised, and the next one recorded to the same file", %{tmp_dir: dir} do
+    path = Path.join(dir, "adam.tycho")
+
+    for epochs <- [2, 3] do
+      Tycho.Recorder.begin({path, [git: false]}, "adam", %{})
+      Tycho.emit(%{}, %{type: :start, run: "adam", epochs: 3})
+      for e <- 0..(epochs - 1), do: Tycho.emit(%{}, %{type: :epoch, epoch: e, run: "adam"})
+    end
+
+    Tycho.emit(%{}, %{type: :done, run: "adam", epoch: 2})
+    assert for(r <- Runs.list(path), do: r.status) |> Enum.sort() == [:completed, :interrupted]
+  end
+
+  test "a training that ended in its first epoch has what its steps say", %{tmp_dir: dir} do
+    path = Path.join(dir, "nan.tycho")
+    Tycho.record(path, run: "nan", git: false)
+    Tycho.emit(%{}, %{type: :start, run: "nan", epochs: 3})
+    Tycho.emit(%{"loss" => :nan}, %{type: :step, run: "nan", epoch: 0, step: 10})
+    Tycho.emit(%{}, %{type: :done, run: "nan", status: :halted})
+    assert [%{status: :halted, epochs: 0} = run] = Runs.list(path)
+    assert [:curves, :diagnosis, :health] = Tycho.Run.analyses(run)
+    assert Tycho.Report.html(run) =~ "loss became NaN or infinite"
+  end
+
   test "trained again into the same recording, what counts is the last time", %{tmp_dir: dir} do
     path = Path.join(dir, "same.tycho")
     rec = Tycho.record(path, until: :stop, git: false)

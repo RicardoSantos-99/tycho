@@ -200,7 +200,9 @@ defmodule Tycho.Recorder do
     mend!(path)
     id = Keyword.get(opts, :id, {__MODULE__, Path.expand(path)})
     # The one before it would stay open, and its run "running", with nothing more to come.
-    stop(:persistent_term.get({__MODULE__, :id, id}, nil))
+    before = :persistent_term.get({__MODULE__, :id, id}, nil)
+    if before && owner, do: GenServer.cast(before, {:again, owner})
+    stop(before)
 
     case GenServer.start(__MODULE__, {path, id, opts, owner}) do
       {:ok, pid} -> pid
@@ -1071,6 +1073,12 @@ defmodule Tycho.Recorder do
   def handle_cast({:event, {_, %{type: :start}, _}}, %{owner: owner, started: true} = state)
       when owner != nil,
       do: {:stop, :normal, %{state | ended: :interrupted}}
+
+  # The same, recorded to the same file: its recorder comes before the start of the new one.
+  def handle_cast({:again, owner}, %{owner: owner, started: true} = state),
+    do: {:noreply, %{state | ended: :interrupted}}
+
+  def handle_cast({:again, _}, state), do: {:noreply, state}
 
   def handle_cast({:event, event}, state) do
     case record(state, event) do

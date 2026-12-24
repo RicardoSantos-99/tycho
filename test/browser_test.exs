@@ -1189,7 +1189,9 @@ defmodule Tycho.BrowserTest do
     parts = [
       part.("late", w.module, late),
       part.("soon", w.module, %{late | quiet: 20_000}),
-      part.("held", w.module, %{late | control: "pause"}),
+      part.("held", w.module, %{late | control: "pause", holding: true, quiet: nil}),
+      part.("gone", w.module, %{late | control: "pause", holding: true}),
+      part.("asked", w.module, %{late | control: "pause", quiet: 20_000}),
       part.("runs", runs.module, connect(runs, nil, 30_000))
     ]
 
@@ -1199,12 +1201,15 @@ defmodule Tycho.BrowserTest do
     said = &result["widgets"][&1]["content"]
 
     assert said.("late") =~
-             ~r/no news for 3:2\d.*stopped on an error.*elapsed 1:00 at the last event/s
+             ~r/no news for 3:2\d.*\(an error, or early_stop.*elapsed 1:00 at the last event/s
 
     refute said.("late") =~ ~r/running|left/
     assert said.("soon") =~ ~r/running.*left ≈/s
     refute said.("soon") =~ "no news"
     assert said.("held") =~ "paused"
+    assert said.("gone") =~ "no news for 3:2"
+    refute said.("gone") =~ ~r/paused|left/
+    assert said.("asked") =~ "pausing…"
     assert said.("runs") =~ "last written 2 h ago"
 
     for id <- [:quiet_page, :quiet_runs], do: Tycho.stop(id)
@@ -1217,6 +1222,8 @@ defmodule Tycho.BrowserTest do
     Tycho.emit(%{}, %{type: :start, run: "p", epochs: 3})
     Tycho.emit(%{"loss" => 1.0}, %{type: :step, run: "p", epoch: 0, step: 1})
     Tycho.Control.request("p", :pause)
+    # As the training says it when it looks.
+    Tycho.emit(%{}, %{type: :change, change: :pause, run: "p", epoch: 0, step: 1})
     paused = collect(%{w.ref => :progress, h.ref => :health})
     now = %{progress: connect(w, nil, 30_000), health: connect(h, nil, 30_000)}
     result = browse(dir, [progress: w, health: h], first, now, paused)

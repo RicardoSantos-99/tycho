@@ -61,9 +61,10 @@ recordings lists quickly (1,000 recordings of 50 epochs: 0.7 s; a 426 MB recordi
 log says so. The status is `:completed`, `:halted` (early stopping or the
 Stop button), `:stopped` (the recorder stopped before the training ended), `:running`
 (its recorder is open in this node) or `:interrupted` (the recording ends without an end: the
-node went down, the cell was stopped, or the training raised and was started again, which
-makes a run of its own). A training that raises does not say so, and its run stays `:running`
-until that cell runs again or is gone: the table says when something was last written.
+node went down, the cell was stopped, the training raised and was started again, which makes a
+run of its own, or `Axon.Loop.early_stop/3` halted it without `Tycho.Axon.run/4`). A training
+that raises does not say so, and its run stays `:running` until that cell runs again or is
+gone: the table says when something was last written.
 Recordings made before these headers are read from their events and list the same way. The
 duration counts from the start to the last event, the time the run was paused included.
 

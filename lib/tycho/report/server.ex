@@ -334,7 +334,10 @@ defmodule Tycho.Report.Server do
   end
 
   # A recording without an end, that was written to a moment ago, is of a training that goes on.
-  defp going(%{status: :interrupted} = run, true), do: %{run | status: :running}
+  # One whose recorder saw the training's process go has its end.
+  defp going(%{status: :interrupted} = run, true),
+    do: if(List.last(run.parts).over, do: run, else: %{run | status: :running})
+
   defp going(run, _), do: run
 
   defp brief(run) do
@@ -513,7 +516,7 @@ defmodule Tycho.Report.Server do
         const epoch = s && s.epoch ? `epoch ${s.epoch}${s.epochs ? ` of ${s.epochs}` : ""}` : null;
         $(".muted").textContent = !s
           ? "The server stopped: this is the last report it gave."
-          : [on && s.order ? (s.order === "pause" ? "paused" : "stopping") : s.status, epoch, on && !s.order && s.ago !== null && s.ago > 9 && `nothing new for ${time(s.ago)}`, s.version && s.error].filter(Boolean).join(" · ");
+          : [on && s.order ? (s.order === "pause" ? "paused" : "stopping") : s.status, epoch, on && s.order !== "stop" && s.ago !== null && s.ago > 9 && `nothing new for ${time(s.ago)}`, s.version && s.error].filter(Boolean).join(" · ");
         document.title = s && s.name ? `${on && s.epoch ? `${s.epoch}${s.epochs ? `/${s.epochs}` : ""} ` : ""}${s.name} · Tycho` : "Tycho";
         const later = !!s && touched && s.version !== shown;
         $(".new").hidden = !later;

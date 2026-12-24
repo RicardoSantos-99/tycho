@@ -17,7 +17,8 @@ defmodule Tycho.Run do
       `:running` (its recorder is open, here: of a training that raised too, until another
       starts from the same cell or the cell is gone), `:failed` (a `Tycho.Loop` that raised) or
       `:interrupted` (the recording ends without an end: the node went down, the cell was
-      stopped, or the training raised and was started again);
+      stopped, the training raised and was started again, or something that says nothing of it
+      halted the loop: `Axon.Loop.early_stop/3` without `Tycho.Axon.run/4`);
     * `:started_at`, `:ended_at` (`DateTime`), `:duration_ms` (from the start to the
       last event, the time it was paused included);
     * `:epochs` (completed), `:epochs_planned`, `:steps`;
@@ -363,8 +364,9 @@ defmodule Tycho.Run do
 
     [
       {:curves, MapSet.member?(has, :steps) or MapSet.member?(has, :epochs)},
-      {:diagnosis, MapSet.member?(has, :epochs) or MapSet.member?(has, :findings)},
-      {:health, MapSet.member?(has, :epochs)},
+      # (From the steps too: a training can end, by what they say, before its first epoch does.)
+      {:diagnosis, Enum.any?([:epochs, :steps, :findings], &MapSet.member?(has, &1))},
+      {:health, MapSet.member?(has, :epochs) or MapSet.member?(has, :steps)},
       {:histograms, MapSet.member?(has, :params) or MapSet.member?(has, :weights)},
       {:gradient_flow, MapSet.member?(has, :gradients) or MapSet.member?(has, :layers)},
       {:performance, MapSet.member?(has, :timing)},

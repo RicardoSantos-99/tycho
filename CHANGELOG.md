@@ -9,6 +9,22 @@
   there has been *no news*, with the time up to the last event and no time left. In
   `Tycho.Kino.Runs` the run stays `running` while its recorder is open: the table says when
   something was last written.
+* **How a training ended**, twenty ways of it (an error, a killed process, a full disk, a machine that
+  goes down) provoked and read in every panel:
+  * killed while it was paused, Progress said *paused* for ever, with its clock going on; so it did of
+    a pause asked of a training that had raised, and of the recording of one, played back. It says
+    *paused* only while the training holds, *pausing…* until the training has seen it, and *no news*
+    when its process is gone. The page of `Tycho.Report.serve/2` says *interrupted* as soon as the
+    recording does, and how old the last news of a paused one is;
+  * resumed from the panel after a long pause, that pause counted as the longest silence of the
+    training: one that was killed later was said to be running for three times as long;
+  * a training stopped in its first epoch, by a NaN for one, had a report without a word on it: the
+    diagnosis and the health were only for those with an epoch. They read the steps too, there and in
+    `Tycho.Kino.Runs`;
+  * one that raised and was started again, recorded to the same file, was `:stopped`. It is
+    `:interrupted`, as the guide says;
+  * Health advised `Axon.Loop.early_stop/3`, and a notebook used it, without saying that the panels
+    hear of that end only when the loop runs with `Tycho.Axon.run/4`. Progress says it too.
 * **Images only alike were said to be the same** in the data check. It compares averages of 8 by 8
   parts of each image: of 3,000 satellite photos it named 28 as copies of a training one, and 2 to 4
   were. It finds the same ones, and says that they look almost the same, and to look at them.

@@ -106,6 +106,24 @@ defmodule Tycho.ReportServerTest do
     assert {409, "It is not training."} = ask(port, "POST", "/pause", "x-tycho": "1")
   end
 
+  test "a training killed while it was paused is over, as its recording says", %{tmp_dir: dir} do
+    path = Path.join(dir, "killed.tycho")
+
+    pid =
+      spawn(fn ->
+        Recorder.begin({path, [git: false]}, "killed", %{})
+        Tycho.emit(%{}, %{type: :start, run: "killed", epochs: 3})
+        epoch("killed", 0)
+        Tycho.emit(%{}, %{type: :change, change: :pause, run: "killed", epoch: 1, step: 1})
+        Process.sleep(:infinity)
+      end)
+
+    {port, _} = serve(path)
+    assert %{"status" => "running"} = until(port, &(&1["order"] == "pause"))
+    Process.exit(pid, :kill)
+    assert %{"order" => nil} = until(port, &(&1["status"] == "interrupted"))
+  end
+
   test "Pause, Resume and Stop go to the control file, asked by the page only", %{tmp_dir: dir} do
     path = Path.join(dir, "sgd.tycho")
     recorder = record(path, "sgd", 1)

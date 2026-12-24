@@ -152,7 +152,9 @@ Usually:
 
 Since the validation metrics also go into the loop state, Axon's own handlers can use
 them. `early_stop` ends the training when `validation_loss` has not improved for
-`patience` epochs. It has to come **after** `Tycho.Axon.attach`.
+`patience` epochs. It has to come **after** `Tycho.Axon.attach`, and the loop runs with
+`Tycho.Axon.run`, which tells the panels that it ended (`Axon.Loop.run` does not say that a
+handler stopped it).
 
 ```elixir
 Tycho.Kino.Curves.new(id: :early_stop_curves, run: "early stop")
@@ -164,7 +166,7 @@ big
 |> Axon.Loop.metric(:accuracy)
 |> Tycho.Axon.attach(every: 5, run: "early stop", model: big, loss: :binary_cross_entropy, validation: {x_val, y_val})
 |> Axon.Loop.early_stop("validation_loss", patience: 15)
-|> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 150)
+|> Tycho.Axon.run(data, Axon.ModelState.empty(), epochs: 150)
 
 :ok
 ```

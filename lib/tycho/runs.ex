@@ -309,9 +309,18 @@ defmodule Tycho.Runs do
       path: path,
       session: header.id,
       # Until which epoch and which step it counts (`middle`, that epoch until that step
-      # too), and from which step, ms and wall clock.
+      # too), from which step, ms and wall clock, and whether its end was written.
       parts: [
-        %{session: header.id, until: nil, last: nil, middle: false, steps: 0, ms: 0, gap: 0}
+        %{
+          session: header.id,
+          until: nil,
+          last: nil,
+          middle: false,
+          steps: 0,
+          ms: 0,
+          gap: 0,
+          over: summary.status != nil or finished?
+        }
       ],
       status: status,
       started_at: started,
