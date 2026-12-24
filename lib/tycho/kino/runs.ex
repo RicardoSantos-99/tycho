@@ -18,6 +18,9 @@ if Code.ensure_loaded?(Kino) do
     * **Compare** opens the picked runs in `Tycho.Kino.Compare`.
     * **Refresh** lists the folder again (new runs, or the end of a running one).
 
+    A run is `running` while its recorder is open here. A training that raised does not say so:
+    when nothing was written for over a minute, the table says when it last was.
+
     `paths` and the filters are those of `Tycho.Runs.list/2`. Options: `:metric` (the
     metric drawn first; default the validation loss, or the loss), `:id`.
     """
@@ -192,6 +195,17 @@ if Code.ensure_loaded?(Kino) do
       runs |> Runs.differences() |> Map.keys()
     end
 
+    # A training that raised in a cell that is still there says nothing: its recorder waits,
+    # and it goes on as running. When it last wrote says how likely that is.
+    defp to_payload(%{status: :running} = run),
+      do: Map.put(Run.to_json(run), :written_at, written_at(run.path))
+
     defp to_payload(run), do: Run.to_json(run)
+
+    defp written_at(path) do
+      with {:ok, %{mtime: at}} <- File.stat(path, time: :posix),
+           do: at |> DateTime.from_unix!() |> DateTime.to_iso8601(),
+           else: (_ -> nil)
+    end
   end
 end

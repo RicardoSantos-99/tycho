@@ -305,6 +305,44 @@ defmodule Tycho.Kino.ProgressTest do
     for s <- [before, later, step.(later, 60_400, 5)], do: assert_in_delta(s.rate, 10.0, 1.0e-9)
   end
 
+  test "a training that says nothing for longer than it uses to is not said to run" do
+    step = fn s, t, n -> Progress.apply_event(s, t, %{}, %{type: :step, step: n, run: "a"}) end
+    start = %{type: :start, epochs: 3, run: "a"}
+    s = Progress.fresh(nil) |> Progress.apply_event(0, %{}, start) |> step.(1000, 1)
+
+    # The page tells one from the other: `quiet` past `patience`.
+    assert %{status: "running", quiet: 500, patience: 30_000} = Progress.view(s, 1500)
+    assert %{status: "running", quiet: 99_000, patience: 30_000} = Progress.view(s, 100_000)
+
+    # A long validation once is no surprise the second time.
+    slow = step.(s, 61_000, 2)
+    assert %{quiet: 0, patience: 180_000} = Progress.view(slow, 61_000)
+
+    # Held is no silence, seen to go on by the event that says so or by the next one.
+    held = Progress.asked(s, :pause)
+    on = Progress.apply_event(held, 900_000, %{}, %{type: :change, change: :resume, run: "a"})
+
+    for s <- [on, step.(held, 900_000, 2)],
+        do: assert(Progress.view(s, 900_000).patience == 30_000)
+
+    # Nor is there any before the start, or after the end.
+    assert Progress.view(Progress.fresh(nil), 10).quiet == nil
+    ended = Progress.apply_event(s, 2000, %{}, %{type: :done, run: "a"})
+    assert %{status: "done", quiet: nil} = Progress.view(ended, 100_000)
+  end
+
+  test "the recording of a training that was cut, played back, is not said to run" do
+    w = Progress.new(id: :test_progress_cut)
+    ago = System.os_time(:millisecond) - 3_600_000
+    Tycho.emit(%{}, %{type: :start, epochs: 8, run: "cut", emitted_at: ago})
+    Tycho.emit(%{}, %{type: :epoch, epoch: 0, run: "cut", emitted_at: ago + 5000})
+    s = :sys.get_state(w.pid).ctx.assigns.state
+    v = Progress.view(s, System.monotonic_time(:millisecond))
+    assert v.quiet > 3_500_000 and v.patience == 30_000
+    assert_in_delta v.elapsed - v.quiet, 5000, 50
+    Tycho.stop(:test_progress_cut)
+  end
+
   test "the widget starts" do
     w = Progress.new(id: :test_progress, total: 3)
     Tycho.emit(%{"loss" => 1.0}, %{type: :step, step: 1})

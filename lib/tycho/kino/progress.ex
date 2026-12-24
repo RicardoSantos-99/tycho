@@ -29,6 +29,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     (50 to 350 ms), 0.7 to 1.5 times; a slow epoch every four (six times longer), a third to
     1.4 times; epochs that grow longer as it goes, too short (a fifth to 0.9 times).
 
+    A training that raises says nothing of it, nor does one whose process was killed, or a
+    recording of either played back. So a training that is silent for longer than it uses to be
+    (30 s, or three times its longest silence so far) is no longer said to be running: the
+    panel says for how long there has been no news of it, with no time left, until the next
+    event.
+
     It follows one training at a time: the run named in `:run`, or else the latest one that
     started. Another training at the same time is left out, even once the one it shows
     ends (a new one that starts is shown); so is one under the same name from another
@@ -47,6 +53,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @shown_metrics 4
     # How often what was asked of the run is read, while it trains.
     @asked_every 500
+    # For how long a training may say nothing and still be said to run: this many ms, or this
+    # many times its longest silence.
+    @patience 30_000
+    @silences 3
 
     def new(opts \\ []) do
       Tycho.Args.options!(opts, ~w(total run id)a, "Tycho.Kino.Progress.new/1")
@@ -129,6 +139,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           asked: asked,
           status: "running",
           started: t,
+          last: t,
           total: state.fixed_total || positive(meta[:epochs]),
           epoch: if(from > 0, do: from - 1),
           completed: from,
@@ -193,7 +204,17 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp same_run?(a, b) when is_atom(b) and b != nil, do: same_run?(a, Atom.to_string(b))
     defp same_run?(a, b), do: a == b
 
+    # When the training was last heard of, and its longest silence. Held, it is silent because
+    # it was asked to be.
+    defp heard(%{last: last, control: control} = state, t) when last == nil or control == "pause",
+      do: %{state | last: t}
+
+    defp heard(state, t),
+      do: %{state | last: max(t, state.last), silence: max(state.silence, t - state.last)}
+
     defp event(state, t, measurements, meta) do
+      state = heard(state, t)
+
       case meta do
         # Held, or going on again: said by the training itself, wherever it was asked. A Stop
         # asked meanwhile is what comes next.
@@ -313,6 +334,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         status: "waiting",
         started: nil,
         finished: nil,
+        last: nil,
+        silence: 0,
         total: total,
         fixed_total: total,
         epoch: nil,
@@ -449,6 +472,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         rate: state.rate,
         elapsed: elapsed,
         eta: eta,
+        quiet: if(state.status == "running" and state.last, do: max(0, now - state.last)),
+        patience: max(@patience, @silences * state.silence),
         metrics:
           state.metrics
           |> Enum.sort_by(fn {k, _} -> {String.starts_with?(k, "validation_"), k} end)
@@ -494,6 +519,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         if state.status == "running",
           do: asked(state, Tycho.Control.status(state.run)),
           else: state
+
+      # Let go: the time it was held is no silence of the training.
+      new =
+        if state.control == "pause" and new.control != "pause",
+          do: %{new | last: now()},
+          else: new
 
       if new.control != state.control, do: broadcast_event(ctx, "state", view(new, now()))
       {:noreply, ctx |> assign(state: new, asking: false) |> ask_later()}

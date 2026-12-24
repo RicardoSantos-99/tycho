@@ -1485,7 +1485,12 @@ defmodule Tycho.Health do
         where,
         "Layers stopped changing",
         "#{layers_text(state, frozen, names)}: no visible change for #{Enum.max(Enum.map(frozen, &still[&1]))} epochs.",
-        "Fine if training converged. If not: the learning rate may be too low, or the gradients vanished (dead ReLUs, saturated activations)."
+        # Not a second advice, which may say the opposite, on what another alert explains.
+        if(match?(%{active: true}, state.alerts["vanishing"]),
+          do: "Their gradients vanished: what to do is in that alert.",
+          else:
+            "Fine if training converged. If not: the learning rate may be too low, or the gradients vanished (dead ReLUs, saturated activations)."
+        )
       )
     else
       resolve(state, "frozen")

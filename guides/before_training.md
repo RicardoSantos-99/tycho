@@ -39,7 +39,7 @@ do about it. The tabs below hold the details:
 | Test rows also in training | the test score overstates how the model does on new data | remove them from one side: [when they are copies](#equal-rows-that-nobody-copied) |
 | Test images on another scale | one side was divided by 255, or standardized, and the other was not | prepare both with the same function |
 | Labels that no name was given for | counted from 1, each name is that of another class, and the last class has no output | subtract 1 from them |
-| Test images almost the same as a training one | a photo resized, cropped or taken twice is not new to the model | keep each pair on one side: [below](#almost-the-same-image) |
+| Test images that look almost the same as a training one | a photo resized, cropped or taken twice is not new to the model | keep each pair on one side: [below](#almost-the-same-image) |
 | Images that come in groups | the frames of a video, or copies altered before the split: the test set has been seen | split by video, and augment after the split |
 | A feature that gives the class or the target away | it may be measured after the fact, and not be there when predicting | ask when it is known; drop it, or take a rule on it as the score to beat |
 | Other shares of the classes in the test set | the probabilities and the threshold learned are off there, and the two accuracies cannot be compared | look at the recall of each class; check the split |
@@ -161,6 +161,12 @@ that comes with those photos, it finds that of 1003 images
 
 All of them are, to the eye, the same spot photographed twice. Below them the tab shows the
 twelve next most alike, which it does not vouch for, and where there are more.
+
+It compares averages of 8 by 8 parts of each image, so two plain or simple images can pass for
+one. Of 3 thousand satellite photos of [EuroSAT](https://zenodo.org/records/7711810) it names 28
+as too close to one of the 12 thousand of the training set, and only 2 to 4 are the same place: the
+others are open sea, and fields and rivers that look alike. So look at the pairs before you move
+any.
 
 A doubtful pair counts for more where there are many clear ones, so what it finds depends on
 that too. From copies altered on purpose and mixed with the images of three sets (photos of

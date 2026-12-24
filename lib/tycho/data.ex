@@ -2175,8 +2175,10 @@ defmodule Tycho.Data do
         d -> " #{d} pairs have two different labels."
       end
 
+    # What is compared is coarse, and plain sea is like plain sea: it is for who looks to say.
     changed =
-      "resized, compressed again, cropped, mirrored, or the same thing photographed twice."
+      "the same one resized, compressed again, cropped or mirrored, the same thing " <>
+        "photographed twice, or two things that only look alike (plain sky, two fields)."
 
     [
       if t do
@@ -2187,21 +2189,22 @@ defmodule Tycho.Data do
             k / n >= 0.01 -> "warning"
             true -> "info"
           end,
-          "Test images almost the same as a training one",
+          "Test images that look almost the same as a training one",
           "#{of} (#{pct(k, n)}) have a training image far closer than chance brings two " <>
             "images of this set: #{changed}#{labels}",
-          @test_is_seen <>
-            "Look at the pairs, and keep both images of each on one side. If they are of the " <>
-            "same person or thing, split by it (group:): its other images may look less alike."
+          "Look at the pairs. Those that are the same count as new in the test score: keep " <>
+            "both images of each on one side. If they are of the same person or thing, split " <>
+            "by it (group:): its other images may look less alike."
         )
       else
         finding(
           "near_copies",
           "info",
-          "Images almost the same as another",
+          "Images that look almost the same as another",
           "#{of} (#{pct(k, n)}) have another far closer than chance brings two images of this " <>
             "set: #{changed}#{labels}",
-          "Look at the pairs, and keep both images of each on the same side when you split."
+          "Look at the pairs, and keep both images of those that are the same on one side " <>
+            "when you split."
         )
       end
     ]

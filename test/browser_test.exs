@@ -598,9 +598,9 @@ defmodule Tycho.BrowserTest do
     assert content.(:anomaly) =~ ~r/120 rows, \d+ anomalies.*<b>amount<.b>.*up close/s
     assert content.(:anomaly_steps) =~ ~r/30 rows .*<b>pump<.b>.*its copy.*step \d/s
     assert content.(:anomaly_images) =~ "where they differ, white the most"
-    assert content.(:data_near) =~ "Test images almost the same as a training one"
+    assert content.(:data_near) =~ "Test images that look almost the same as a training one"
     tab = &result["widgets"]["#{&1}-last"]["tabs"][&2]
-    assert tab.(:data_near, "dups") =~ "2 test images (100.0%) are almost the same"
+    assert tab.(:data_near, "dups") =~ "2 test images (100.0%) look almost the same"
     assert tab.(:data_near, "dups") =~ ~r/Almost the same image.*test 0 .*train 3/
     assert tab.(:data_groups, "dups") =~ "with rows in the training set too"
     assert content.(:data_groups) =~ "The same person in train and test"
@@ -1168,6 +1168,46 @@ defmodule Tycho.BrowserTest do
       assert said =~ "up to epoch 3"
       assert said =~ "same trains twice at the same time, and the second is not shown"
     end
+  end
+
+  test "a training with no news for long is not said to be running", %{tmp_dir: dir} do
+    w = K.Progress.new(id: :quiet_page, run: "q")
+    Tycho.emit(%{}, %{type: :start, run: "q", epochs: 3})
+    Tycho.emit(%{"loss" => 1.0}, %{type: :step, run: "q", epoch: 0, step: 1})
+    now = connect(w, nil, 30_000)
+    Tycho.record(Path.join(dir, "q.tycho"), run: "q", git: false)
+    Tycho.emit(%{}, %{type: :start, run: "q", epochs: 3})
+    File.touch!(Path.join(dir, "q.tycho"), System.os_time(:second) - 7500)
+    %Kino.Layout{items: [runs | _]} = K.Runs.new(dir, id: :quiet_runs)
+
+    late = %{now | quiet: 200_000, patience: 30_000, elapsed: 260_000, eta: 60_000}
+
+    part = fn id, module, payload ->
+      %{id: id, title: id, module: module, payload: payload, events: []}
+    end
+
+    parts = [
+      part.("late", w.module, late),
+      part.("soon", w.module, %{late | quiet: 20_000}),
+      part.("held", w.module, %{late | control: "pause"}),
+      part.("runs", runs.module, connect(runs, nil, 30_000))
+    ]
+
+    File.write!(Path.join(dir, "quiet.html"), Tycho.Report.page("quiet", nil, parts, test: true))
+    result = chrome(Path.join(dir, "quiet.html"))
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+    said = &result["widgets"][&1]["content"]
+
+    assert said.("late") =~
+             ~r/no news for 3:2\d.*stopped on an error.*elapsed 1:00 at the last event/s
+
+    refute said.("late") =~ ~r/running|left/
+    assert said.("soon") =~ ~r/running.*left ≈/s
+    refute said.("soon") =~ "no news"
+    assert said.("held") =~ "paused"
+    assert said.("runs") =~ "last written 2 h ago"
+
+    for id <- [:quiet_page, :quiet_runs], do: Tycho.stop(id)
   end
 
   test "a training paused and stopped elsewhere, on open pages", %{tmp_dir: dir} do

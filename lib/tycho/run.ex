@@ -14,7 +14,8 @@ defmodule Tycho.Run do
       file. They are one run, without the epochs that were done again;
     * `:status`: `:completed`, `:halted` (stopped early: early stopping, the Stop
       button), `:stopped` (the recorder was stopped before the training ended),
-      `:running` (still being recorded, here), `:failed` (a `Tycho.Loop` that raised) or
+      `:running` (its recorder is open, here: of a training that raised too, until another
+      starts from the same cell or the cell is gone), `:failed` (a `Tycho.Loop` that raised) or
       `:interrupted` (the recording ends without an end: the node went down, the cell was
       stopped, or the training raised and was started again);
     * `:started_at`, `:ended_at` (`DateTime`), `:duration_ms` (from the start to the

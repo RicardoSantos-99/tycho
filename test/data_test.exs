@@ -1096,7 +1096,9 @@ defmodule Tycho.DataTargetTest do
     assert r.leakage.pairs == [[0, 4]]
     assert %{rows: 1, searched: 4, of: 4, pairs: [[1, 5, _]], disagree: 1, group: nil} = r.near
     f = Enum.find(r.findings, &(&1.id == "near_copies"))
-    assert f.level == "critical" and f.title == "Test images almost the same as a training one"
+    assert f.level == "critical"
+    assert f.title == "Test images that look almost the same as a training one"
+    assert f.detail =~ "or two things that only look alike"
     assert f.detail =~ "1 of the 4 test images (25.0%)"
     assert f.detail =~ "One pair has two different labels"
 

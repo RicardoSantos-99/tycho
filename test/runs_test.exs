@@ -107,6 +107,12 @@ defmodule Tycho.RunsTest do
     statuses = dir |> Runs.list() |> Map.new(&{&1.name, &1.status})
     assert statuses == %{"s" => :stopped, "r" => :running, "d" => :interrupted, "h" => :halted}
 
+    # One that raised in a cell still there goes on as running: when it last wrote is told.
+    File.touch!(Path.join(dir, "running.tycho"), 1_700_000_000)
+    %Kino.Layout{items: [widget, _]} = Tycho.Kino.Runs.new(dir, id: :runs_quiet)
+    at = for r <- connect(widget).runs, r[:written_at], do: {r.name, r.written_at}
+    assert at == [{"r", "2023-11-14T22:13:20Z"}]
+
     # Without a summary, the history comes from the events.
     assert [%Run{epochs: 2, metrics: %{"loss" => 0.4}}] = Runs.list(dir, name: "d")
     Recorder.stop(running)
@@ -498,6 +504,7 @@ defmodule Tycho.RunsTest do
 
     assert "histograms" in w.analyses and "health" in w.analyses and "performance" in w.analyses
     refute "histograms" in v.analyses
+    refute Map.has_key?(w, :written_at)
 
     push_event(widget, "annotate", %{"key" => w.key, "note" => " good ", "tags" => "a, b,"})
     assert_broadcast_event(widget, "runs", %{runs: [_, %{note: "good", tags: ["a", "b"]}]})

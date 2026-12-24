@@ -888,6 +888,27 @@ defmodule Tycho.HealthTest do
     assert run.(%{frozen: ["body"]}) == []
   end
 
+  test "layers that stopped with no gradient get one advice, and not two that disagree" do
+    hint = fn gradient ->
+      Enum.reduce(0..4, Health.new(), fn e, s ->
+        meta = %{
+          type: :epoch,
+          epoch: e,
+          params: %{"a" => %{"kernel" => Nx.tensor([[1.0]])}},
+          gradients: %{"a" => %{"kernel" => Nx.tensor([[gradient]])}}
+        }
+
+        Health.observe(s, %{"loss" => 1.0}, meta)
+      end)
+      |> Health.alerts()
+      |> Enum.find(&(&1.id == "frozen"))
+      |> Map.fetch!(:hint)
+    end
+
+    assert hint.(0.0) == "Their gradients vanished: what to do is in that alert."
+    assert hint.(0.4) =~ "the learning rate may be too low"
+  end
+
   test "frozen layers" do
     p = %{"d" => %{"kernel" => Nx.tensor([[1.0]])}}
 

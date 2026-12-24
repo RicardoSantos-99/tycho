@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+* **A training that raised was said to be running**, for as long as the page was open. Nothing tells
+  a widget that the cell stopped on an error, and Progress went on with a green *running*, its clock
+  ticking and *left 0:00*; so did the recording of a training that was killed, played back. After 30 s
+  without an event, or three times the longest silence of that training so far, it says for how long
+  there has been *no news*, with the time up to the last event and no time left. In
+  `Tycho.Kino.Runs` the run stays `running` while its recorder is open: the table says when
+  something was last written.
+* **Images only alike were said to be the same** in the data check. It compares averages of 8 by 8
+  parts of each image: of 3,000 satellite photos it named 28 as copies of a training one, and 2 to 4
+  were. It finds the same ones, and says that they look almost the same, and to look at them.
+* Health gave two pieces of advice that disagreed when the gradients vanished: a lower learning rate,
+  and that it may be too low. The second alert now points to the first.
 * **Numbers that meant something else** were shown without a word:
   * Regression, and Slices with `task: :regression`, took a classifier with the class of each row
     as `y`, and compared the probability of class 0 with the number of the class. They refuse it,
