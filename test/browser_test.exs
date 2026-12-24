@@ -1175,8 +1175,10 @@ defmodule Tycho.BrowserTest do
     Tycho.emit(%{}, %{type: :start, run: "q", epochs: 3})
     Tycho.emit(%{"loss" => 1.0}, %{type: :step, run: "q", epoch: 0, step: 1})
     now = connect(w, nil, 30_000)
-    Tycho.record(Path.join(dir, "q.tycho"), run: "q", git: false)
+    recorder = Tycho.record(Path.join(dir, "q.tycho"), run: "q", git: false)
     Tycho.emit(%{}, %{type: :start, run: "q", epochs: 3})
+    # Written, before the file is made old.
+    :sys.get_state(recorder)
     File.touch!(Path.join(dir, "q.tycho"), System.os_time(:second) - 7500)
     %Kino.Layout{items: [runs | _]} = K.Runs.new(dir, id: :quiet_runs)
 
