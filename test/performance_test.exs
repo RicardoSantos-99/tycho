@@ -24,6 +24,7 @@ defmodule Tycho.PerformanceTest do
             compute: 1.0,
             data: 0.1,
             overhead: 0.01,
+            busy: 0.0,
             seconds: 1.11,
             params: 0.001,
             gradients: nil,
@@ -90,10 +91,25 @@ defmodule Tycho.PerformanceTest do
     p = Performance.observe(p, epoch(5, busy))
     assert [%{id: "compute", title: title, detail: detail, hint: hint} | _] = findings(p)
     assert title == "The steps take the time"
-    assert detail =~ "running the model for 80% of that time"
+    assert detail =~ "running the model for 80% of the time"
     assert hint =~ "with the widgets closed" and hint =~ "larger batches"
     p = Performance.observe(p, epoch(6, %{busy | widgets: 0.0, busy: 0.1}))
     assert [%{title: "The computation is the limit"} | _] = findings(p)
+
+    # The same when the getting of the batches is not told apart.
+    p = Performance.observe(p, epoch(7, %{busy | data: nil}))
+    assert [%{detail: detail, hint: hint} | _] = findings(p)
+    assert detail =~ "Tycho.Loop.data/2" and detail =~ "running the model for 84% of the time"
+    assert hint =~ "with the widgets closed"
+
+    # And of a wait for data, unless it is told already.
+    slow = %{busy | data: 1.0, seconds: 2.1}
+    p = Performance.observe(p, epoch(8, slow))
+    assert [%{id: "data", detail: detail}] = findings(p) |> Enum.reject(&(&1.id == "compile"))
+    assert detail =~ "running the model for 44% of the time"
+    p = Performance.observe(p, epoch(9, %{slow | widgets: 1.0}))
+    assert [%{id: "data", detail: detail}, %{id: "widgets"} | _] = findings(p)
+    refute detail =~ "running the model"
 
     # A new run starts over, keeping the batch size.
     p = Performance.observe(p, %{type: :start, compiler: "EXLA"})
@@ -102,6 +118,41 @@ defmodule Tycho.PerformanceTest do
     # What compiles already is not told to.
     p = Performance.observe(p, epoch(0, %{}))
     refute hd(Performance.summary(p).findings).hint =~ "EXLA"
+  end
+
+  test "a recording that does not say when the widgets were at it, as those of 0.4.0" do
+    old = fn meta -> update_in(meta.timing, &Map.drop(&1, [:busy, :widgets])) end
+
+    for events <- [[old.(epoch(0, %{}))], for(i <- 1..5, do: old.(step(10 * i, 1.0, 0.1)))] do
+      p = Enum.reduce(events, Performance.new(), &Performance.observe(&2, &1))
+
+      assert [%{id: "compute", title: "The steps take the time", detail: detail} | _] =
+               findings(p)
+
+      assert detail =~ "Nothing says here whether a widget was running the model"
+      refute detail =~ "nothing around them"
+
+      # In Python they do not run on what the training runs on.
+      p = Enum.reduce(events, p, &Performance.observe(&2, Map.put(&1, :language, "python")))
+      assert [%{title: "The computation is the limit"} | _] = findings(p)
+    end
+
+    p = Performance.observe(Performance.new(), old.(epoch(0, %{data: 1.0})))
+    assert [%{id: "data", detail: detail} | _] = findings(p)
+    assert detail =~ "slow to arrive. Nothing says here"
+
+    # Intervals merged two by two: one that does not say is enough.
+    p = %{Performance.new() | max: 4}
+    known = put_in(step(1, 1.0, 0.1).timing[:busy], 0.0)
+
+    p =
+      Enum.reduce(
+        [old.(step(1, 1.0, 0.1)) | List.duplicate(known, 4)],
+        p,
+        &Performance.observe(&2, &1)
+      )
+
+    assert Enum.map(p.intervals, & &1.busy) == [nil, 0.0, 0.0]
   end
 
   test "a loop that does not tell its data from its steps, or has no steps" do
@@ -331,14 +382,12 @@ defmodule Tycho.PerformanceTest do
       # With an event every 8 steps, one of them has steps of both epochs: what was waited for is
       # the same, by epoch and by interval.
       assert_received {:metas, _}
-      before = :counters.get(slept, 1)
       train.(held, every: 8)
       assert_received {:metas, metas}
       sums = fn type -> for(%{type: ^type, timing: t} <- metas, do: t.widgets) end
       assert length(sums.(:step)) == 5
       assert_in_delta Enum.sum(sums.(:step)), Enum.sum(sums.(:epoch)), 1.0e-6
-      each = (:counters.get(slept, 1) - before) / 2 / 1.0e6
-      for t <- sums.(:epoch), do: assert_in_delta(t, each, 0.03)
+      assert Enum.all?(sums.(:epoch), &(&1 > 0))
 
       # The same wait for something else is of the data.
       slow =

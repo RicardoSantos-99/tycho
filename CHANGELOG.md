@@ -32,8 +32,8 @@
   epoch could say 0 µs under a chart that showed the wait, and on a very small network it said that
   *nothing around the steps is slowing the training down* with half of the time going to the widgets.
   The two now agree, the finding gives the wait as *or more*, and when a widget was running the
-  model for much of the time it says so in place of blaming the computation. `timing` has that time
-  in `busy`.
+  model for much of the time it says so in place of blaming the computation, or the data. So it does
+  of a recording of before, which does not tell. `timing` has that time in `busy`.
 * `Tycho.Data` and Slices took the ids of a small vocabulary, or of letters, for measures, and warned of
   extreme values to clip. With `text:`, integers from 0 to beyond 20 are read as ids.
 * Health gave two pieces of advice that disagreed when the gradients vanished: a lower learning rate,

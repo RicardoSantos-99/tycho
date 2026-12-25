@@ -39,7 +39,8 @@ defmodule Tycho.Performance do
     * the widgets above 15%: too many of them run the model, or on too many rows;
     * otherwise the computation itself, which only a faster compiler or device, larger
       batches or a smaller model change. When a widget was running the model for more than
-      15% of that time, it says so: part of it may be the wait.
+      15% of that time, or it is not known (an older recording), it says so: part of it may
+      be the wait.
 
   The first step is kept apart: it compiles the model (with EXLA, often seconds).
 
@@ -96,7 +97,8 @@ defmodule Tycho.Performance do
       data: t.data || 0,
       overhead: t.overhead,
       widgets: t[:widgets] || 0,
-      busy: t[:busy] || 0,
+      # nil when it is not known: in an older recording, and from Python.
+      busy: t[:busy],
       split: t.data != nil
     }
 
@@ -119,7 +121,7 @@ defmodule Tycho.Performance do
       data: t.data || 0,
       overhead: t.overhead,
       widgets: t[:widgets] || 0,
-      busy: t[:busy] || 0,
+      busy: t[:busy],
       split: t.data != nil,
       seconds: t[:seconds],
       rest: t[:rest],
@@ -171,7 +173,7 @@ defmodule Tycho.Performance do
           data: a.data + b.data,
           overhead: a.overhead + b.overhead,
           widgets: a.widgets + b.widgets,
-          busy: a.busy + b.busy,
+          busy: a.busy && b.busy && a.busy + b.busy,
           split: a.split and b.split
         }
     end)
@@ -246,10 +248,14 @@ defmodule Tycho.Performance do
       end
 
     sum =
-      for key <- [:steps, :compute, :data, :overhead, :widgets, :busy], into: %{} do
+      for key <- [:steps, :compute, :data, :overhead, :widgets], into: %{} do
         {key, last |> Enum.map(& &1[key]) |> Enum.sum()}
       end
-      |> Map.merge(%{run: run, split: Enum.all?(last, & &1.split)})
+      |> Map.merge(%{
+        run: run,
+        split: Enum.all?(last, & &1.split),
+        busy: if(Enum.all?(last, & &1.busy), do: last |> Enum.map(& &1.busy) |> Enum.sum())
+      })
 
     {"the last #{sum.steps} steps", sum}
   end
@@ -261,6 +267,8 @@ defmodule Tycho.Performance do
     after_epoch = share(after_steps(s), total)
     spent = spent(perf)
     python? = perf.language == "python"
+    # Said to be the widgets', it is not in doubt.
+    doubt = if not python? and widgets <= 0.15, do: in_doubt(w.busy, steps_time)
 
     found =
       [
@@ -270,7 +278,7 @@ defmodule Tycho.Performance do
              "data",
              level(spent.data),
              "Waiting for data",
-             "#{pct(data)} of each step is spent between steps (#{ms(s.data / w.steps)} against #{ms(s.compute / w.steps)} of computation): the next batch is slow to arrive. #{in_all(spent.data)}",
+             "#{pct(data)} of each step is spent between steps (#{ms(s.data / w.steps)} against #{ms(s.compute / w.steps)} of computation): the next batch is slow to arrive. #{doubt && doubt <> " "}#{in_all(spent.data)}",
              if(python?,
                do:
                  "Give the DataLoader workers (num_workers=, with persistent_workers=True), keep the data decoded in memory (or, when it is small, on the GPU already), move the augmentation to the GPU, or use larger batches.",
@@ -328,7 +336,7 @@ defmodule Tycho.Performance do
           [
             compute_finding(
               w.split,
-              share(w[:busy] || 0, steps_time),
+              doubt,
               python?,
               "#{pct(share(s.compute, total))} of the time is the training steps",
               "(#{ms(s.compute / w.steps)} a step)",
@@ -345,19 +353,23 @@ defmodule Tycho.Performance do
     found ++ compile_finding(perf, w)
   end
 
-  # A widget was at it for much of the time, and few steps or none ran alone to compare with.
-  defp compute_finding(true, busy, _python?, share, each, hint) when busy > 0.15 do
-    finding(
-      "compute",
-      "info",
-      "The steps take the time",
-      "#{share} themselves #{each}. A widget was running the model for #{pct(min(busy, 1))} of that time, and part of this may be the wait for it.",
-      "See how long a step takes with the widgets closed: the training can be recorded (record:) and they open on the recording. If it takes as long, it is the computation. " <>
-        hint
-    )
+  # Few steps or none may have run alone, to compare with: the wait for a widget is then in the
+  # computation, or in the data.
+  defp in_doubt(nil, _steps_time),
+    do:
+      "Nothing says here whether a widget was running the model meanwhile (older recordings do not), and part of this may be the wait for it."
+
+  defp in_doubt(busy, steps_time) do
+    share = share(busy, steps_time)
+
+    if share > 0.15,
+      do:
+        "A widget was running the model for #{pct(min(share, 1))} of the time, and part of this may be the wait for it."
   end
 
-  defp compute_finding(true, _busy, _python?, share, each, hint) do
+  @closed "See how long a step takes with the widgets closed: the training can be recorded (record:) and they open on the recording. "
+
+  defp compute_finding(true, nil, _python?, share, each, hint) do
     finding(
       "compute",
       "info",
@@ -367,13 +379,30 @@ defmodule Tycho.Performance do
     )
   end
 
-  defp compute_finding(false, _busy, python?, share, each, hint) do
+  defp compute_finding(true, doubt, _python?, share, each, hint) do
     finding(
       "compute",
       "info",
       "The steps take the time",
-      "#{share}, with the getting of their batches #{each}: #{if python?, do: "for batch in run.data(loader)", else: "Tycho.Loop.data/2"} tells them apart.",
-      "If the batches are ready before the training, it is the computation. " <> hint
+      "#{share} themselves #{each}. #{doubt}",
+      @closed <> "If it takes as long, it is the computation. " <> hint
+    )
+  end
+
+  defp compute_finding(false, doubt, python?, share, each, hint) do
+    apart = if python?, do: "for batch in run.data(loader)", else: "Tycho.Loop.data/2"
+
+    finding(
+      "compute",
+      "info",
+      "The steps take the time",
+      "#{share}, with the getting of their batches #{each}: #{apart} tells them apart.#{doubt && " " <> doubt}",
+      if(doubt,
+        do:
+          @closed <>
+            "If it takes as long, and the batches are ready before the training, it is the computation. ",
+        else: "If the batches are ready before the training, it is the computation. "
+      ) <> hint
     )
   end
 
