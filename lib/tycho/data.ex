@@ -78,6 +78,7 @@ defmodule Tycho.Data do
   far from 12. A table of integers from 0 to beyond 255, all its columns on about the same
   scale and with no names given to them, is read as ids, and then nothing is said about
   scales, extreme values, constant features, drift or a feature that gives the class away.
+  With `text:`, integers from 0 to beyond 20 are enough: letters, or a small vocabulary.
   `tokens:` says it when the guess is wrong.
 
   ## Options
@@ -486,23 +487,25 @@ defmodule Tycho.Data do
 
   @doc false
   # Does x hold ids (of words, of items) rather than measures? Integers from 0 to beyond a
-  # byte, in columns on the same scale, that nobody gave a name to.
+  # byte, in columns on the same scale, that nobody gave a name to. When each row says a text,
+  # they are those of its words or of its letters, and there may be few of them.
   def tokens?(x, opts \\ []) do
     case opts[:tokens] do
       nil ->
         opts[:features] == nil and Nx.rank(x) == 2 and Nx.axis_size(x, 1) >= 4 and
-          Nx.Type.integer?(Nx.type(x)) and Nx.axis_size(x, 0) > 0 and same_scale?(x)
+          Nx.Type.integer?(Nx.type(x)) and Nx.axis_size(x, 0) > 0 and
+          same_scale?(x, if(opts[:text], do: 20, else: 255))
 
       given ->
         given
     end
   end
 
-  defp same_scale?(x) do
+  defp same_scale?(x, beyond) do
     tops = x |> Nx.reduce_max(axes: [0]) |> Nx.to_flat_list() |> Enum.sort()
     top = List.last(tops)
 
-    Nx.to_number(Nx.reduce_min(x)) >= 0 and top > 255 and
+    Nx.to_number(Nx.reduce_min(x)) >= 0 and top > beyond and
       Enum.at(tops, div(length(tops), 2)) >= top / 3
   end
 

@@ -682,6 +682,17 @@ defmodule Tycho.DataTest do
     table = Nx.tensor(for i <- 0..299, do: [rem(i, 80), 20_000 + i * 100, rem(i, 5), rem(i, 2)])
     refute Data.check(table, y).tokens
 
+    # A small vocabulary, or letters: with the texts, ids too.
+    few = Nx.remainder(x, 60)
+    text = for i <- 0..299, do: "text #{i}"
+    refute Data.check(few, y).tokens
+    r = Data.check(few, y, text: text)
+    assert r.tokens and r.outliers == []
+    refute Data.check(few, y, text: text, tokens: false).tokens
+    refute Data.check(few, y, text: text, features: Enum.map(1..12, &"f#{&1}")).tokens
+    # Not the answers of a form, from 0 to 10, with what each one wrote.
+    refute Data.check(Nx.remainder(x, 11), y, text: text).tokens
+
     assert_raise ArgumentError, ~r/tokens: is true or false/, fn ->
       Data.check(x, y, tokens: 5)
     end
