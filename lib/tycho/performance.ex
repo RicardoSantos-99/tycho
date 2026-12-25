@@ -20,7 +20,8 @@ defmodule Tycho.Performance do
     * **wait for the widgets**: those that run the model themselves (the confusion matrix,
       the slices, the embeddings...) share the device with the training, and with a compiler
       such as EXLA it does one computation at a time. It is what the steps taken meanwhile took
-      above the others;
+      above the others, and those may have been slowed too, by the rest of the work of the
+      widgets: the whole wait may be longer;
     * **after each epoch**: copying the weights for the epoch event, the gradients and
       the validation, when they are asked for; in a `Tycho.Loop`, also what its function does
       after its last step.
@@ -37,7 +38,8 @@ defmodule Tycho.Performance do
     * Tycho above 10%: its events are too frequent (`every:`);
     * the widgets above 15%: too many of them run the model, or on too many rows;
     * otherwise the computation itself, which only a faster compiler or device, larger
-      batches or a smaller model change.
+      batches or a smaller model change. When a widget was running the model for more than
+      15% of that time, it says so: part of it may be the wait.
 
   The first step is kept apart: it compiles the model (with EXLA, often seconds).
 
@@ -94,6 +96,7 @@ defmodule Tycho.Performance do
       data: t.data || 0,
       overhead: t.overhead,
       widgets: t[:widgets] || 0,
+      busy: t[:busy] || 0,
       split: t.data != nil
     }
 
@@ -116,6 +119,7 @@ defmodule Tycho.Performance do
       data: t.data || 0,
       overhead: t.overhead,
       widgets: t[:widgets] || 0,
+      busy: t[:busy] || 0,
       split: t.data != nil,
       seconds: t[:seconds],
       rest: t[:rest],
@@ -167,6 +171,7 @@ defmodule Tycho.Performance do
           data: a.data + b.data,
           overhead: a.overhead + b.overhead,
           widgets: a.widgets + b.widgets,
+          busy: a.busy + b.busy,
           split: a.split and b.split
         }
     end)
@@ -241,7 +246,7 @@ defmodule Tycho.Performance do
       end
 
     sum =
-      for key <- [:steps, :compute, :data, :overhead, :widgets], into: %{} do
+      for key <- [:steps, :compute, :data, :overhead, :widgets, :busy], into: %{} do
         {key, last |> Enum.map(& &1[key]) |> Enum.sum()}
       end
       |> Map.merge(%{run: run, split: Enum.all?(last, & &1.split)})
@@ -281,7 +286,7 @@ defmodule Tycho.Performance do
              "widgets",
              level(spent.widgets),
              "The training waits for the widgets",
-             "#{pct(widgets)} of each step goes to it: some widgets run the model too, and the device does one computation at a time. Without them a step takes about #{ms((steps_time - s.widgets) / w.steps)}, and #{ms(steps_time / w.steps)} with them. #{in_all(spent.widgets)}",
+             "#{pct(widgets)} of each step goes to it, or more: some widgets run the model too, and the device does one computation at a time. Without them a step takes #{ms((steps_time - s.widgets) / w.steps)} or less, and #{ms(steps_time / w.steps)} with them. #{in_all(spent.widgets)}",
              "Keep the ones you look at, or give them fewer rows: Confusion, Slices, Calibration, Threshold, Examples, Regression and Embeddings run the model after each epoch. In a long training, record it (record:) and open them on the recording afterwards."
            )},
         overhead > 0.1 &&
@@ -323,6 +328,7 @@ defmodule Tycho.Performance do
           [
             compute_finding(
               w.split,
+              share(w[:busy] || 0, steps_time),
               python?,
               "#{pct(share(s.compute, total))} of the time is the training steps",
               "(#{ms(s.compute / w.steps)} a step)",
@@ -339,7 +345,19 @@ defmodule Tycho.Performance do
     found ++ compile_finding(perf, w)
   end
 
-  defp compute_finding(true, _python?, share, each, hint) do
+  # A widget was at it for much of the time, and few steps or none ran alone to compare with.
+  defp compute_finding(true, busy, _python?, share, each, hint) when busy > 0.15 do
+    finding(
+      "compute",
+      "info",
+      "The steps take the time",
+      "#{share} themselves #{each}. A widget was running the model for #{pct(min(busy, 1))} of that time, and part of this may be the wait for it.",
+      "See how long a step takes with the widgets closed: the training can be recorded (record:) and they open on the recording. If it takes as long, it is the computation. " <>
+        hint
+    )
+  end
+
+  defp compute_finding(true, _busy, _python?, share, each, hint) do
     finding(
       "compute",
       "info",
@@ -349,7 +367,7 @@ defmodule Tycho.Performance do
     )
   end
 
-  defp compute_finding(false, python?, share, each, hint) do
+  defp compute_finding(false, _busy, python?, share, each, hint) do
     finding(
       "compute",
       "info",

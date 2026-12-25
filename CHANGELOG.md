@@ -28,6 +28,14 @@
 * **Images only alike were said to be the same** in the data check. It compares averages of 8 by 8
   parts of each image: of 3,000 satellite photos it named 28 as copies of a training one, and 2 to 4
   were. It finds the same ones, and says that they look almost the same, and to look at them.
+* **The wait for the widgets was told as less than it is, or as nothing.** In Performance, the table by
+  epoch could say 0 µs under a chart that showed the wait, and on a very small network it said that
+  *nothing around the steps is slowing the training down* with half of the time going to the widgets.
+  The two now agree, the finding gives the wait as *or more*, and when a widget was running the
+  model for much of the time it says so in place of blaming the computation. `timing` has that time
+  in `busy`.
+* `Tycho.Data` and Slices took the ids of a small vocabulary, or of letters, for measures, and warned of
+  extreme values to clip. With `text:`, integers from 0 to beyond 20 are read as ids.
 * Health gave two pieces of advice that disagreed when the gradients vanished: a lower learning rate,
   and that it may be too low. The second alert now points to the first.
 * **Numbers that meant something else** were shown without a word:

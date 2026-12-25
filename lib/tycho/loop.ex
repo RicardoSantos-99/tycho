@@ -158,7 +158,8 @@ defmodule Tycho.Loop do
   @free 24
   @waited 27
   @steps_before 28
-  @counters 28
+  @held 29
+  @counters 32
 
   @enforce_keys [:train, :state, :run, :epochs]
   defstruct [
@@ -456,7 +457,7 @@ defmodule Tycho.Loop do
       began = now()
       meta = %{type: :step, epoch: run.epoch, step: step, run: run.name}
       meta = Map.put(meta, :timing, timing(c, @interval))
-      for i <- 0..7, do: :counters.put(c, @interval + i, 0)
+      for i <- 0..6, do: :counters.put(c, @interval + i, 0)
       Tycho.emit(numbers, Map.merge(run.about, meta))
       add(c, 2, now() - began)
     end
@@ -601,9 +602,10 @@ defmodule Tycho.Loop do
 
   # In the counters, in native units. For the steps since the last step event, and for those
   # of the epoch: how many, the time between them, Tycho's own part, and the wait for data;
-  # then, of the steps taken while a widget ran a model (Tycho.Busy), how many, their wait,
-  # their computation, and the time the widgets were at it. In @free, the first three of the
-  # steps that no widget held.
+  # then what the widgets that ran a model (Tycho.Busy) took of that wait and of the
+  # computation, and the time they were at it. In @free, of the steps that no widget held, how
+  # many, their wait and their computation; in @held, those of the others since the last time
+  # it was settled, and the time the widgets were at it.
   defp add(c, what, n) do
     :counters.add(c, @interval + what, n)
     :counters.add(c, @whole + what, n)
@@ -633,17 +635,28 @@ defmodule Tycho.Loop do
     do: for({n, i} <- Enum.with_index(step), do: :counters.add(c, @free + i, n))
 
   defp held(c, over, step),
-    do: for({n, i} <- Enum.with_index(step ++ [over]), do: add(c, 4 + i, n))
+    do: for({n, i} <- Enum.with_index(step ++ [over]), do: :counters.add(c, @held + i, n))
+
+  # Up to a step event or the end of an epoch, so that it is all of one of each. Asked of each
+  # apart, a few slow steps were lost in the mean of a whole epoch.
+  defp settle(c) do
+    [free, held] =
+      for from <- [@free, @held],
+          do: List.to_tuple(for i <- 0..2, do: :counters.get(c, from + i))
+
+    over = :counters.get(c, @held + 3)
+    {waited, slowed} = Tycho.Busy.lost(free, held, over)
+    for {n, i} <- Enum.with_index([waited, slowed, over]), do: add(c, 4 + i, n)
+    for i <- 0..3, do: :counters.put(c, @held + i, 0)
+  end
 
   defp timing(c, from) do
-    [steps, took, overhead, data, held, held_data, held_compute, over] =
-      for i <- 0..7, do: :counters.get(c, from + i)
+    settle(c)
 
-    free = for i <- 0..2, do: :counters.get(c, @free + i)
+    [steps, took, overhead, data, waited, slowed, busy] =
+      for i <- 0..6, do: :counters.get(c, from + i)
+
     first = :counters.get(c, @first)
-
-    {waited, slowed} =
-      Tycho.Busy.lost(List.to_tuple(free), {held, held_data, held_compute}, over)
 
     %{
       steps: steps,
@@ -652,13 +665,15 @@ defmodule Tycho.Loop do
       data: if(:counters.get(c, @split) == 1, do: seconds(data - waited)),
       overhead: seconds(overhead),
       widgets: seconds(waited + slowed),
+      busy: seconds(busy),
       first_step: if(first > 0, do: seconds(first))
     }
   end
 
   defp epoch_began(c) do
     t = now()
-    for i <- 0..7, do: :counters.put(c, @whole + i, 0)
+    settle(c)
+    for i <- 0..6, do: :counters.put(c, @whole + i, 0)
     # What was waited for after the last step, as the rows of a validation, is of no step.
     :counters.put(c, @waited, 0)
     :counters.put(c, @steps_before, :counters.get(c, 1))
@@ -679,6 +694,7 @@ defmodule Tycho.Loop do
         compute: whole,
         data: nil,
         widgets: 0.0,
+        busy: 0.0,
         seconds: whole,
         rest: nil
       })

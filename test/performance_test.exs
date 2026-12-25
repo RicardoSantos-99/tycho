@@ -34,7 +34,8 @@ defmodule Tycho.PerformanceTest do
         )
     }
 
-  defp ids(perf), do: perf |> Performance.summary() |> Map.fetch!(:findings) |> Enum.map(& &1.id)
+  defp findings(perf), do: perf |> Performance.summary() |> Map.fetch!(:findings)
+  defp ids(perf), do: perf |> findings() |> Enum.map(& &1.id)
 
   test "names the bottleneck" do
     p = Performance.new(batch_size: 32)
@@ -81,8 +82,18 @@ defmodule Tycho.PerformanceTest do
     held = epoch(4, %{compute: 1.0, data: 0.05, overhead: 0.0, widgets: 1.0, seconds: 2.05})
     p = Performance.observe(p, held)
     assert [%{id: "widgets", level: "info", detail: detail} | _] = Performance.summary(p).findings
-    assert detail =~ "about 10.5 ms, and 20.5 ms with them"
+    assert detail =~ "10.5 ms or less, and 20.5 ms with them"
     refute "data" in ids(p) or "compute" in ids(p)
+
+    # At it most of the time and hardly in the way, as far as it is known: not said to be nothing.
+    busy = %{compute: 1.0, data: 0.05, overhead: 0.0, widgets: 0.1, busy: 0.92, seconds: 1.15}
+    p = Performance.observe(p, epoch(5, busy))
+    assert [%{id: "compute", title: title, detail: detail, hint: hint} | _] = findings(p)
+    assert title == "The steps take the time"
+    assert detail =~ "running the model for 80% of that time"
+    assert hint =~ "with the widgets closed" and hint =~ "larger batches"
+    p = Performance.observe(p, epoch(6, %{busy | widgets: 0.0, busy: 0.1}))
+    assert [%{title: "The computation is the limit"} | _] = findings(p)
 
     # A new run starts over, keeping the batch size.
     p = Performance.observe(p, %{type: :start, compiler: "EXLA"})
@@ -288,10 +299,12 @@ defmodule Tycho.PerformanceTest do
         Axon.input("x", shape: {nil, 4})
         |> Axon.dense(1)
         |> Axon.Loop.trainer(:mean_squared_error, :sgd, log: 0, seed: 0)
-        |> Tycho.Axon.attach([every: 1000] ++ options)
+        |> Tycho.Axon.attach(Keyword.merge([every: 1000], options))
         |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 2)
 
-        assert [_, %{timing: t}] = Enum.filter(collect([]), &(&1.type == :epoch))
+        metas = collect([])
+        assert [_, %{timing: t}] = Enum.filter(metas, &(&1.type == :epoch))
+        send(self(), {:metas, metas})
         t
       end
 
@@ -314,6 +327,18 @@ defmodule Tycho.PerformanceTest do
       assert_in_delta t.widgets, :counters.get(slept, 1) / 2 / 1.0e6, 0.03
       assert t.data >= 19 * 0.003 and t.data < :counters.get(waited, 1) / 2 / 1.0e6 + 0.06
       assert_in_delta t.seconds, t.compute + t.data + t.widgets + t.overhead, 0.01
+
+      # With an event every 8 steps, one of them has steps of both epochs: what was waited for is
+      # the same, by epoch and by interval.
+      assert_received {:metas, _}
+      before = :counters.get(slept, 1)
+      train.(held, every: 8)
+      assert_received {:metas, metas}
+      sums = fn type -> for(%{type: ^type, timing: t} <- metas, do: t.widgets) end
+      assert length(sums.(:step)) == 5
+      assert_in_delta Enum.sum(sums.(:step)), Enum.sum(sums.(:epoch)), 1.0e-6
+      each = (:counters.get(slept, 1) - before) / 2 / 1.0e6
+      for t <- sums.(:epoch), do: assert_in_delta(t, each, 0.03)
 
       # The same wait for something else is of the data.
       slow =

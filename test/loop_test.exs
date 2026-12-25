@@ -564,6 +564,60 @@ defmodule Tycho.LoopTest do
       assert_in_delta b.seconds, b.compute + b.data + b.overhead + b.widgets, 0.02
     end
 
+    test "the wait of an epoch is that of its intervals, also when most of its steps were fast" do
+      Tycho.Alone.alone()
+      listen(run: "pieces")
+
+      held = fn ms ->
+        Task.await(Task.async(fn -> Tycho.Busy.run(fn -> Process.sleep(ms) end) end))
+      end
+
+      # Epochs of 8 steps, and an event every 4: of the second, four held for 30 ms, and four of
+      # 2 ms, faster than the free ones, which make up for them in the mean.
+      train = fn state, run ->
+        for i <- 1..8 do
+          if state.seen == 0, do: Process.sleep(16), else: held.(if i <= 4, do: 30, else: 2)
+          Loop.step(run, %{"loss" => 1.0})
+        end
+
+        {%{state | seen: state.seen + 1}, %{"loss" => 1.0}}
+      end
+
+      Loop.run(loop("pieces", train: train, every: 4, epochs: 2))
+      events = events("pieces")
+      [_, epoch] = for {:epoch, _, %{timing: t}} <- events, do: t
+      steps = for {:step, _, %{timing: t, step: step}} <- events, step > 8, do: t
+      assert length(steps) == 2
+      assert_in_delta epoch.widgets, steps |> Enum.map(& &1.widgets) |> Enum.sum(), 1.0e-6
+      assert_in_delta epoch.widgets, 4 * 0.014, 0.025
+      assert epoch.busy >= 4 * 0.030 + 4 * 0.002
+    end
+
+    test "each epoch has its own wait, when an interval has several of them" do
+      Tycho.Alone.alone()
+      listen(run: "across")
+
+      # Epochs of 3 steps, and an event every 10. The widget is at it in the fourth only.
+      train = fn state, run ->
+        for _ <- 1..3 do
+          Process.sleep(4)
+
+          if state.seen == 3,
+            do: Task.await(Task.async(fn -> Tycho.Busy.run(fn -> Process.sleep(20) end) end))
+
+          Loop.step(run, %{"loss" => 1.0})
+        end
+
+        {%{state | seen: state.seen + 1}, %{"loss" => 1.0}}
+      end
+
+      Loop.run(loop("across", train: train, every: 10, epochs: 5))
+      waits = for {:epoch, _, %{timing: t}} <- events("across"), do: t.widgets
+      assert [none, none, none, wait, none] = waits
+      assert none == 0.0
+      assert_in_delta wait, 3 * 0.020, 0.02
+    end
+
     test "without step/2, whole epochs" do
       listen(run: "whole")
       timed("whole", steps: false)

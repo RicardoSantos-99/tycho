@@ -46,6 +46,12 @@ shows in the step, or, when the batches are cut from a tensor as they are asked 
 steps, as if the data were slow. The widget tells it apart: it compares the steps taken while a
 widget was running the model with the others.
 
+Above those 15%, take it for the least they cost. In a short epoch few steps are left to compare
+with, and those are slowed too by the rest of what the widgets do: on three small networks it said 17%
+to 38% where the training alone, timed apart, showed 24% to 61%. Below a tenth it may be nothing but
+steps that vary. When it finds little and a widget was at it for much of the time, the note says so in
+place of blaming the computation.
+
 They cost the same whatever the size of the training set: with few rows in it, epochs are short
 and the share is large. In a long training, record it and
 [open them on the recording](record_and_replay.md) afterwards.
