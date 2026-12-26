@@ -418,6 +418,17 @@ defmodule Tycho.RegressionTest do
       assert get(f, "no_better").title == "It says about the same for every example"
     end
 
+    test "a target that never varies is told, and no pattern is read in the errors" do
+      assert [f] = found(points(200), & &1.p, fn _ -> 4 end)
+      assert f.title == "The target is the same in every example"
+      assert f.detail =~ "It is 4 in all 200."
+    end
+
+    test "nearly all below 0 is not told to be cut at 0" do
+      f = found(points(200), &(-20 - &1.p), &(20 + &1.p)) |> get("below_zero")
+      assert f.hint =~ "no matter of cutting"
+    end
+
     test "a good model in another unit, or off by a constant, is told to look at that" do
       is = &(&1.p + &1.noise)
       f = found(points(500), &(&1.p + 100), is)

@@ -440,8 +440,47 @@ defmodule Tycho.CalibrationTest do
     # Sure, and no more right than at chance: the best it can do is to say nothing.
     rows = for _ <- 1..600, do: Enum.random([[0.95, 0.05], [0.05, 0.95]])
     o = Calibration.observe(Nx.tensor(rows), for(_ <- 1..600, do: Enum.random([0, 1])))
-    assert title.(o) == "No temperature would help: its probabilities tell nothing"
+    assert title.(o) == "No temperature would help"
     assert Enum.find(o.findings, &(&1.id == "temperature")).detail =~ "2 classes gives 0.693"
+  end
+
+  test "findings: the two classes one for the other, which is not to have learned nothing" do
+    o = observe_answers([{0, 0.9, 300, 30}, {1, 0.9, 700, 60}])
+    f = Enum.find(o.findings, &(&1.id == "reversed"))
+    assert f.title == "It takes the two classes one for the other"
+
+    assert f.detail ==
+             "class 1 is 90.0% of the examples it calls class 0, and only 8.6% of those it calls " <>
+               "class 1. The opposite of each answer would be right 91.0% of the time, and it is " <>
+               "right 9.0%."
+
+    # Wrong as often as chance is, or always the same answer: not that.
+    for a <- [[{0, 0.9, 300, 140}, {1, 0.9, 700, 330}], [{0, 0.9, 300, 30}]] do
+      refute Enum.any?(observe_answers(a).findings, &(&1.id == "reversed"))
+    end
+  end
+
+  test "findings: examples of one class only" do
+    o = observe_answers([{0, 0.8, 80, 80}, {1, 0.7, 20, 0}])
+    f = Enum.find(o.findings, &(&1.id == "one_label"))
+    assert f.title == "Every example is of class 0"
+    refute Enum.any?(observe_answers([{0, 0.8, 80, 79}]).findings, &(&1.id == "one_label"))
+  end
+
+  test "findings: an answer that is off as all of them are is one for the temperature" do
+    off = &Enum.find(&1.findings, fn f -> f.id == "answer_confidence" end)
+    # Too sure everywhere, twice as much of the class that is harder.
+    o = observe_answers([{0, 0.999, 700, 650}, {1, 0.98, 300, 220}])
+    assert Enum.find(o.findings, &(&1.id == "temperature")).title =~ "would fix most of it"
+    assert off.(o).hint =~ "the temperature below takes most of it back"
+
+    # Sure of both, and lost: no weight in the loss does that.
+    o = observe_answers([{0, 0.9, 500, 300}, {1, 0.9, 500, 200}])
+    assert off.(o).hint =~ "no more often than one answer for all"
+
+    # Too sure of one class and right about the other.
+    o = observe_answers([{0, 0.9, 700, 630}, {1, 0.9, 300, 180}])
+    assert off.(o).hint =~ "A temperature does not"
   end
 
   test "findings: no better than the commonest, and how much of that is chance" do

@@ -220,6 +220,23 @@ defmodule Tycho.SlicesTest do
     assert detail =~ "(200 examples, a quarter of it or more in one)"
   end
 
+  test "wrong everywhere alike is not good news" do
+    :rand.seed(:exsss, {1, 1, 1})
+    x = Nx.tensor(for _ <- 1..600, do: [:rand.uniform(), :rand.uniform()])
+    y = for _ <- 1..600, do: :rand.uniform(2) - 1
+    p = Nx.tensor(for t <- y, do: if(:rand.uniform() < 0.9, do: [t, 1 - t], else: [1 - t, t]))
+    even = fn r -> Enum.find(r.findings, &(&1.id == "even")) end
+
+    f = even.(Slices.find(p, Nx.tensor(y), x))
+    assert f.level == "info" and f.detail =~ "half of the answers or more"
+    f = even.(Slices.find(p, Nx.tensor(Enum.map(y, &(1 - &1))), x))
+    assert f.level == "good"
+
+    t = for _ <- 1..600, do: 5.0 * :rand.normal()
+    f = even.(Slices.find(Nx.tensor(Enum.map(t, &(&1 + 50))), Nx.tensor(t), x))
+    assert f.level == "info" and f.detail =~ "It is far off everywhere: always saying"
+  end
+
   test "of 60 groups one is always the worst, and that is no finding" do
     :rand.seed(:exsss, {1, 2, 3})
     x = Nx.iota({1000, 1})

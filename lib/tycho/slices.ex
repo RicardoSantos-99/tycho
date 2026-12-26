@@ -2035,14 +2035,17 @@ defmodule Tycho.Slices do
 
     few? = setup.searched and too_few_units?(setup)
     unsure = unsure(last, setup)
+    poor = poor(last, setup)
 
     %{
       id: "even",
-      level: if(few? or none? or short? or unsure, do: "info", else: "good"),
+      level:
+        if(few? or none? or short? or unsure != nil or poor != nil, do: "info", else: "good"),
       title: "No group stands out",
       detail:
         "No group given is served much worse than the average (by a quarter of it or more)#{searched} " <>
           "(#{setup.metric} #{value(setup, last.error)} overall), beyond what chance does." <>
+          (poor || "") <>
           if(unsure,
             do:
               " The worst is #{unsure.label}: #{value(setup, unsure.error)} in " <>
@@ -2074,6 +2077,24 @@ defmodule Tycho.Slices do
           end <> unsearched(setup)
     }
   end
+
+  # Served alike, and all of them badly.
+  defp poor(%{error: error}, %{rate?: true, task: :classification, error: nil, truth: truth})
+       when error >= 0.5 and truth != nil,
+       do: " That is half of the answers or more: look at the model before the parts of x."
+
+  defp poor(%{error: error}, %{task: :regression, error: nil, truth: [y, _ | _] = truth})
+       when is_number(y) do
+    middle = truth |> Enum.sort() |> Enum.at(div(length(truth), 2))
+    always = truth |> Enum.map(&abs(&1 - middle)) |> mean()
+
+    if error > always and always > 0,
+      do:
+        " It is far off everywhere: always saying #{num(middle)} would have #{num(always)}. Look " <>
+          "at the model before the parts of x (Tycho.Kino.Regression)."
+  end
+
+  defp poor(_, _), do: nil
 
   # The worst of the groups that would be told of if they had more examples.
   defp unsure(last, setup) do

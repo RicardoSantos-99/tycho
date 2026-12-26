@@ -163,9 +163,17 @@ defmodule Tycho.Residuals do
 
     found =
       cond do
-        setup.targets == [] -> []
-        last.metrics.rmse == nil -> [not_finite(last, setup)]
-        true -> told(observations, last, setup) ++ List.wrap(one_output(last, setup))
+        setup.targets == [] ->
+          []
+
+        last.metrics.rmse == nil ->
+          [not_finite(last, setup)]
+
+        match?([_, _ | _], setup.targets) and Enum.min(setup.targets) == Enum.max(setup.targets) ->
+          [one_target(last, setup)]
+
+        true ->
+          told(observations, last, setup) ++ List.wrap(one_output(last, setup))
       end
 
     found
@@ -227,6 +235,20 @@ defmodule Tycho.Residuals do
       "Predictions that are not numbers",
       "#{k} of #{length(setup.targets)} are NaN or infinite, so there is no error to measure.",
       "NaN in the weights or in the rows of x, or an inverse: that overflows (the exponential of a large number)."
+    )
+  end
+
+  # Nothing to tell apart: no pattern in the errors would be about what was learned.
+  defp one_target(last, setup) do
+    finding(
+      "one_target",
+      "warning",
+      "The target is the same in every example",
+      "It is #{num(hd(setup.targets))} in all #{length(setup.targets)}. The RMSE is " <>
+        "#{num(last.metrics.rmse)}, but whether the model tells one example from another cannot be " <>
+        "seen here.",
+      "If it should vary, look at how the target was made (a wrong column, a scaling that divides " <>
+        "by 0, whole numbers after a division). If these examples are few or of one kind, take others."
     )
   end
 
@@ -1076,7 +1098,14 @@ defmodule Tycho.Residuals do
         "info",
         "It says less than 0, and no target is",
         "For #{k} of #{n} examples (#{pct(k / n)}), down to #{num(Enum.min(below))}.",
-        "If the target cannot be negative, cut the predictions at 0 (Nx.max(prediction, 0)), or train on its log (Nx.log1p/1)."
+        if(2 * k > n,
+          do:
+            "So many of them is no matter of cutting at 0: the sign or the scale may be wrong (a " <>
+              "standardization of the target not undone with inverse:, an activation that gives " <>
+              "only negatives).",
+          else:
+            "If the target cannot be negative, cut the predictions at 0 (Nx.max(prediction, 0)), or train on its log (Nx.log1p/1)."
+        )
       )
     end
   end

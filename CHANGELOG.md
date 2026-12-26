@@ -35,6 +35,12 @@
   * Regression wrote *52.7 too little where alcohol < .* of errors to the same side in every row, and
     advised a larger network and a longer training for a model that does worse than the average. It
     says how much is off everywhere, where more and where less, and to see first why it knows nothing;
+  * of two classes taken one for the other (the columns or the labels in another order), Calibration said
+    that the probabilities *tell nothing*: it now says that the opposite of each answer would be right.
+    It also advised a temperature and said that none fixes it, of the same model, and took examples of
+    one class only for any others. Slices no longer gives good news of a model wrong everywhere alike;
+  * Regression read a pattern in the errors of a target that is the same in every example, and advised to cut
+    at 0 a model that says nearly all below it. Both are said for what they are;
   * one absurd value, in the target or in the predictions, made Regression say that a good model *says
     about the same for every example*, or that *one that explains 1769443% of the variance could look
     like this by chance*, and that a whole part of the rows was worse. It says that a few examples make

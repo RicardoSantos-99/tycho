@@ -562,6 +562,7 @@ defmodule Tycho.Calibration do
 
         [
           answers,
+          one_label(last),
           answers_off_finding(off, last, close?),
           # Not at its word, then: the answers it is off on would be taken at it as well.
           if(off == [] or not close?, do: gap),
@@ -612,6 +613,23 @@ defmodule Tycho.Calibration do
             )
         )
 
+      1 - accuracy > base and reversed?(answers) ->
+        [%{class: a} = first, %{class: b} = second] = answers
+
+        "reversed"
+        |> finding(
+          "warning",
+          "It takes the two classes one for the other",
+          "#{b} is #{pct(1 - first.right / first.given)} of the examples it calls #{a}, and only " <>
+            "#{pct(second.right / second.given)} of those it calls #{b}. The opposite of each " <>
+            "answer would be right #{pct(1 - accuracy)} of the time, and it is right #{pct(accuracy)}."
+        )
+        |> Map.put(
+          :hint,
+          "It did learn to tell them apart: look at the order of the classes, in the labels here, " <>
+            "in those of the training and in the columns of the model."
+        )
+
       never != [] ->
         rows = never |> Enum.map(& &1.examples) |> Enum.sum()
 
@@ -643,6 +661,36 @@ defmodule Tycho.Calibration do
   end
 
   defp answer_finding(_), do: nil
+
+  # Of two classes, each less common among the examples called by its name than among the
+  # others, by three standard errors of the log of the odds ratio.
+  defp reversed?([%{given: g0, right: r0}, %{given: g1, right: r1}]) when g0 > 0 and g1 > 0 do
+    [a, b, c, d] = for v <- [r0, g0 - r0, r1, g1 - r1], do: v + 0.5
+
+    :math.log(a * c / (b * d)) + 3 * :math.sqrt(1 / a + 1 / b + 1 / c + 1 / d) < 0
+  end
+
+  defp reversed?(_), do: false
+
+  # Nothing here is of another class: what it says of the others cannot be judged.
+  defp one_label(%{answers: answers, n: n}) when n >= 2 * @few do
+    with %{class: class} <- Enum.find(answers, &(&1.examples == n)) do
+      "one_label"
+      |> finding(
+        "warning",
+        "Every example is of #{Tycho.Args.shown(class)}",
+        "All #{n}. The accuracy is only how often it says so, and whether it tells the classes " <>
+          "apart cannot be seen here."
+      )
+      |> Map.put(
+        :hint,
+        "Rows cut from a file in the order of the classes give this: shuffle them before the " <>
+          "split. If the others are only rare, take more examples."
+      )
+    end
+  end
+
+  defp one_label(_), do: nil
 
   # The two differ on the examples where one is right and the other is not: what is said of
   # them is worth what that difference is to their number.
@@ -751,7 +799,8 @@ defmodule Tycho.Calibration do
         else: ""
 
     # Of a class with less than a third of its even share of the examples.
-    rare? = Enum.any?(over, &(&1.examples * 3 * length(last.answers) < last.n))
+    rare? = Enum.all?(over, &(&1.examples * 3 * length(last.answers) < last.n))
+    lost? = last.accuracy <= (last.answers |> Enum.map(& &1.examples) |> Enum.max()) / last.n
 
     "answer_confidence"
     |> finding(
@@ -768,8 +817,38 @@ defmodule Tycho.Calibration do
       end,
       "It says #{each}.#{average}"
     )
-    |> Map.put(:hint, if(over == [], do: holds_back_hint(), else: answers_off_hint(rare?)))
+    |> Map.put(
+      :hint,
+      cond do
+        by_temperature?(off, last) ->
+          "Not of #{if length(off) == 1, do: "this class", else: "these classes"} alone: it is " <>
+            "about as far off in all it answers, and the temperature below takes most of it back."
+
+        over == [] ->
+          holds_back_hint()
+
+        # A weight in the loss makes it too sure of some and not enough of others.
+        lost? and under == [] and length(over) > 1 ->
+          "It is right no more often than one answer for all would be, and sure of it: see that " <>
+            "first (rows and labels out of step, classes in another order, other data than " <>
+            "in training)."
+
+        true ->
+          answers_off_hint(rare?)
+      end
+    )
   end
+
+  # What is left of it at the best temperature, when that one is told.
+  defp by_temperature?(off, %{answers: answers, temperature: %{said: said} = s} = last) do
+    then = Map.new(Enum.zip(Enum.map(answers, & &1.class), said))
+
+    s.ece_scaled <= 0.5 * s.ece and temperature_finding(last, false) != nil and
+      not says_nothing?(last) and
+      Enum.all?(off, &(abs(then[&1.class] - &1.right / &1.given) < 0.4 * abs(&1.off)))
+  end
+
+  defp by_temperature?(_, _), do: false
 
   defp holds_back_hint,
     do:
@@ -1093,10 +1172,11 @@ defmodule Tycho.Calibration do
     finding(
       "temperature",
       "info",
-      "No temperature would help: its probabilities tell nothing",
+      "No temperature would help",
       "The best one (#{if s.t > 49, do: "50 or more", else: Float.round(s.t, 1)}) brings NLL " <>
         "from #{num(s.nll)} to #{num(s.nll_scaled)}, and the same probability for each of the " <>
-        "#{k} classes gives #{num(:math.log(k))}."
+        "#{k} classes gives #{num(:math.log(k))}: they tell nothing of these examples, or name " <>
+        "one class for another."
     )
   end
 
