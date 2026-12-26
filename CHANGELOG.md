@@ -251,6 +251,9 @@
   training, once done, waited over a minute. They are now written as they are (82 s became 11, and the
   report of that recording 6 s where it took 48), and with a slow disk the training waits when 256 MB
   have not been written. 0.4.0 reads these recordings too.
+* **Photos of 224 by 224.** `Tycho.Kino.Confusion`, `Examples` and `Embeddings` prepared the pictures in
+  plain Elixir, 13 to 19 s for 200 photos: with EXLA it now takes 0.3 s or less. And when the pictures of
+  all the rows are too much for a page (2,000 of those photos were 400 MB) they are sent smaller.
 * **Many rows and many classes.** With `inputs:` of 200,000 rows Health fell 18 s behind at each epoch,
   and now 0.3 s with EXLA. `Tycho.Kino.Slices` refused the numbers of more than 50 classes, taking them for
   amounts, though the model gave one probability for each. `Tycho.Data` says when it reads as amounts

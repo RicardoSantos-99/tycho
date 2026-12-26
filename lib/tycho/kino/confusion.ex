@@ -146,7 +146,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           few: few(Tycho.Calibration.few(all, labels, classes)),
           samples: shown,
           n_inputs: n_inputs,
-          images: Tycho.Image.option(x, opts[:image]),
+          images: Tycho.Image.of_rows(x, opts[:image]),
           labels: labels,
           texts: Tycho.Text.for_client(text),
           linked: link != nil

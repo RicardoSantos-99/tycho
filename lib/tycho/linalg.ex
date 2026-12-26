@@ -55,6 +55,20 @@ defmodule Tycho.Linalg do
     end
   end
 
+  @doc false
+  # A tensor of many numbers in plain Elixir, where a calculation takes a second for each ten
+  # million, on the backend in use when that is another.
+  def fast(%Nx.Tensor{data: %Nx.BinaryBackend{}} = t) do
+    with true <- Nx.size(t) >= @many,
+         {module, _} = backend when module != Nx.BinaryBackend <- Nx.default_backend() do
+      Nx.backend_copy(t, backend)
+    else
+      _ -> t
+    end
+  end
+
+  def fast(t), do: t
+
   # On the backend in use, or nil: there is only the binary one, or it has no f64.
   defp elsewhere(a, b) do
     case Nx.default_backend() do

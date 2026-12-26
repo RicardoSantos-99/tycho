@@ -106,7 +106,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         lost: lost,
         indices: indices,
         linked: link != nil,
-        images: picture && Tycho.Image.option(picture, opts[:image]),
+        images: picture && Tycho.Image.of_rows(picture, opts[:image]),
         texts: Tycho.Text.for_client(text),
         max: History.budget(length(indices) * 5 * length(layers))
       }

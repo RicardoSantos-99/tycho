@@ -15,6 +15,8 @@ defmodule Tycho.Image do
 
   Values are scaled to 0..255 with the minimum and maximum of all of `x`, so examples
   compare: a faint digit stays faint. A pixel that is NaN or infinite is drawn as the lowest.
+  Of many large pictures (2,000 photos of 224 by 224), the widgets that show one for each row
+  draw smaller copies, each pixel the mean of a few: the page would be sent hundreds of MB.
   """
 
   @doc false
@@ -82,12 +84,13 @@ defmodule Tycho.Image do
   # The examples of `x` as `%{w, h, c, data}`, `data` being one base64 string of
   # `h · w · c` bytes (row by row, channels last) per example.
   # `range`, `{lo, hi}`, fixes the values drawn black and white (the others are clipped).
-  def encode(x, layout \\ nil, range \\ nil) do
+  # With `most`, the pictures are made smaller until they have that many bytes in all.
+  def encode(x, layout \\ nil, range \\ nil, most \\ :infinity) do
     {h, w, c, order} =
       if is_tuple(layout) and tuple_size(layout) == 4, do: layout, else: layout(x, layout)
 
     n = Nx.axis_size(x, 0)
-    x = x |> Nx.as_type(:f32) |> finite()
+    x = x |> Tycho.Linalg.fast() |> Nx.as_type(:f32) |> finite()
 
     {lo, hi} =
       range || {x |> Nx.reduce_min() |> Nx.to_number(), x |> Nx.reduce_max() |> Nx.to_number()}
@@ -99,6 +102,8 @@ defmodule Tycho.Image do
         :first -> x |> Nx.reshape({n, c, h, w}) |> Nx.transpose(axes: [0, 2, 3, 1])
         :last -> Nx.reshape(x, {n, h, w, c})
       end
+
+    {images, h, w} = smaller(images, times_smaller(n * h * w * c, min(h, w), most))
 
     bytes =
       images
@@ -113,6 +118,26 @@ defmodule Tycho.Image do
     size = h * w * c
     data = for i <- 0..(n - 1)//1, do: bytes |> binary_part(i * size, size) |> Base.encode64()
     %{w: w, h: h, c: c, data: data}
+  end
+
+  # A side is never made shorter than 28 pixels.
+  defp times_smaller(size, side, most) when size > most,
+    do: max(1, min(ceil(:math.sqrt(size / most)), div(side, 28)))
+
+  defp times_smaller(_size, _side, _most), do: 1
+
+  # Each pixel the mean of `f` by `f` of them; what is left over at the end is not drawn.
+  defp smaller(images, f) do
+    {n, h, w, c} = Nx.shape(images)
+    {sh, sw} = {div(h, f), div(w, f)}
+
+    if f == 1 do
+      {images, h, w}
+    else
+      {images[[.., 0..(sh * f - 1), 0..(sw * f - 1), ..]]
+       |> Nx.reshape({n, sh, f, sw, f, c})
+       |> Nx.mean(axes: [2, 4]), sh, sw}
+    end
   end
 
   # What is not a number is drawn as the lowest one, and the scale is that of the others:
@@ -203,6 +228,16 @@ defmodule Tycho.Image do
       hint: "A reshape does not move the channels: #{fix}. Look at a few images afterwards."
     }
   end
+
+  # 2,000 pictures of 64 by 64 in color.
+  @page 25_000_000
+
+  @doc false
+  # The same for a picture of each row: smaller ones when they are too much for a page.
+  def of_rows(x, nil), do: if(guess(x), do: encode(x, nil, nil, @page))
+  def of_rows(_x, false), do: nil
+  def of_rows(x, true), do: encode(x, nil, nil, @page)
+  def of_rows(x, layout), do: encode(x, layout, nil, @page)
 
   @doc false
   # The `:image` option of a widget: nil (images when x looks like images: one axis or

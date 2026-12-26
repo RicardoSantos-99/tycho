@@ -377,7 +377,7 @@ defmodule Tycho.Args do
   def whole([_ | _] = tensors) do
     odd =
       for t <- tensors do
-        flat = Nx.reshape(t, {Nx.axis_size(t, 0), :auto})
+        flat = t |> Tycho.Linalg.fast() |> Nx.reshape({Nx.axis_size(t, 0), :auto})
         flat |> Nx.is_nan() |> Nx.logical_or(Nx.is_infinity(flat)) |> Nx.any(axes: [1])
       end
 

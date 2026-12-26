@@ -157,7 +157,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         classes: classes(labels, Keyword.get(opts, :classes)),
         inputs: x |> inputs() |> Tycho.Args.with_categories(opts, x),
         features: features(x, opts[:features]),
-        images: Tycho.Image.option(x, opts[:image]),
+        images: Tycho.Image.of_rows(x, opts[:image]),
         texts: Text.for_client(text),
         linked: link != nil,
         evaluated: false
@@ -430,7 +430,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       observations = if same, do: a.observations, else: []
       x = about[:inputs]
-      images = x && Tycho.Image.option(x, nil)
+      images = x && Tycho.Image.of_rows(x, nil)
       table = if x != nil and images == nil and Nx.rank(x) == 2, do: x
       texts = if a.text, do: texts(a.text, indices), else: Text.for_client(about[:texts])
 
