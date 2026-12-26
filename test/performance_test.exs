@@ -64,6 +64,13 @@ defmodule Tycho.PerformanceTest do
     p = Performance.observe(p, epoch(1, %{}))
     assert ids(p) |> hd() == "compute"
 
+    # A bit of each: none is large alone, and together they are a third of the time.
+    some = Performance.observe(p, epoch(2, %{data: 0.35, overhead: 0.02, validation: 0.3}))
+    assert [%{id: "around", detail: detail} | _] = findings(some)
+
+    assert detail =~
+             "The rest: 21% waiting for the next batch, 18% after the steps of the epoch, 1% Tycho's own events."
+
     # Tycho's own events.
     p = Performance.observe(p, epoch(2, %{compute: 1.0, data: 0.0, overhead: 0.3, seconds: 1.3}))
     assert hd(ids(p)) == "overhead"

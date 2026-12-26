@@ -332,6 +332,10 @@ defmodule Tycho.Performance do
             )
           ]
 
+        # Each of them is small, and together they are not.
+        w.split and doubt == nil and share(s.compute, total) < 0.8 ->
+          [around_finding(s, w, total, python?)]
+
         true ->
           [
             compute_finding(
@@ -351,6 +355,33 @@ defmodule Tycho.Performance do
       end
 
     found ++ compile_finding(perf, w)
+  end
+
+  defp around_finding(s, w, total, python?) do
+    parts =
+      [
+        {s.data, "waiting for the next batch"},
+        {after_steps(s), "after the steps of the epoch"},
+        {s.widgets, "waiting for the widgets"},
+        {s.overhead, "Tycho's own events"}
+      ]
+      |> Enum.map(fn {v, name} -> {share(v, total), name} end)
+      |> Enum.filter(&(elem(&1, 0) >= 0.01))
+      |> Enum.sort(:desc)
+
+    finding(
+      "around",
+      "info",
+      "Part of the time is around the steps",
+      "#{pct(share(s.compute, total))} of the time is the training steps themselves (#{ms(s.compute / w.steps)} a step). The rest: " <>
+        Enum.map_join(parts, ", ", fn {share, name} -> "#{pct(share)} #{name}" end) <> ".",
+      if(python?,
+        do:
+          "None of them is large alone. The batches: more workers (num_workers=) or data ready in memory. After the steps: fewer validation rows, or a validation every few epochs.",
+        else:
+          "None of them is large alone. The batches: ready before the training (Nx.to_batched/2 on tensors in memory). After the steps: fewer validation rows, or a validation every few epochs."
+      )
+    )
   end
 
   # Few steps or none may have run alone, to compare with: the wait for a widget is then in the

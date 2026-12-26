@@ -30,6 +30,9 @@ defmodule Tycho.Diagnosis do
   when known), `:active` (`false` for a problem of the health checks that went away),
   and `:widget`, the module that shows it. A source that reports again replaces what it
   reported before: the list is the latest word of each.
+
+  Dead ReLU neurons are not among them: to see one takes the model and some inputs, which only
+  `Tycho.Health.new/1` and `Tycho.Kino.Health.new/1` are given.
   """
 
   alias Tycho.{Health, Performance}

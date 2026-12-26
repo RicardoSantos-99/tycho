@@ -677,7 +677,7 @@ defmodule Tycho.Health do
     enormous? = state.start != nil and times(state, v, state.start) > 100
 
     cond do
-      state.blown != nil and v > state.start ->
+      state.blown != nil and v > state.start and above_usual?(state, v) ->
         blown_up(state, v, where)
 
       enormous? and match?(%{"diverging" => %{active: true}}, state.alerts) ->
@@ -691,6 +691,16 @@ defmodule Tycho.Health do
 
       true ->
         resolve(%{state | blown: nil}, "diverging")
+    end
+  end
+
+  # The first batch may have been an easy one, as when a few rows hold most of the loss (a
+  # price, an amount): every reading is then far above it. Out of a reading that was enormous,
+  # the loss is back where it was, and not above it.
+  defp above_usual?(state, v) do
+    case Enum.drop(state.window, 2) do
+      [_, _, _, _, _ | _] = before -> v > 2 * median(before)
+      _ -> true
     end
   end
 
@@ -1088,6 +1098,19 @@ defmodule Tycho.Health do
       up? = now > before + 0.05 * abs(before)
 
       cond do
+        # Far above it from the first epoch on: they cannot be compared, or it was undone.
+        not signed?(state) and from != nil and last > 2 * from and not fell? and
+          hd(series) > 2 * from and last <= 1.05 * hd(series) ->
+          raise_alert(
+            state,
+            "plateau",
+            "warning",
+            where,
+            "The training loss stopped after the first epoch",
+            "It is #{fmt(last)} after #{length(series)} epochs, and it was #{fmt(hd(series))} in the first one. That of the first batch, before any update, was #{fmt(from)}.",
+            "If a few rows hold most of the loss (a price, an amount), the first batch had none of them, and this may be a training that has converged: compare its error with that of always saying the average, and try the log of the target. If not, the first steps undid the network: start again with a learning rate 3 to 10 times lower."
+          )
+
         from != nil and last > from - 0.05 * abs(from) and not fell? ->
           raise_alert(
             state,
@@ -1297,7 +1320,7 @@ defmodule Tycho.Health do
               "warning",
               where,
               "The validation is far worse from the first epoch",
-              "Its loss was #{fmt(v0)} at epoch 1, #{Float.round(v0 / t0, 1)} times that of training (#{fmt(t0)}), and is #{fmt(v)} now, against #{fmt(t)}. Overfitting takes some epochs to show: this is something else.",
+              "Its loss was #{fmt(v0)} at epoch 1, #{Float.round(v0 / t0, 1)} times that of training (#{fmt(t0)}), and is #{fmt(v)} now, against #{fmt(t)}. Overfitting rarely shows this early.",
               apart_hint(state.language)
             )
 
@@ -1334,7 +1357,7 @@ defmodule Tycho.Health do
         else:
           "the batch norms and the dropout of the :inference mode, or another loss (class weights, label smoothing, a sum in place of a mean)."
       ) <>
-      " If it is low, the validation rows are of another kind: another time or place, or prepared in another way" <>
+      " If it is low, either the network already knows those rows by heart, as when they are repeated in the training set or an epoch has many steps, or the validation rows are of another kind: another time or place, or prepared in another way" <>
       if(language == "python", do: ".", else: " (Tycho.Data.check/3 compares them).")
   end
 

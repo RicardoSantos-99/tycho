@@ -170,6 +170,12 @@ defmodule Tycho.HealthTest do
     assert [%{since: "step 20"}] = Health.alerts(run.([1.1, 900.0, 2.0], %{first_loss: 1.2}))
     assert "diverging" in ids(run.([1.0e14, 1.0e14], %{first_loss: 5.1}))
 
+    # An easy first batch, where a few rows hold most of the loss: 23,000 is one of them, and
+    # after it the loss is where it was.
+    amounts = [900.0, 1500.0, 1200.0, 2100.0, 1400.0, 1700.0, 1300.0]
+    assert Health.alerts(run.(amounts ++ [2.3e4, 1600.0, 1100.0], %{first_loss: 86.0})) == []
+    assert "diverging" in ids(run.(amounts ++ [2.3e4, 4.1e4], %{first_loss: 86.0}))
+
     # What is left of the network says what did it, and not "try ReLU".
     grads = %{
       "dense_0" => %{"kernel" => Nx.tensor([[0.0]])},
@@ -405,6 +411,16 @@ defmodule Tycho.HealthTest do
     assert [%{since: "an epoch"}] = Health.alerts(s)
     s = Health.new() |> Health.observe(%{"loss" => :nan}, %{type: :step})
     assert [%{since: "a step"}] = Health.alerts(s)
+  end
+
+  test "a first batch far below all the others is no start to compare with" do
+    s = Health.observe(Health.new(), %{"loss" => 29.0}, %{type: :step, first_loss: 29.0})
+    rows = [1580.0, 1571.0, 1566.0, 1560.0, 1556.0, 1552.0, 1549.0, 1547.0]
+    s = epochs(s, for({t, e} <- Enum.with_index(rows), do: {e, %{"loss" => t}}))
+    assert [%{id: "plateau", title: title, detail: detail, hint: hint}] = Health.alerts(s)
+    assert title == "The training loss stopped after the first epoch"
+    assert detail =~ "it was 1.58e+03 in the first one" or detail =~ "it was 1580"
+    assert hint =~ "may be a training that has converged"
   end
 
   test "a training that its first steps undid has not converged, nor does it overfit" do
