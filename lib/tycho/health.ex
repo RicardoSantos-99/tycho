@@ -146,6 +146,7 @@ defmodule Tycho.Health do
       accuracy: %{},
       grad_first: %{},
       previous: %{},
+      previous_at: nil,
       still: %{},
       alerts: %{},
       checks: 0
@@ -260,6 +261,7 @@ defmodule Tycho.Health do
             gradient?: false,
             alike: 0,
             previous: %{},
+            previous_at: nil,
             still: %{},
             alerts: %{}
         }
@@ -1057,6 +1059,8 @@ defmodule Tycho.Health do
   # In training a batch norm uses the numbers of the batch, and outside it the averages it
   # kept. Never written (0 and 1), the validation loss is that of another function: it goes up
   # while the training is fine, which is not overfitting.
+  defp stuck_averages(state, nil, _where), do: state
+
   defp stuck_averages(state, params, where) do
     case stuck(params, nil) do
       [] ->
@@ -1636,12 +1640,15 @@ defmodule Tycho.Health do
     changes(state, names, broken, ratios, on_purpose, where)
   end
 
-  defp weights(state, %{params: params}, on_purpose, where) when params != nil do
+  defp weights(state, %{params: params} = meta, on_purpose, where) when params != nil do
     layers = Tycho.Topology.kernel_layers(params)
     names = Enum.map(layers, &elem(&1, 0))
     kernels = for {n, p} <- layers, into: %{}, do: {n, p["kernel"]}
     norms = Map.new(kernels, fn {n, k} -> {n, norm(k)} end)
     broken = for n <- names, not finite?(norms[n]), do: n
+
+    # The weights of some epochs may not have come: the change is told by epoch.
+    epochs = epochs_since(meta[:epoch], state.previous_at)
 
     ratios =
       for {n, k} <- kernels,
@@ -1652,13 +1659,19 @@ defmodule Tycho.Health do
           change = Tycho.Linalg.distance(k, prev),
           is_number(change),
           into: %{} do
-        {n, change / max(norms[n], 1.0e-12)}
+        {n, change / max(norms[n], 1.0e-12) / epochs}
       end
 
-    changes(%{state | previous: kernels}, names, broken, ratios, on_purpose, where)
+    state = %{state | previous: kernels, previous_at: meta[:epoch]}
+    changes(state, names, broken, ratios, on_purpose, where)
   end
 
   defp weights(state, _, _, _), do: state
+
+  defp epochs_since(epoch, before) when is_integer(epoch) and is_integer(before),
+    do: max(1, epoch - before)
+
+  defp epochs_since(_, _), do: 1
 
   # The layers whose weights are not numbers, and how much of each an epoch changed.
   defp changes(state, names, broken, ratios, on_purpose, where) do

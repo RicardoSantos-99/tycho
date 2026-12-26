@@ -241,6 +241,11 @@
 * **`Tycho.Data.check/3` notices a 0 that is no measure**: a blood pressure, a cholesterol, of 0 in a
   column where nothing is near it and the others are far. It is a note, as it may be a real 0; the
   0 of a house without a garage is not told.
+* **A large network with short epochs filled the memory.** Health and the Diagnosis took two seconds an
+  epoch to measure the change of 17 million weights, and those of every epoch waited in their queues,
+  67 MB each, with no limit. With EXLA the change is now measured there, some 60 times faster, and at
+  most 256 MB of weights wait for a panel. Past that an epoch comes without its weights: the change is
+  told by epoch, and `Tycho.Kino.Examples` says how many it did not see.
 * **Trainings of thousands of short epochs**: with EXLA, and the rows in Nx's own backend, the panels
   predicted with the code meant for when nothing compiles. In 5,000 epochs of 5 steps with 14 panels
   open, the training took 117 s where it took 175, and `Tycho.Kino.Examples` was done 2 s after it

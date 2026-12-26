@@ -53,7 +53,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "examples.js"
 
     alias Tycho.{Examples, Text}
-    alias Tycho.Kino.Follow
+    alias Tycho.Kino.{Follow, Relay}
 
     @flush 200
     # What each analysis goes over is every epoch there was, so in a long training the next
@@ -103,6 +103,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           link: nil,
           names: opts[:classes],
           text: text_of_events(opts[:text]),
+          scale: Relay.scale(),
           analysis: Keyword.take(opts, [:confident, :easy])
         })
 
@@ -162,9 +163,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         evaluated: false
       }
 
+      scale = Relay.scale()
+
       widget =
         Kino.JS.Live.new(__MODULE__, %{
           client: client,
+          scale: scale,
           predict: Tycho.Predict.build(model, indices, labels),
           x: x,
           labels: labels,
@@ -178,7 +182,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         fn _measurements, meta ->
           case meta do
             %{type: type} when type in [:start, :done] -> follow(widget, meta, nil)
-            %{type: :epoch} -> follow(widget, meta, meta[:params])
+            %{type: :epoch} -> follow(widget, Relay.load(scale, meta))
             _ -> :ok
           end
         end,
@@ -192,9 +196,11 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp unsent(nil), do: "no examples, nor the predictions of a classifier"
     defp unsent(_predict), do: nil
 
+    defp follow(widget, meta), do: follow(widget, meta, meta[:params])
+
     # What the widget needs to know which training an event is of, and what it carries.
     defp follow(widget, meta, data) do
-      brief = Map.take(meta, [:type, :run, :epoch])
+      brief = Map.take(meta, [:type, :run, :epoch, :left_out])
       Kino.JS.Live.cast(widget, {:event, brief, self(), data})
     end
 
@@ -275,6 +281,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          stats: nil,
          scheduled: false,
          took: 0,
+         scale: opts.scale,
+         # How many epochs came without their weights, as there was no time for all.
+         skipped: 0,
          error: nil,
          # The epochs left out since the last one that was not.
          broken: [],
@@ -308,7 +317,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         when run == ctx.assigns.follow.run,
         do: {:noreply, ctx}
 
-    def handle_cast({:event, meta, pid, data}, ctx) do
+    def handle_cast({:event, %{type: :epoch} = meta, pid, params}, ctx) when params != nil do
+      done = handle(ctx, meta, pid, params)
+      Relay.unload(ctx.assigns.scale, %{params: params})
+      done
+    end
+
+    def handle_cast({:event, meta, pid, data}, ctx), do: handle(ctx, meta, pid, data)
+
+    defp handle(ctx, meta, pid, data) do
       # What examples were seen in an epoch is that epoch, for which training it is.
       seen = if meta.type in [:examples, :predictions], do: %{meta | type: :epoch}, else: meta
 
@@ -343,6 +360,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
               pending: [],
               stats: nil,
               broken: [],
+              skipped: 0,
               error: nil
             )
 
@@ -379,7 +397,20 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       e -> fail(ctx, Exception.message(e))
     end
 
+    defp take(%{assigns: %{predict: predict}} = ctx, %{left_out: true}, _) when predict != nil do
+      skipped = ctx.assigns.skipped + 1
+      ctx |> assign(skipped: skipped) |> fail(too_fast(skipped))
+    end
+
     defp take(ctx, _meta, _data), do: ctx
+
+    defp too_fast(0), do: nil
+
+    defp too_fast(n),
+      do:
+        "The epochs come faster than these examples are predicted, and #{n} of them " <>
+          "#{if n == 1, do: "was", else: "were"} left out: an example forgotten in one of them " <>
+          "is not counted. With fewer (samples:), they all fit."
 
     # Other examples than the ones followed so far: it starts over with these.
     defp given(%{assigns: %{labels: labels, indices: indices}} = ctx, labels, indices, about)
@@ -487,7 +518,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           observations: [obs | ctx.assigns.observations],
           pending: [obs | ctx.assigns.pending],
           broken: [],
-          error: nil
+          error: too_fast(ctx.assigns.skipped)
         )
         |> schedule()
       end

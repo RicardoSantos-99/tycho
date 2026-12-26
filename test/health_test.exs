@@ -16,6 +16,37 @@ defmodule Tycho.HealthTest do
 
   defp ids(state), do: state |> Health.alerts() |> Enum.filter(& &1.active) |> Enum.map(& &1.id)
 
+  test "the weights of some epochs may not come: the change is told by epoch" do
+    k = fn v -> %{"dense_0" => %{"kernel" => Nx.tensor([[v]])}} end
+
+    see = fn s, epoch, params ->
+      Health.observe(s, %{}, %{type: :epoch, epoch: epoch, params: params})
+    end
+
+    first = see.(Health.new(), 0, k.(1.0))
+
+    # 1 to 4 in one epoch is 75% of what it is; in three, 25% each.
+    assert "big_updates" in ids(see.(first, 1, k.(4.0)))
+    away = first |> see.(1, nil) |> see.(2, nil) |> see.(3, k.(4.0))
+    refute "big_updates" in ids(away)
+  end
+
+  test "an epoch without the weights does not clear what is said of them" do
+    norm = %{
+      "norm_0" => %{
+        "mean" => Nx.tensor([0.0, 0.0]),
+        "var" => Nx.tensor([1.0, 1.0]),
+        "gamma" => Nx.tensor([1.3, 0.8]),
+        "beta" => Nx.tensor([0.1, 0.2])
+      }
+    }
+
+    s = Health.observe(Health.new(), %{}, %{type: :epoch, epoch: 0, params: norm})
+    assert "stuck_averages" in ids(s)
+    s = Health.observe(s, %{}, %{type: :epoch, epoch: 1, params: nil})
+    assert "stuck_averages" in ids(s)
+  end
+
   describe "a training that goes on from where another stopped" do
     defp epochs(h, rows, from) do
       for {{t, v}, i} <- Enum.with_index(rows), reduce: h do

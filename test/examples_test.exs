@@ -405,6 +405,31 @@ defmodule Tycho.Kino.ExamplesTest do
     Tycho.stop(:examples_widget_test)
   end
 
+  test "says how many epochs were left out for coming faster than it predicts" do
+    {model, x, y} =
+      {Axon.input("x", shape: {nil, 2}) |> Axon.dense(2, activation: :softmax),
+       Nx.iota({4, 2}, type: :f32), Nx.tensor([0, 1, 0, 1])}
+
+    {init, _} = Axon.build(model)
+    params = init.(Nx.template({1, 2}, :f32), Axon.ModelState.empty()).data
+    widget = Tycho.Kino.Examples.new(model, x, y, id: :examples_fast_test)
+
+    send_epoch = fn meta, params ->
+      Kino.JS.Live.cast(widget, {:event, Map.put(meta, :type, :epoch), self(), params})
+    end
+
+    send_epoch.(%{epoch: 0}, params)
+    assert connect(widget).error == nil
+    send_epoch.(%{epoch: 1, left_out: true}, nil)
+    send_epoch.(%{epoch: 2, left_out: true}, nil)
+    send_epoch.(%{epoch: 3}, params)
+
+    data = connect(widget)
+    assert Enum.map(data.columns, & &1.epoch) == [0, 3]
+    assert data.error =~ "2 of them were left out"
+    Tycho.stop(:examples_fast_test)
+  end
+
   test "a page that opens in a long training is sent some of the epochs, and what all of them say" do
     widget = Tycho.Kino.Examples.new(run: "long", id: :examples_long_test)
     y = Nx.tensor([0, 1, 1])

@@ -120,6 +120,7 @@ defmodule Tycho.Kino.Assets do
 
       if unquote(info?), do: defoverridable(handle_info: 2)
 
+      @doc false
       def handle_info(:tycho_replaced, ctx) do
         broadcast_event(ctx, "tycho_replaced", Tycho.Kino.Assets.replaced())
         {:noreply, Kino.JS.Live.Context.assign(ctx, tycho_replaced: true)}

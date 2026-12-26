@@ -172,4 +172,35 @@ defmodule Tycho.Kino.RelayTest do
     assert one > 0
     assert_in_delta four, one / 4, 1.0e-9
   end
+
+  test "a widget that needs every event gets it without the weights when too many wait" do
+    meta = %{type: :epoch, epoch: 1, params: %{"a" => Nx.iota({100}, type: :f32)}}
+    scale = Relay.scale(1000)
+
+    assert Relay.load(scale, meta) == meta
+    assert Relay.load(scale, meta) == meta
+    assert %{params: nil, left_out: true, epoch: 1} = Relay.load(scale, meta)
+    # Nothing to leave out of an event that has none.
+    assert Relay.load(scale, %{type: :step}) == %{type: :step}
+
+    Relay.unload(scale, meta)
+    assert Relay.load(scale, meta) == meta
+
+    # Larger than the limit by itself, it goes when nothing else waits.
+    large = put_in(meta.params["a"], Nx.iota({1000}, type: :f32))
+    assert Relay.load(Relay.scale(1000), large) == large
+  end
+
+  test "in a report it waits for the widget, and leaves nothing out" do
+    meta = %{type: :epoch, epoch: 1, params: %{"a" => Nx.iota({200}, type: :f32)}}
+    {scale, []} = Relay.held(fn -> Relay.scale(1000) end, 60)
+    assert Relay.load(scale, meta) == meta
+
+    spawn_link(fn ->
+      Process.sleep(50)
+      Relay.unload(scale, meta)
+    end)
+
+    assert Relay.load(scale, meta) == meta
+  end
 end

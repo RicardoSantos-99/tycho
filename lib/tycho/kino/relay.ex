@@ -252,6 +252,55 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp bytes(b) when is_binary(b), do: byte_size(b)
     defp bytes(_), do: 0
 
+    @waiting 256_000_000
+
+    @doc """
+    For a widget that needs every event, and hence has no relay: how many bytes of weights
+    wait in its queue. `load/2` counts those of an event about to be sent, and leaves them out
+    when the widget is behind and what waits would be more than `limit`, or a training faster than
+    the widget would fill the memory; `unload/2`, called by the widget, when it handled them.
+    Fed a recording by `Tycho.Report` nobody trains, and it waits for the widget instead.
+    """
+    def scale(limit \\ @waiting),
+      do: {:atomics.new(1, []), limit, Process.get({__MODULE__, :held}) != nil}
+
+    @doc "The event to send: without its weights, and with `left_out: true`, when they do not fit."
+    def load({waiting, limit, waits?}, %{params: params} = meta) when params != nil do
+      n = bytes(params)
+      # (A minute at most: the widget may be gone.)
+      tries = if waits?, do: 6_000, else: 0
+
+      if room?(waiting, limit - n, tries) do
+        :atomics.add(waiting, 1, n)
+        meta
+      else
+        Map.merge(meta, %{params: nil, left_out: true})
+      end
+    end
+
+    def load(_scale, meta), do: meta
+
+    defp room?(waiting, room, tries) do
+      there = :atomics.get(waiting, 1)
+
+      cond do
+        there <= max(room, 0) ->
+          true
+
+        tries == 0 ->
+          false
+
+        true ->
+          Process.sleep(10)
+          room?(waiting, room, tries - 1)
+      end
+    end
+
+    def unload({waiting, _, _}, %{params: params}) when params != nil,
+      do: :atomics.sub(waiting, 1, bytes(params))
+
+    def unload(_scale, _meta), do: :ok
+
     @doc """
     The epochs from `previous` to `epoch`: more than one when the widget skipped some, so
     that a change since the epoch before can be told per epoch.

@@ -32,7 +32,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Tycho.Kino.Assets, "diagnosis.js"
 
     alias Tycho.Diagnosis
-    alias Tycho.Kino.Follow
+    alias Tycho.Kino.{Follow, Relay}
 
     @flush 300
     # Reports kept for a training that has not started: a search may check many.
@@ -47,12 +47,14 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       id = Keyword.get(opts, :id, :tycho_diagnosis)
       on = Diagnosis.actions!(Keyword.get(opts, :on, %{}))
+      scale = Relay.scale()
 
       widget =
         Kino.JS.Live.new(__MODULE__, %{
           state: Diagnosis.new(Keyword.take(opts, [:loss, :batch_size])),
           run: opts[:run],
-          on: on
+          on: on,
+          scale: scale
         })
 
       Tycho.listen(
@@ -66,14 +68,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           cond do
             wait? ->
               try do
-                Kino.JS.Live.call(widget, {:event, measurements, meta, self()}, 5_000)
+                event = {:event, measurements, Relay.load(scale, meta), self()}
+                Kino.JS.Live.call(widget, event, 5_000)
               catch
                 :exit, _ -> :ok
               end
 
             type in [:start, :step, :epoch, :samples, :findings, :done] or
                 (type == :predictions and is_map(meta[:predictions][:inputs])) ->
-              Kino.JS.Live.cast(widget, {:event, measurements, meta, self()})
+              Kino.JS.Live.cast(widget, {:event, measurements, Relay.load(scale, meta), self()})
 
             true ->
               :ok
@@ -96,6 +99,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          ahead: [],
          run: opts.run,
          on: opts.on,
+         scale: opts.scale,
          acted: MapSet.new(),
          scheduled: false
        )}
@@ -108,12 +112,18 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @impl true
     def handle_cast({:event, measurements, meta, pid}, ctx) do
-      {:noreply, follow(ctx, measurements, meta, pid)}
+      {:noreply, handled(ctx, measurements, meta, pid)}
     end
 
     @impl true
     def handle_call({:event, measurements, meta, pid}, _from, ctx) do
-      {:reply, :ok, follow(ctx, measurements, meta, pid)}
+      {:reply, :ok, handled(ctx, measurements, meta, pid)}
+    end
+
+    defp handled(ctx, measurements, meta, pid) do
+      ctx = follow(ctx, measurements, meta, pid)
+      Relay.unload(ctx.assigns.scale, meta)
+      ctx
     end
 
     # What is reported of no epoch (the check of the data) comes before the training it is of,

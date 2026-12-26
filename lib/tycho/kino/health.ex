@@ -31,7 +31,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     use Kino.JS.Live
     use Tycho.Kino.Assets, "health.js"
 
-    alias Tycho.Kino.Follow
+    alias Tycho.Kino.{Follow, Relay}
 
     def new(opts \\ []) do
       Tycho.Args.options!(
@@ -42,18 +42,20 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
       id = Keyword.get(opts, :id, :tycho_health)
       halt_on = halt_on!(opts[:halt_on])
+      scale = Relay.scale()
 
       widget =
         Kino.JS.Live.new(__MODULE__, %{
           health: Tycho.Health.new(Keyword.take(opts, [:model, :inputs, :dead, :loss, :group])),
-          halt_on: halt_on
+          halt_on: halt_on,
+          scale: scale
         })
 
       Tycho.listen(
         id,
         fn measurements, meta ->
           if Map.get(meta, :type) in [:start, :step, :epoch, :samples, :done] do
-            Kino.JS.Live.cast(widget, {:event, measurements, meta, self()})
+            Kino.JS.Live.cast(widget, {:event, measurements, Relay.load(scale, meta), self()})
           end
 
           :ok
@@ -87,6 +89,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
            health: opts.health,
            fresh: opts.health,
            halt_on: opts.halt_on,
+           scale: opts.scale,
            halted: nil,
            follow: Follow.new(),
            left: nil
@@ -97,6 +100,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     @impl true
     def handle_cast({:event, measurements, meta, pid}, ctx) do
+      done = take(ctx, measurements, meta, pid)
+      Relay.unload(ctx.assigns.scale, meta)
+      done
+    end
+
+    defp take(ctx, measurements, meta, pid) do
       case Follow.event(ctx.assigns.follow, meta, pid) do
         {:leave, follow, nil} ->
           {:noreply, assign(ctx, follow: follow)}
