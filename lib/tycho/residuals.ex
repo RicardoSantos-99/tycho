@@ -20,6 +20,8 @@ defmodule Tycho.Residuals do
   @bend 0.08
   @feature 0.05
   @funnel 2.5
+  # R² under which errors without a pattern are still not good news.
+  @poor 0.3
   @few 0.4
   @capped 0.1
   # R² under which an output is no better than its average.
@@ -241,9 +243,18 @@ defmodule Tycho.Residuals do
 
     # What is left of a yes or no is large or small by what was said, and says nothing.
     shape =
-      if labels?,
-        do: [yes_or_no()],
-        else: [funnel(s), few(s, setup), at_the_cap(s, setup), below_zero(s, setup)]
+      if labels? do
+        [yes_or_no()]
+      else
+        funnel = funnel(s)
+
+        [
+          funnel || larger_where(s, setup),
+          few(s, setup),
+          at_the_cap(s, setup),
+          below_zero(s, setup)
+        ]
+      end
 
     found =
       [lost, bias(s, setup, observations)] ++
@@ -798,6 +809,100 @@ defmodule Tycho.Residuals do
 
   defp funnel(_), do: nil
 
+  ## A part of them where the error is much larger
+
+  # The errors may lean to no side anywhere and be five times as large in one place: the mean
+  # of the errors shows nothing there, that of their sizes does.
+  defp larger_where(%{n: n} = s, setup) when n >= 100 do
+    sizes = Enum.map(s.residuals, &abs/1)
+    raw = s.raw && Enum.map(s.raw, &abs/1)
+    columns = [s.parts | setup.columns]
+
+    columns
+    |> Enum.filter(&(length(&1.rows) > 1))
+    |> Enum.map(fn column -> {larger(sizes, column), column} end)
+    |> Enum.filter(fn {found, column} ->
+      # An inverse such as exp/1 makes the large ones larger: it has to be there without it.
+      # Nor is it told of what leans there, which is a pattern and has a finding of its own.
+      found != nil and found.ratio >= @funnel and
+        2 * length(found.rows) <= n and
+        (raw == nil or ratio(raw, found.rows) >= @funnel) and
+        s.residuals |> without(column) |> Enum.map(&abs/1) |> ratio(found.rows) >= @funnel and
+        explained(sizes, column).chance < 0.001 / length(columns)
+    end)
+    |> Enum.max_by(fn {found, _} -> found.held end, fn -> nil end)
+    |> larger_finding(s)
+  end
+
+  defp larger_where(_, _), do: nil
+
+  defp larger_finding(nil, _s), do: nil
+
+  defp larger_finding({found, column}, s) do
+    said? = column.name == "prediction"
+    where = if said?, do: &where_says/3, else: &where/3
+
+    places =
+      found.runs
+      |> Enum.sort()
+      |> Enum.map_join(" or ", fn {i, j, _, _} -> where.(column, i, j) end)
+
+    "larger_where"
+    |> finding(
+      "info",
+      "The error is much larger in a part of the examples",
+      "It is off by #{num(found.inside)} on average where #{places} (#{length(found.rows)} of " <>
+        "#{s.n} examples), and by #{num(found.outside)} in the others.",
+      "One number for the error, or for the R², does not fit all of them. The features may say " <>
+        "less of the target there, or the training may have few examples like those. Slices " <>
+        "searches for such parts, two conditions at a time as well."
+    )
+    |> then(&if(said?, do: &1, else: Map.put(&1, :feature, column.name)))
+  end
+
+  # The parts with at least half of the largest mean size, against all the others.
+  defp larger(sizes, column) do
+    t = List.to_tuple(sizes)
+
+    means =
+      column.rows
+      |> Enum.map(fn rows -> {mean(Enum.map(rows, &elem(t, &1))), length(rows)} end)
+      |> Enum.with_index()
+
+    runs = runs(means, 1, column[:names])
+    rows = for {i, j, _, _} <- runs, k <- i..j, row <- Enum.at(column.rows, k), do: row
+    {inside, outside} = sides(sizes, rows)
+
+    if inside != nil and outside != nil and length(rows) >= @few_rows,
+      do: %{
+        runs: runs,
+        rows: rows,
+        inside: inside,
+        outside: outside,
+        ratio: inside / max(outside, 1.0e-300),
+        held: (inside - outside) * length(rows)
+      }
+  end
+
+  defp ratio(sizes, rows) do
+    {inside, outside} = sides(sizes, rows)
+    inside / max(outside, 1.0e-300)
+  end
+
+  defp sides(sizes, rows) do
+    chosen = MapSet.new(rows)
+
+    {inside, outside} =
+      sizes |> Enum.with_index() |> Enum.split_with(fn {_, i} -> i in chosen end)
+
+    of = fn
+      [] -> nil
+      side -> mean(Enum.map(side, &elem(&1, 0)))
+    end
+
+    {of.(inside), of.(outside)}
+  end
+
   defp thirds(residuals, parts) do
     t = List.to_tuple(residuals)
     k = length(parts.rows)
@@ -995,14 +1100,31 @@ defmodule Tycho.Residuals do
   end
 
   defp sound(s, setup) do
+    r2 = s.metrics.r2
+    poor? = is_number(r2) and r2 < @poor
+
     finding(
       "sound",
-      "good",
-      "Nothing stands out in the errors",
+      if(poor?, do: "info", else: "good"),
+      if(poor?,
+        do: "It explains little of the target, and its errors have no pattern",
+        else: "Nothing stands out in the errors"
+      ),
       "It is off by #{num(s.metrics.mae)} on average#{r2(s)}, " <>
         "#{leaning(s)}, and no pattern by what it says" <>
-        "#{if setup.columns != [], do: " or by feature"} was found.",
-      nil
+        "#{if setup.columns != [], do: " or by feature"} was found" <>
+        "#{if s.n >= 100, do: ", nor a part of them where the error is #{num(@funnel)} times that of the others"}." <>
+        if(poor?,
+          do:
+            " Always saying the average has a RMSE of " <>
+              "#{num(Tycho.Regression.spread(setup.targets))}, and this has #{num(s.metrics.rmse)}.",
+          else: ""
+        ),
+      if(poor?,
+        do:
+          "The training may have gone wrong or ended early (Health says how it went), or it may be all " <>
+            "that the features say, as in what is mostly chance: compare with a simple model on the same rows."
+      )
     )
   end
 

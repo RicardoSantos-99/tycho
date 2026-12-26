@@ -76,6 +76,7 @@ report of a recorded run.
 | **The errors bend with the prediction** | it depends on the prediction some other way: a shape the model cannot draw |
 | **The errors follow** *a feature* | the feature explains 5% of the variance of the errors or more: it has more to say than the model has learned |
 | **The error grows with the prediction** | it is 2.5 times larger in the highest third of the predictions than in the lowest |
+| **The error is much larger in a part of the examples** | it is 2.5 times larger there than in the others, by a feature or by the prediction, even when it leans to no side |
 | **Much of the error is where the target is** *its largest value* | a cap: those examples have much more than their share of the squared error |
 | **A few examples hold much of the error** | 1% of them have 40% of the squared error |
 | **It says less than 0, and no target is** | at least 1% of the predictions |

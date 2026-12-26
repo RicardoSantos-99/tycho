@@ -215,6 +215,51 @@ defmodule Tycho.RegressionTest do
       assert get(f, "below_zero").title == "It says less than 0, and no target is"
     end
 
+    test "an error that leans to no side and is much larger in one place" do
+      :rand.seed(:exsss, {7, 8, 9})
+      speed = for _ <- 1..1500, do: 30 * :rand.uniform()
+      is = for _ <- speed, do: 5 * :rand.normal()
+
+      says =
+        Enum.zip_with(speed, is, &(&2 + :rand.normal() * if(&1 < 6, do: 3, else: 0.4)))
+
+      x = Nx.tensor(Enum.map(speed, &[&1, :rand.normal()]), type: :f32)
+      f = Regression.find(says, is, x, features: ["speed", "noise"]).findings
+      assert %{level: "info", detail: detail, feature: "speed"} = get(f, "larger_where")
+      assert detail =~ ~r/where speed < [56]\.?\d*/
+      refute get(f, "sound")
+
+      # The same size everywhere: nothing of the kind, and it says how far that goes.
+      even = Enum.map(is, &(&1 + :rand.normal()))
+      f = Regression.find(even, is, x, features: ["speed", "noise"]).findings
+      assert [%{id: "sound", level: "good", detail: detail}] = f
+      assert detail =~ "nor a part of them where the error is 2.5 times that of the others"
+
+      # A log turned back makes the large ones larger, and it is even in the log.
+      log = Enum.map(speed, &(&1 / 6))
+      off = Enum.map(log, &(&1 + :rand.normal() / 5))
+      f = Regression.find(off, log, x, inverse: &Nx.exp/1).findings
+      refute get(f, "larger_where")
+    end
+
+    test "errors without a pattern are not good news when little is explained" do
+      :rand.seed(:exsss, {1, 1, 1})
+      says = for _ <- 1..1000, do: :rand.normal()
+      is = Enum.map(says, &(&1 + 2.5 * :rand.normal()))
+      assert [%{id: "sound", level: "info"} = f] = Regression.find(says, is).findings
+      assert f.title == "It explains little of the target, and its errors have no pattern"
+      assert f.detail =~ "Always saying the average has a RMSE of"
+    end
+
+    test "an inverse of all the outputs says which it is given" do
+      y = Nx.iota({60, 2}, type: :f32)
+      inverse = &Nx.add(&1, Nx.tensor([1.0, 2.0]))
+
+      assert_raise ArgumentError, ~r/the 60 values of one output.*mean\[0\]/s, fn ->
+        Regression.find(y, y, nil, output: 0, inverse: inverse)
+      end
+    end
+
     test "a feature that is one value in most rows is looked at too" do
       # A holiday in 7 of 100 rows, an amount of rain that is 0 in the others, and a flag that
       # few rows do not have.

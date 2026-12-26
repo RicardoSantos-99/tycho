@@ -20,6 +20,10 @@
     25 times as often as it says, and that is now said;
   * Regression saw nothing in a feature that is one value in most rows (rain, a flag), and gave an
     average that is off as *neither too high nor too low*;
+  * Regression said *nothing stands out in the errors*, *no pattern by feature*, of errors that lean
+    to no side and are six times as large in a part of the rows (a ship at low speed: an R² of 0.25
+    there and of 1.00 at full speed). It now says where they are 2.5 times as large or more, and an
+    R² under 0.3 is no longer good news;
   * Versus said of two models that differ by little that more data *would hardly settle it*, and the
     interval may still hold a large difference;
   * the learning rate finder could not tell a loss that falls from the first rates, as with inputs
@@ -42,6 +46,10 @@
     out, without saying that groups of fewer than 2% of the examples were not searched;
   * 59,998 right of 60,000 read as *1*, a best loss of 0.00003 as *0.0*, and epoch 299 of 300 as
     *100%*.
+* **The data check says when the target is far from the scale a network starts at** (0.975 ± 0.015, or
+  prices in the thousands): the same network explained 72% of the variance with it as it was, and 98%
+  standardized, and nothing pointed at it. And `inverse:` with the means of all the outputs says which
+  one it is given, in place of an error about shapes.
 * **The direction of a metric called `distance` is no longer guessed**: it may be how far an agent got.
   It is drawn as *highest*, not best, until `modes:` says it. `edit_distance`, `cosine_distance` and
   the like are still better when lower, and `win_loss_ratio` when higher.

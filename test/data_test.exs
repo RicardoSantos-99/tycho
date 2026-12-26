@@ -258,6 +258,18 @@ defmodule Tycho.DataTest do
     assert detail =~ "(row 17: 90.0 at step 40,"
   end
 
+  test "a target far from the scale a network starts at" do
+    {x, _} = Nx.Random.normal(Nx.Random.key(3), shape: {300, 3})
+    y = x[[.., 0]]
+    told = fn y -> x |> Data.check(y, task: :regression) |> find("target_scale") end
+    assert %{level: "info", detail: detail} = told.(Nx.add(0.975, Nx.multiply(y, 0.015)))
+    assert detail =~ "It is 0.97"
+    assert told.(Nx.multiply(y, 20_000))
+    assert told.(Nx.add(y, 2_000))
+    refute told.(y)
+    refute told.(Nx.add(Nx.multiply(y, 5), 20))
+  end
+
   test "how far a target is far goes with the rows, and one huge value is no drift" do
     {y, key} = Nx.Random.normal(Nx.Random.key(4), shape: {10_000})
     x = Nx.iota({10_000, 1})

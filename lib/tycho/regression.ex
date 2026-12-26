@@ -41,6 +41,8 @@ defmodule Tycho.Regression do
       `Tycho.Slices`, which finds where the errors are large, this is about their sign;
     * `funnel`: the error grows with the prediction, 2.5 times from its lowest third to its
       highest;
+    * `larger_where`: the error is 2.5 times larger, or more, in a part of the examples (by a
+      feature, or by the prediction some other way) than in the others, whatever its sign;
     * `few_hold_it`: 1% of the examples have 40% of the squared error;
     * `at_the_cap`: many targets are exactly the largest (or the smallest) value, as when all
       above a limit is written down as the limit, and have much more than their share of the
@@ -54,12 +56,13 @@ defmodule Tycho.Regression do
     * `no_better`: an R² under 0.05: always saying the average would do as well, or almost (as
       `info`, when it is better by more than chance or there are too few examples to tell);
     * `yes_or_no`: the targets are only 0 and 1. They look like labels, and `funnel`,
-      `few_hold_it`, `at_the_cap` and `below_zero` are not looked for;
-    * `sound`: none of these, or (as `info`) too few examples, under 50, to look for patterns.
+      `larger_where`, `few_hold_it`, `at_the_cap` and `below_zero` are not looked for;
+    * `sound`: none of these, or (as `info`) too few examples, under 50, to look for patterns, or
+      an R² under 0.3.
 
   Of a model with several outputs, each finding starts with the one it is about ("Output 5: ...").
 
-  `bias`, the patterns and `funnel` also have to be more than chance would do with this many
+  `bias`, the patterns, `funnel` and `larger_where` also have to be more than chance would do with this many
   examples. While it trains, they are reported to `Tycho.Diagnosis` from the third epoch on:
   before that every model is off.
 
@@ -265,7 +268,21 @@ defmodule Tycho.Regression do
   defp transform(t, nil), do: t
 
   defp transform(t, fun) when is_function(fun, 1) do
-    out = fun.(t)
+    out =
+      try do
+        fun.(t)
+      rescue
+        e in ArgumentError ->
+          reraise ArgumentError,
+                  [
+                    message:
+                      "inverse: raised with the #{Nx.size(t)} values of one output, a tensor of shape " <>
+                        "#{inspect(Nx.shape(t))}: #{Exception.message(e)}. With several numbers a " <>
+                        "row it is given those of the one looked at (output:), so it takes the " <>
+                        "mean and the deviation of that one: mean[0], and not the mean of each"
+                  ],
+                  __STACKTRACE__
+      end
 
     unless is_struct(out, Nx.Tensor) and Nx.shape(out) == Nx.shape(t),
       do:

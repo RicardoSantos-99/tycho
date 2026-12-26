@@ -2142,6 +2142,7 @@ defmodule Tycho.Data do
       &code_findings/1,
       &far_findings/1,
       &scale_findings/1,
+      &target_scale_findings/1,
       &constant_findings/1,
       &same_column_findings/1,
       &wide_findings/1,
@@ -2981,6 +2982,28 @@ defmodule Tycho.Data do
   end
 
   defp scale_findings(_), do: []
+
+  # The layers start with answers near 0 and about 1 apart: a target that is nowhere near that
+  # is learned slowly, and its loss (tiny, or huge) hides it.
+  defp target_scale_findings(%{target: %{train: %{std: std, mean: mean}} = target})
+       when is_number(std) and is_number(mean) and std > 0 and not is_map_key(target, :several) do
+    if std < 0.1 or std > 100 or abs(mean) > 10 * std,
+      do: [
+        finding(
+          "target_scale",
+          "info",
+          "The target is not on the scale a network starts at",
+          "It is #{fmt(mean)} on average, with a standard deviation of #{fmt(std)}.",
+          "A network starts with answers near 0 and about 1 apart, and may stop well short of what " <>
+            "it can learn, with a loss that looks fine. Train on the target less its mean, over its " <>
+            "standard deviation (both of the training rows), and give the panels inverse: to undo " <>
+            "it. If the training already does that, there is nothing to change."
+        )
+      ],
+      else: []
+  end
+
+  defp target_scale_findings(_), do: []
 
   defp constant_findings(%{image: nil, tokens: false, features: features}) do
     # A flag written as 1 or left blank has one value, and it says something all the same.
