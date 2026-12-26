@@ -224,7 +224,8 @@ defmodule Tycho.Examples do
   The analysis of a list of observations (oldest first, each `observe/2`'s result with
   an `:epoch`), for the examples with these labels and original indices. Returns
   `%{epochs, examples, counts, unlearned}`; `unlearned` has the classes the model has not
-  learned (it prefers another class for most of their examples), and each example is
+  learned, or only late (over the epochs, it preferred another class for most of their
+  examples), and each example is
 
       %{index, label, category, aum, forgets, learned_at, first_right, right,
         predicted, confidence, mean, variability, correctness, p, history}

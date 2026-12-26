@@ -447,6 +447,29 @@ defmodule Tycho.CalibrationTest do
     Calibration.observe(rows |> Enum.concat() |> Nx.tensor(), Enum.concat(labels), opts)
   end
 
+  test "findings: near 100%, two points off are many times the errors it says" do
+    # 99.9% sure, and right 97.5% of the time, in both answers.
+    o = observe_answers([{0, 0.999, 5000, 4875}, {1, 0.999, 5000, 4875}])
+    assert o.ece < 0.03
+    refute Enum.any?(o.findings, &(&1.id == "calibrated"))
+    f = Enum.find(o.findings, &(&1.id == "wrong_more"))
+    assert f.level == "warning"
+    assert f.detail =~ "wrong in 0.10% of the answers, and it is in 2.5%"
+    assert f.hint =~ "25 times as many errors"
+
+    # Two errors where it says one tell nothing.
+    o = observe_answers([{0, 0.998, 500, 498}, {1, 0.998, 500, 498}])
+    assert Enum.any?(o.findings, &(&1.id == "calibrated"))
+  end
+
+  test "findings: an answer it holds back on takes nothing for something else" do
+    o = observe_answers([{0, 0.7, 1000, 1000}, {1, 0.9, 1000, 900}])
+    f = Enum.find(o.findings, &(&1.id == "answer_confidence"))
+    assert f.title =~ "Less sure than it could be"
+    assert f.hint =~ "right more often there than it says"
+    refute f.hint =~ "takes some classes for others"
+  end
+
   test "findings: a rare answer far too sure, that the average hides" do
     # 71% sure of a fraud, and right one time in ten: 2% of the examples.
     o =

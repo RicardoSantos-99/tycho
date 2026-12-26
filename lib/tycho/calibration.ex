@@ -554,12 +554,13 @@ defmodule Tycho.Calibration do
         gap = gap_finding(last)
         # What is well calibrated has nothing to fix.
         sound? = match?(%{level: "good"}, gap)
+        close? = sound? or match?(%{id: "wrong_more"}, gap)
 
         [
           answers,
-          answers_off_finding(off, last, sound?),
+          answers_off_finding(off, last, close?),
           # Not at its word, then: the answers it is off on would be taken at it as well.
-          if(off == [] or not sound?, do: gap),
+          if(off == [] or not close?, do: gap),
           rising_finding(observations, sound?),
           few_finding(last),
           if(not worse?(off, last), do: temperature_finding(last, sound?))
@@ -727,7 +728,7 @@ defmodule Tycho.Calibration do
 
   defp answers_off_finding([], _, _), do: nil
 
-  defp answers_off_finding(off, last, sound?) do
+  defp answers_off_finding(off, last, close?) do
     worst = Enum.max_by(off, &abs(&1.off))
     {over, under} = Enum.split_with(off, &(&1.off > 0))
 
@@ -741,7 +742,7 @@ defmodule Tycho.Calibration do
       end)
 
     average =
-      if sound?,
+      if close?,
         do: " The average over all #{last.n} examples hides it (ECE #{num(last.ece)}).",
         else: ""
 
@@ -763,8 +764,14 @@ defmodule Tycho.Calibration do
       end,
       "It says #{each}.#{average}"
     )
-    |> Map.put(:hint, answers_off_hint(rare?))
+    |> Map.put(:hint, if(over == [], do: holds_back_hint(), else: answers_off_hint(rare?)))
   end
+
+  defp holds_back_hint,
+    do:
+      "It is right more often there than it says: harmless to the answer, and a rule that asks " <>
+        "for a sure one leaves good ones out. Read them by how often they are right. A " <>
+        "temperature does not fix it: it moves all the answers alike."
 
   defp answers_off_hint(true),
     do:
@@ -790,6 +797,15 @@ defmodule Tycho.Calibration do
 
   defp worse?(_, _), do: false
 
+  # At least twice the errors it says, and far beyond what chance would give.
+  defp wrong_more?(%{n: n, confidence: conf, accuracy: acc}) do
+    {said, made} = {n * (1 - conf), n * (1 - acc)}
+    made >= 10 and made >= 2 * said and made - said > 4 * :math.sqrt(said + 1)
+  end
+
+  defp few_pct(v),
+    do: "#{:erlang.float_to_binary(v * 100.0, decimals: if(v < 0.01, do: 2, else: 1))}%"
+
   defp gap_finding(%{ece: ece, gap: gap, confidence: conf, accuracy: acc} = last) do
     said = "It says #{pct(conf)} on average, and is right #{pct(acc)} of the time"
     chance = Map.get(last, :chance, %{ece: 0.0, ece_sd: 0.0, gap: 0.0})
@@ -800,6 +816,24 @@ defmodule Tycho.Calibration do
     in_bins? = t != 1.0 or (chance.ece_sd != nil and ece > chance.ece + 3 * chance.ece_sd)
 
     cond do
+      # 99.9% said and 97.5% right is 2 points off, and wrong 25 times as often as it says.
+      ece < 0.03 and wrong_more?(last) ->
+        times = (1 - acc) / max(1 - conf, 1 / last.n)
+
+        "wrong_more"
+        |> finding(
+          if(times >= 5, do: "warning", else: "info"),
+          "Wrong more often than it says",
+          "#{said}: by what it says it would be wrong in #{few_pct(1 - conf)} of the answers, " <>
+            "and it is in #{few_pct(1 - acc)}. On average it is close (ECE #{num(ece)}), and " <>
+            "near 100% that is not enough."
+        )
+        |> Map.put(
+          :hint,
+          "Do not read its 99.9% as one error in a thousand: a rule that lets the very sure " <>
+            "answers through would let #{round(times)} times as many errors through as it says."
+        )
+
       ece < 0.03 ->
         finding(
           "calibrated",

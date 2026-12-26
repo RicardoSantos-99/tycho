@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+* **Conclusions the panels stated and that were not true**, found by building, for each sentence, data
+  on which it is false:
+  * Health called *overfitting* a validation loss that rose while the training loss had blown up or
+    only bounced, and said of a loss that had stopped where it started that it *may have converged*;
+  * the data check called *exact copies*, and critical, the rows of whoever has nothing written (who
+    never bought, a blank form), said that a column of 1 or blank *has no information*, that a count
+    that starts at 1 was *capped*, and that a feature gave the target away for one row with the
+    totals. What a rule gets right with a feature that few rows have is said to be of those rows;
+  * Slices said *no group stands out* with all 9 examples of a class wrong, or with too few examples
+    to find anything, and that the average *held* when it went from 1.0% to 2.7%;
+  * Calibration said *well calibrated* of a model 99.9% sure and right 97.5% of the time: it is wrong
+    25 times as often as it says, and that is now said;
+  * Regression saw nothing in a feature that is one value in most rows (rain, a flag), and gave an
+    average that is off as *neither too high nor too low*;
+  * Versus said of two models that differ by little that more data *would hardly settle it*, and the
+    interval may still hold a large difference;
+  * the learning rate finder could not tell a loss that falls from the first rates, as with inputs
+    that are not scaled, from one that does not fall;
+  * Examples said of a class learned in the last epochs that it was *not learned*, Threshold gave a
+    range for other examples from the ones it was chosen on, and says now when the model orders them
+    no better than chance, and the straight cut of Embeddings is said to be a quick one: a low
+    number does not say that there is no better.
 * **A training that raised was said to be running**, for as long as the page was open. Nothing tells
   a widget that the cell stopped on an error, and Progress went on with a green *running*, its clock
   ticking and *left 0:00*; so did the recording of a training that was killed, played back. After 30 s

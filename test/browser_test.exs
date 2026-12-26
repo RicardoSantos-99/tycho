@@ -2013,6 +2013,52 @@ defmodule Tycho.BrowserTest do
     for {kind, _} <- widgets, do: Tycho.stop({:sent, kind})
   end
 
+  test "a class learned late is not one never learned, and an order that says nothing is said so",
+       %{tmp_dir: dir} do
+    widgets = [
+      examples: K.Examples.new(id: {:late, :examples}, run: "late"),
+      threshold: K.Threshold.new(id: {:late, :threshold}, run: "luck")
+    ]
+
+    first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+    # Class 2 is wrong for eight epochs and right in the last two; class 1 always wrong;
+    # and three rows of class 0 are of class 1, by what the model says.
+    y = for i <- 0..199, do: if(i < 20, do: 2, else: if(i < 40, do: 1, else: 0))
+    lucky = Nx.tensor(for i <- 0..199, do: rem(i * 37, 200) / 200)
+
+    for e <- 0..9 do
+      said =
+        for {c, i} <- Enum.with_index(y) do
+          cond do
+            i > 196 -> 1
+            c == 1 or (c == 2 and e < 8) -> 0
+            true -> c
+          end
+        end
+
+      sure = Nx.equal(Nx.new_axis(Nx.tensor(said), 1), Nx.iota({1, 3}))
+      probs = Nx.add(Nx.multiply(sure, 0.7), 0.1)
+      Tycho.Predictions.emit(probs, y, run: "late", epoch: e)
+      Tycho.Predictions.emit(lucky, Enum.map(y, &min(&1, 1)), run: "luck", epoch: e)
+
+      for run <- ~w(late luck),
+          do: Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: e})
+    end
+
+    events = collect(Map.new(widgets, fn {kind, w} -> {w.ref, kind} end))
+    last = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
+    for {kind, _} <- widgets, do: Tycho.stop({:late, kind})
+    result = browse(dir, widgets, first, last, events)
+    assert result["errors"] == [], Enum.join(result["errors"], "\n\n")
+
+    for variant <- ~w(live last) do
+      said = &result["widgets"]["#{&1}-#{variant}"]["content"]
+      assert said.(:examples) =~ "Not counted here: 1, where the model prefers another"
+      assert said.(:examples) =~ "Not counted here: 2, learned late"
+      assert said.(:threshold) =~ "no better than chance"
+    end
+  end
+
   # The page, in Chrome, as many times as needed: the widgets that ask their server for
   # something when they open (the maps of an example, a projection's history) are
   # answered here, by the widget's own server, and the page is loaded again with the
