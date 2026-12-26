@@ -251,6 +251,10 @@
   training, once done, waited over a minute. They are now written as they are (82 s became 11, and the
   report of that recording 6 s where it took 48), and with a slow disk the training waits when 256 MB
   have not been written. 0.4.0 reads these recordings too.
+* **Many rows and many classes.** With `inputs:` of 200,000 rows Health fell 18 s behind at each epoch,
+  and now 0.3 s with EXLA. `Tycho.Kino.Slices` refused the numbers of more than 50 classes, taking them for
+  amounts, though the model gave one probability for each. `Tycho.Data` says when it reads as amounts
+  whole numbers that may be those of classes.
 * **Trainings of thousands of short epochs**: with EXLA, and the rows in Nx's own backend, the panels
   predicted with the code meant for when nothing compiles. In 5,000 epochs of 5 steps with 14 panels
   open, the training took 117 s where it took 175, and `Tycho.Kino.Examples` was done 2 s after it

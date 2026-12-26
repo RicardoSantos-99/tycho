@@ -232,8 +232,7 @@ defmodule Tycho.Regression do
   # compared with the number of the class. `k` is how many numbers the model gives for each row
   # (nil: not known before it runs), of which the first is looked at when `:output` is not given.
   def one_number!(k, y, opts, who \\ "Tycho.Regression") do
-    if is_integer(k) and k > 1 and opts[:output] == nil and Nx.size(y) == Nx.axis_size(y, 0) and
-         index?(y, k) do
+    if is_integer(k) and opts[:output] == nil and index?(y, k) do
       raise ArgumentError,
             "#{who}: the model gives #{k} numbers for each row, and y has a whole number from 0 " <>
               "to #{k - 1}: the class of each row? A class is not a number to predict: see " <>
@@ -244,9 +243,14 @@ defmodule Tycho.Regression do
     :ok
   end
 
-  defp index?(y, k) do
-    whole = y |> Nx.equal(Nx.floor(y)) |> Nx.logical_and(Nx.greater_equal(y, 0))
-    whole |> Nx.logical_and(Nx.less(y, k)) |> Nx.all() |> Nx.to_number() == 1
+  @doc false
+  # Whether `y` has, for each row, one of `k` numbers from 0.
+  def index?(y, k) do
+    k > 1 and Nx.size(y) == Nx.axis_size(y, 0) and
+      (
+        whole = y |> Nx.equal(Nx.floor(y)) |> Nx.logical_and(Nx.greater_equal(y, 0))
+        whole |> Nx.logical_and(Nx.less(y, k)) |> Nx.all() |> Nx.to_number() == 1
+      )
   end
 
   defp column(t, output, what) do

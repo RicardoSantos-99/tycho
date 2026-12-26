@@ -456,6 +456,13 @@ defmodule Tycho.Data do
             Nx.size(y) == Nx.axis_size(y, 0),
           do: perhaps_amounts(labels, Nx.type(y))
         ),
+      # And 0, 1, 2... up to 999, read as amounts: perhaps they are the numbers of classes.
+      numbered:
+        if(
+          targets != nil and opts[:task] != :regression and Nx.size(y) == Nx.axis_size(y, 0) and
+            not Nx.Type.float?(Nx.type(y)),
+          do: perhaps_classes(targets)
+        ),
       # Names given to the classes, and labels that are NaN.
       named: if(named?, do: length(opts[:classes])),
       unlabeled:
@@ -721,6 +728,17 @@ defmodule Tycho.Data do
       if Nx.Type.float?(type) or low not in 0..1,
         do: %{count: length(values), low: low, high: high}
     end
+  end
+
+  # Whole numbers from 0 or 1 with hardly a gap.
+  defp perhaps_classes([]), do: nil
+
+  defp perhaps_classes(values) do
+    {low, high} = Enum.min_max(values)
+    count = values |> Enum.uniq() |> length()
+
+    if low >= 0 and low <= 1 and count >= 0.9 * (high - low + 1),
+      do: %{count: count, low: round(low), high: round(high)}
   end
 
   # Classes of which some are NaN: nil for those. Nil when they are not classes, or none is.
@@ -2286,6 +2304,7 @@ defmodule Tycho.Data do
       &code_findings/1,
       &far_findings/1,
       &scale_findings/1,
+      &read_as_amounts_findings/1,
       &target_scale_findings/1,
       &constant_findings/1,
       &same_column_findings/1,
@@ -3247,6 +3266,20 @@ defmodule Tycho.Data do
   end
 
   defp scale_findings(_), do: []
+
+  defp read_as_amounts_findings(%{numbered: %{count: count, low: low, high: high}}),
+    do: [
+      finding(
+        "read_as_amounts",
+        "info",
+        "The answers are read as amounts",
+        "y holds #{count} different whole numbers, from #{low} to #{high}.",
+        "If each is the number of a class, say it with task: :classification: what is said of " <>
+          "the target here is of amounts, and classes have checks of their own."
+      )
+    ]
+
+  defp read_as_amounts_findings(_), do: []
 
   # The layers start with answers near 0 and about 1 apart: a target that is nowhere near that
   # is learned slowly, and its loss (tiny, or huge) hides it.

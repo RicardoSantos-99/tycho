@@ -370,6 +370,18 @@ defmodule Tycho.DataTest do
     refute find(Data.check(x, Nx.tensor(rooms), classes: ~w(a b c d e)), "imbalance").hint =~ said
   end
 
+  test "says that whole numbers from 0 with no gap may be the numbers of classes" do
+    x = Nx.iota({400, 2}, type: :f32)
+    y = Nx.tensor(for i <- 0..399, do: rem(i * 7, 100))
+    found = find(Data.check(x, y), "read_as_amounts")
+    assert found.detail =~ "100 different whole numbers, from 0 to 99"
+    assert found.hint =~ "task: :classification"
+    refute find(Data.check(x, y, task: :regression), "read_as_amounts")
+    refute find(Data.check(x, y, task: :classification), "read_as_amounts")
+    refute find(Data.check(x, Nx.multiply(y, 3)), "read_as_amounts")
+    refute find(Data.check(x, Nx.as_type(y, :f32)), "read_as_amounts")
+  end
+
   test "equal rows with targets out of step" do
     :rand.seed(:exsss, {1, 2, 3})
     # 400 wines, each in two rows, with a price that the columns tell or not.

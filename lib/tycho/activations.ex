@@ -25,8 +25,26 @@ defmodule Tycho.Activations do
   `dead` and `saturated` the indices of those units, `broken` the first output that is no
   number (`:nan`, `:infinity`), or `nil`.
   """
-  def summarize(topology, params, x),
-    do: summarize(topology.layers, &Topology.forward(topology, params, &1), x, @batch)
+  def summarize(topology, params, x) do
+    params = if Inputs.rows(x) > @batch, do: elsewhere(params), else: params
+    summarize(topology.layers, &Topology.forward(topology, params, &1), x, @batch)
+  end
+
+  # The weights come in plain Elixir, whose products take 15 s where those of EXLA take 0.4 (on
+  # 200,000 rows): of more than a batch, on the backend in use. That of the weights leads.
+  defp elsewhere(params) do
+    case Nx.default_backend() do
+      {Nx.BinaryBackend, _} -> params
+      backend -> copied(params, backend)
+    end
+  end
+
+  defp copied(%Nx.Tensor{} = t, backend), do: Nx.backend_copy(t, backend)
+
+  defp copied(%{} = map, backend) when not is_struct(map),
+    do: Map.new(map, fn {k, v} -> {k, copied(v, backend)} end)
+
+  defp copied(other, _backend), do: other
 
   defp summarize(layers, forward, x, size) do
     rows = Inputs.rows(x)

@@ -2386,12 +2386,20 @@ defmodule Tycho.Slices do
   end
 
   @doc false
-  # Ratings from 1 to 5 look like classes, but not to a model that gives one number.
+  # Ratings from 1 to 5 look like classes, but not to a model that gives one number. And the
+  # whole numbers of a thousand classes look like amounts, but not to one that gives a thousand.
   def task_of(opts, model, x, y) do
-    if Keyword.get(opts, :task, :auto) == :auto and opts[:classes] == nil and
-         Tycho.Predict.number?(model, x, y),
-       do: Keyword.put(opts, :task, :regression),
-       else: opts
+    cond do
+      Keyword.get(opts, :task, :auto) != :auto or opts[:classes] != nil -> opts
+      Tycho.Predict.number?(model, x, y) -> Keyword.put(opts, :task, :regression)
+      opts[:output] == nil and one_of?(model, x, y) -> Keyword.put(opts, :task, :classification)
+      true -> opts
+    end
+  end
+
+  defp one_of?(model, x, y) do
+    k = Tycho.Predict.outputs(model, x)
+    is_integer(k) and Tycho.Regression.index?(y, k)
   end
 
   @doc false

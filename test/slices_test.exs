@@ -1248,4 +1248,15 @@ defmodule Tycho.Kino.SlicesTest do
     r = Tycho.Slices.from_errors(errors, Nx.tensor(x), features: ["from_b", "age"])
     assert [%{id: "even", level: "good"}] = r.findings
   end
+
+  test "a thousand classes are classes, for a model that gives a number for each" do
+    model = Axon.input("x", shape: {nil, 4}) |> Axon.dense(60, activation: :softmax)
+    x = Nx.iota({240, 4}, type: :f32)
+    y = Nx.tensor(for i <- 0..239, do: rem(i, 60))
+    {setup, _} = Tycho.Slices.prepare!(model, x, y, [], "Tycho.Slices")
+    assert setup.task == :classification
+    # Not when it is asked for as a number.
+    {setup, _} = Tycho.Slices.prepare!(model, x, y, [output: 0], "Tycho.Slices")
+    assert setup.task == :regression
+  end
 end
