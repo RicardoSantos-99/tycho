@@ -2443,8 +2443,8 @@ defmodule Tycho.Data do
         "info",
         "As many columns as rows, or more",
         "#{length(features)} columns for #{n} rows: even a linear model can fit any labels " <>
-          "here, random ones included#{if equal?, do: " (but in rows that are equal)"}, so a " <>
-          "perfect training score says nothing.",
+          "here, random ones included#{if equal?, do: " (but in rows that are equal)"}, unless " <>
+          "the columns repeat each other, so a perfect training score says nothing.",
         "Judge it only on rows it has not seen, start from a small model with strong " <>
           "regularization (weight decay, dropout, stopping early), and compare over several " <>
           "seeds: here they move the score a lot."
@@ -2730,8 +2730,16 @@ defmodule Tycho.Data do
   # The chi-squared test of two rows of counts with the same shares: how often chance alone
   # does this much.
   defp chance(train, test, n, m, vary \\ 1.0) do
-    cells = train |> Enum.zip(test) |> Enum.filter(fn {a, b} -> a + b > 0 end)
-    df = length(cells) - 1
+    # The test is of counts that are not tiny: the rarest classes count together until chance
+    # would bring five of them to the smaller set.
+    cells =
+      train
+      |> Enum.zip(test)
+      |> Enum.filter(fn {a, b} -> a + b > 0 end)
+      |> Enum.sort_by(fn {a, b} -> a + b end)
+      |> together(5 * (n + m) / min(n, m))
+
+    df = max(1, length(cells) - 1)
 
     chi2 =
       cells
@@ -2743,6 +2751,11 @@ defmodule Tycho.Data do
 
     Tycho.Seeds.chi2_tail(chi2 / vary, df)
   end
+
+  defp together([{a, b}, {c, d} | rest], least) when a + b < least,
+    do: [{a + c, b + d} | rest] |> Enum.sort_by(fn {a, b} -> a + b end) |> together(least)
+
+  defp together(cells, _least), do: cells
 
   defp duplicate_findings(%{duplicates: %{rows: k, by_chance: true}, rows: n}) when k > 0 do
     [
@@ -2821,7 +2834,7 @@ defmodule Tycho.Data do
       if(length(drift) > 3, do: "…", else: ".")
   end
 
-  defp code_findings(%{image: nil, features: features, rows: n}) do
+  defp code_findings(%{image: nil, features: features, rows: n, sampled: sampled}) do
     case Enum.filter(features, & &1.code) do
       [] ->
         []
@@ -2832,7 +2845,8 @@ defmodule Tycho.Data do
           |> Enum.take(3)
           |> Enum.map_join("; ", fn %{name: name, code: c} ->
             "#{name} is #{plain(c.value)} in #{count(c.rows, "row")} (#{pct(c.rows, n)}), and " <>
-              "no other value is #{if(c.value < c.next, do: "below", else: "above")} #{plain(c.next)}"
+              "no other value#{if sampled < n, do: " of the #{sampled} rows sampled"} is " <>
+              "#{if(c.value < c.next, do: "below", else: "above")} #{plain(c.next)}"
           end)
 
         more = length(coded) - 3

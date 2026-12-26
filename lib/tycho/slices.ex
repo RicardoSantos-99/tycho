@@ -1100,10 +1100,45 @@ defmodule Tycho.Slices do
         groups: stats,
         uncertainty:
           for({g, s} <- Enum.zip(groupings, stats), do: group_uncertainty(g, s, errs, scale)),
+        outside: outside(errs, setup),
         alike: if(setup[:units] == nil, do: Tycho.Alike.blocks(errors, groupings))
       }
     end
   end
+
+  # A slice is at most half of the examples. When it is more than half that is served badly, what
+  # shows is one condition that is served well: the one with the most of the error outside of it,
+  # when what is outside is as bad as a slice has to be.
+  defp outside(errs, %{candidates: [_ | _]} = setup) do
+    scale = scale(errs, setup, setup.search.rows)
+    %{n: n, mu: mu, typical: typical} = scale
+    bound = bound(%{setup | confirm: nil})
+
+    with true <- scale.sigma > 0,
+         [_ | _] = wide <-
+           for(
+             c <- setup.candidates,
+             k = length(c.rows),
+             left = n - k,
+             left * 2 > n,
+             inside = c.rows |> Enum.map(&elem(errs, &1)) |> Enum.sum(),
+             error = (mu * n - inside) / left,
+             error - mu >= 0.25 * typical and (not setup.rate? or error - mu >= 0.02),
+             do: %{text: c.text, member: c.member, inside: [k, inside / k], rest: [left, error]}
+           ),
+         best = Enum.max_by(wide, fn %{rest: [left, error]} -> left * (error - mu) end),
+         [left, error] = best.rest,
+         rows = fn ->
+           for i <- setup.search.rows, not elem(best.member, i), do: {i, elem(errs, i)}
+         end,
+         true <- z(left, error, rows, scale) >= bound do
+      Map.delete(best, :member)
+    else
+      _ -> nil
+    end
+  end
+
+  defp outside(_, _), do: nil
 
   defp group_uncertainty(_g, stats, _errs, %{units: nil} = scale) do
     for s <- stats do
@@ -1877,6 +1912,20 @@ defmodule Tycho.Slices do
 
   defp alike_text(_, _), do: ""
 
+  defp even_finding(%{outside: %{inside: [k, good], rest: [left, bad]} = o}, setup) do
+    %{
+      id: "outside",
+      level: if(good == 0 or bad / good >= 2, do: "warning", else: "info"),
+      title: "Most of the examples are served worse than those where #{o.text}",
+      detail:
+        "#{setup.metric} #{value(setup, bad)} in the #{left} examples outside of it, against " <>
+          "#{value(setup, good)} in the #{k} where #{o.text}.",
+      hint:
+        "Look at what the others have that these do not: a source, a kind of example, a feature " <>
+          "the model cannot use there."
+    }
+  end
+
   defp even_finding(last, setup) do
     # A slice holds at least min_size of the examples, and at most half of them.
     none? = setup.searched and setup.candidates == []
@@ -1895,7 +1944,7 @@ defmodule Tycho.Slices do
       level: if(few? or none? or short? or unsure, do: "info", else: "good"),
       title: "No group stands out",
       detail:
-        "No group given is served much worse than the average#{searched} " <>
+        "No group given is served much worse than the average (by a quarter of it or more)#{searched} " <>
           "(#{setup.metric} #{value(setup, last.error)} overall), beyond what chance does." <>
           if(unsure,
             do:
@@ -1920,7 +1969,8 @@ defmodule Tycho.Slices do
                 "and a part of x with fewer may be served badly."
 
             setup.searched ->
-              " Conditions of fewer than #{setup.min_size} examples were not searched (min_size:)."
+              " Conditions of fewer than #{setup.min_size} examples were not searched (min_size:), " <>
+                "and those of more than half of them only one by one."
 
             true ->
               ""

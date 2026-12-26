@@ -1128,4 +1128,28 @@ defmodule Tycho.Kino.SlicesTest do
     r = Tycho.Slices.find(p, Nx.remainder(Nx.iota({23}), 2), x)
     assert [%{id: "not_finite", level: "critical", detail: "1 of 23 are" <> _}] = r.findings
   end
+
+  test "more than half of the examples served badly is told, though no slice is that large" do
+    :rand.seed(:exsss, {1, 2, 3})
+
+    make = fn bad ->
+      Enum.unzip(
+        for _ <- 1..3000 do
+          h = if :rand.uniform() < 0.55, do: 1.0, else: 0.0
+          p = if h == 1.0, do: bad, else: 0.03
+          {[h, :rand.normal()], if(:rand.uniform() < p, do: 1.0, else: 0.0)}
+        end
+      )
+    end
+
+    {x, errors} = make.(0.3)
+    r = Tycho.Slices.from_errors(errors, Nx.tensor(x), features: ["from_b", "age"])
+    assert [%{id: "outside", level: "warning", title: title, detail: detail}] = r.findings
+    assert title == "Most of the examples are served worse than those where not from_b"
+    assert detail =~ ~r/error rate [\d.]+% in the 1\d{3} examples outside of it/
+
+    {x, errors} = make.(0.03)
+    r = Tycho.Slices.from_errors(errors, Nx.tensor(x), features: ["from_b", "age"])
+    assert [%{id: "even", level: "good"}] = r.findings
+  end
 end

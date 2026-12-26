@@ -1413,4 +1413,31 @@ defmodule Tycho.DataLabelsTest do
       end
     end
   end
+
+  test "a random split of rare classes is not another share of them" do
+    :rand.seed(:exsss, {5, 6, 7})
+
+    # Ten classes of a few rows each in thousands, and ten common ones.
+    draw = fn n ->
+      Nx.tensor(
+        for _ <- 1..n do
+          if :rand.uniform() < 0.003, do: 9 + :rand.uniform(10), else: :rand.uniform(10) - 1
+        end
+      )
+    end
+
+    x = fn n -> Nx.tensor(for _ <- 1..n, do: [:rand.normal(), :rand.normal()]) end
+    ids = fn r -> Enum.map(r.findings, & &1.id) end
+
+    told =
+      for _ <- 1..30,
+          "class_shift" in ids.(Data.check(x.(2000), draw.(2000), test: {x.(100), draw.(100)})),
+          do: 1
+
+    assert length(told) <= 1
+
+    # A test set of three of the classes is.
+    y = Nx.remainder(Nx.iota({100}), 3)
+    assert "class_shift" in ids.(Data.check(x.(2000), draw.(2000), test: {x.(100), y}))
+  end
 end

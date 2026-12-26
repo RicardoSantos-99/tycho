@@ -37,6 +37,11 @@
   * Versus counted groups with the same errors as won, by the last bit of a sum of several runs, called
     *the same* two models that only err the same, and with fewer than 6 groups promised that more
     runs would show a difference;
+  * Slices said *no group stands out* when what is served badly is more than half of the examples, as
+    a slice is at most half. It now tells of the condition where the others are not;
+  * the Data check found another share of the classes in random splits, when some classes are very
+    rare; and its page called copies, or mislabeled, the equal rows of whom nothing is known, and a
+    cap a mass at zero;
   * Calibration said *well calibrated* with 50 of 2000 answers told at 75% and right 10% of the time.
     It names that place now, as the average hides it;
   * Versus said of two models that differ by little that more data *would hardly settle it*, and the
