@@ -16,7 +16,7 @@ defmodule Tycho.Health do
   | `stuck_averages` | critical | a batch norm learns and its averages (`"mean"`, `"var"`) are still those it started with: Axon loses them in a model with a connection that skips layers, and the model answers wrong outside training |
   | `spikes`      | warning  | the loss jumps far above its recent values, again and again (3 times in 500 readings) |
   | `noisy`       | warning  | the loss bounces a lot over 60 readings and is not going down, in them or since the last epoch (and is not yet near 0); `info` once less than half of it is left |
-  | `overfitting` | warning  | 3+ epochs after its best, the validation loss is over 2% worse while that of training improved, and by more than the choice of the rows explains |
+  | `overfitting` | warning  | 3+ epochs after its best, the validation loss is over 2% worse while that of training went on falling (2% under its lowest up to then), and by more than the choice of the rows explains |
   | `apart`       | warning  | the validation loss is over 1.5 times that of training in each of the first three epochs: other data, or a model that answers otherwise in evaluation |
   | `validation_up` | info   | the same, but with so few validation rows that their choice may explain it |
   | `dead`        | warning  | half or more of a ReLU layer outputs zero for every input (20 rows of them at least) |
@@ -1326,10 +1326,16 @@ defmodule Tycho.Health do
 
   # Below the epoch after the best one too: when the best is the first epoch, its loss is the
   # mean of steps that had learned nothing, or that had blown up, and to come down from there
-  # is not to fit the training rows more and more. Nor is a loss no lower than at the start.
+  # is not to fit the training rows more and more. Nor is a loss no lower than at the start, or
+  # one that came down in the epoch after it and then stayed (a dead network after a loss that
+  # blew up), or one that only bounces: it has to be lower than it ever was up to the second epoch
+  # after the best, by as much as the validation has to rise.
   defp still_falling?(state, rows, best, now) do
-    {_, next, _} = Enum.find(rows, fn {e, _, _} -> e > best end)
-    (not is_number(next) or now < next) and not no_lower?(state, now)
+    {before, later} = Enum.split_while(rows, fn {e, _, _} -> e <= best end)
+    least = for({_, t, _} <- before ++ Enum.take(later, 2), is_number(t), do: t) |> Enum.min()
+    margin = if signed?(state), do: 0.005, else: 0.02
+
+    least - now > margin * abs(least) and not no_lower?(state, now)
   end
 
   # Is it still at, or back to, the loss of the first batch, before any update?

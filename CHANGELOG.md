@@ -37,6 +37,11 @@
   * Versus counted groups with the same errors as won, by the last bit of a sum of several runs, called
     *the same* two models that only err the same, and with fewer than 6 groups promised that more
     runs would show a difference;
+  * Health called *overfitting*, with a training loss that *kept falling*, networks that had died
+    with too high a learning rate: their loss blew up, came down and stayed. The training loss now
+    has to go under its lowest up to the second epoch after the best one, by 2%;
+  * the Data check gave as the reason of equal rows *so few different values*, of columns that had
+    thousands: what makes them is that the values repeat together;
   * Slices said *no group stands out* when what is served badly is more than half of the examples, as
     a slice is at most half. It now tells of the condition where the others are not;
   * the Data check found another share of the classes in random splits, when some classes are very

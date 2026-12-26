@@ -34,7 +34,7 @@ defmodule Tycho.Data do
       average: a blood pressure of 0. That one is a note, as it may be a real 0, and one that
       the others come closer to (no garage, no income) is not told;
     * **duplicates**: identical rows in the training set, and those whose labels
-      disagree (in a table whose columns have so few different values that chance alone makes
+      disagree (in a table whose values repeat, and go together, so much that chance alone makes
       equal rows, that is said, and they are not called copies); with `:text`, different texts that became the same ids are told apart from
       copies;
     * **leakage**: test rows identical to a training row (more than chance makes, in a table
@@ -1785,7 +1785,7 @@ defmodule Tycho.Data do
       do: %{rows: rows, kinds: length(enough), most: Enum.max(enough)}
   end
 
-  # Would as many equal rows come up by themselves, in a table with so few different values?
+  # Would as many equal rows come up by themselves, in a table whose values repeat like this?
   # (What `alike/3` says is low: in eight real tables where no row is a copy, it explains from
   # 22 to 80% of them, and by the rows it asks about, down to 13%. So ten times that, and what
   # a count of them varies: where 0.5 are expected, one pair is no copy. The square root of a
@@ -2245,7 +2245,7 @@ defmodule Tycho.Data do
   defp finding(id, level, title, detail, hint),
     do: %{id: id, level: level, title: title, detail: detail, hint: hint}
 
-  @few_values "With so few different values in its columns, chance alone makes equal rows. "
+  @few_values "Its values repeat, and go together, so much that chance alone makes equal rows. "
 
   defp leakage_findings(%{leakage: %{rows: k, by_chance: true}, test_rows: t}) when k > 0 do
     [
@@ -2524,7 +2524,7 @@ defmodule Tycho.Data do
         "info",
         "Identical rows with different labels",
         "#{count(k, "group")} of identical training rows #{if k == 1, do: "does", else: "do"} not agree on their label.",
-        "With so few different values in its columns, different cases look the same here: what tells them apart is not in x. No model can get all of them right, and its probability for them should say how often each label comes."
+        "Its values repeat, and go together, so much that different cases look the same here: what tells them apart is not in x. No model can get all of them right, and its probability for them should say how often each label comes."
       )
     ]
   end

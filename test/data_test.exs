@@ -125,7 +125,7 @@ defmodule Tycho.DataTest do
 
     for id <- ~w(leakage duplicates conflicting) do
       assert %{level: "info"} = f = find(r, id)
-      assert f.hint =~ "With so few different values"
+      assert f.hint =~ "Its values repeat, and go together"
     end
 
     assert find(r, "leakage").title == "Test rows equal to a training one"

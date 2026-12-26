@@ -556,6 +556,20 @@ defmodule Tycho.HealthTest do
     bounces = [{20.9, 14.0}, {16.6, 12.0}, {13.9, 7.3}, {9.0, 9.0}, {13.1, 11.0}, {12.2, 10.4}]
     assert ids(run.(121.0, bounces)) == []
 
+    # Nor does one that blew up in the first epoch, came down in the second and died there.
+    died = [
+      {5.63, 0.4271},
+      {0.5088, 0.4404},
+      {0.4364, 0.4415},
+      {0.4565, 0.4443},
+      {0.4388, 0.4459},
+      {0.4392, 0.4472},
+      {0.4395, 0.4480},
+      {0.4397, 0.4486}
+    ]
+
+    refute "overfitting" in ids(run.(0.58, died))
+
     # And one that learns the rows by heart from its first epoch on does overfit.
     learns = for e <- 0..6, do: {0.6 * 0.7 ** e, 0.5 + 0.05 * e}
     assert ids(run.(0.7, learns)) == ["overfitting"]
