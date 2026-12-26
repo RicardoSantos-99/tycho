@@ -305,6 +305,12 @@ defmodule Tycho.CalibrationTest do
     f = saying(given, 3, 0.8) |> Calibration.observe(labels) |> find.("never_answered")
     assert f.title == "Never its answer: class 2"
     assert f.detail =~ "15 examples (15.0%) are of this class"
+    assert f.hint =~ "too few of them in training"
+
+    # As common as the others: not for being rare.
+    even = for c <- 0..2, _ <- 1..40, do: c
+    evened = Enum.map(even, &min(&1, 1)) |> saying(3, 0.8) |> Calibration.observe(even)
+    assert find.(evened, "never_answered").hint =~ "Not all of them are rare here"
     assert f.detail =~ "81.0%, and always saying class 0 would be right 60.0% of the time"
 
     # Fewer than 10 examples of it are no surprise.

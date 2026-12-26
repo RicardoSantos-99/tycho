@@ -262,6 +262,21 @@ defmodule Tycho.SlicesTest do
     assert always.id == "served_worst" and always.title =~ "Served worst by region: 7"
   end
 
+  test "a measure given for each row is cut at its quartiles, and names stay names" do
+    x = Nx.iota({200, 1}, type: :f32)
+    errors = for i <- 0..199, do: if(i < 50, do: 1, else: 0)
+    of = &hd(Slices.from_errors(errors, x, by: [&1], discover: false).groupings)
+
+    light = for i <- 0..199, do: if(i == 7, do: nil, else: i / 200 + 0.001)
+    g = of.({"brightness", light})
+    assert length(g.labels) == 4 and Enum.sum(g.counts) == 199
+    assert hd(g.labels) =~ ~r/^brightness < /
+
+    # Whole numbers may be names (a shop, a person), and so may a few versions.
+    assert length(of.({"shop", Enum.map(0..199, &div(&1, 2))}).labels) == 100
+    assert length(of.({"version", Enum.map(0..199, &(1 + rem(&1, 3) / 10))}).labels) == 3
+  end
+
   test "groups given: features by quartile, by value or by cuts, labels, functions" do
     x = Nx.tensor(for i <- 0..99, do: [i * 1.0, rem(i, 2) * 1.0])
     y = Nx.tensor(for i <- 0..99, do: rem(i, 3))

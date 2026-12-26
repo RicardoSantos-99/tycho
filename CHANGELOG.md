@@ -28,6 +28,10 @@
     look (rows out of step with their answers, a validation prepared in another way);
   * Calibration tells two classes of several taken one for the other, where it advised more training;
   * Slices said that a group *got worse while the average improved* when it went from 74.0% to 73.6%;
+  * a measure of each row given to Slices as a group (`by: [{"brightness", values}]`) is cut at its
+    quartiles, where each value was a group of its own;
+  * Calibration put a class it never answers down to too few examples of it in training when it is as
+    common as the others;
   * Slices said *no group stands out* with all 9 examples of a class wrong, or with too few examples
     to find anything, and that the average *held* when it went from 1.0% to 2.7%;
   * Calibration said *well calibrated* of a model 99.9% sure and right 97.5% of the time: it is wrong

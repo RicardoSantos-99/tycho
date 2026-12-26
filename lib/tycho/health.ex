@@ -1158,7 +1158,7 @@ defmodule Tycho.Health do
 
   defp one_class_hint(_, _),
     do:
-      "Look at what it answers for the rare classes (Tycho.Kino.Confusion). If it hardly finds them: train longer or with another learning rate, then give them a weight in the loss or resample. The probabilities may already tell them apart, and then another threshold is enough (Tycho.Kino.Threshold)."
+      "Look at what it answers for the rare classes (Tycho.Kino.Confusion). If it hardly finds them: train longer or with another learning rate, then give them a weight in the loss or resample. The probabilities may already tell them apart, and then another threshold is enough (Tycho.Kino.Threshold). If no class is rare, it has learned little that serves here: see that each row goes with its own answer (x and y shuffled apart?)."
 
   # Almost all of the loss it started with is gone.
   defp learned?(state, loss) do

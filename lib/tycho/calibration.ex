@@ -675,8 +675,16 @@ defmodule Tycho.Calibration do
         )
         |> Map.put(
           :hint,
-          "Usually too few of them in training: a weight in the loss, resampling, or more " <>
-            "training. It trades errors: more of the common classes will be wrong."
+          if(Enum.all?(never, &(&1.examples * length(answers) < 0.8 * n)),
+            do:
+              "Usually too few of them in training: a weight in the loss, resampling, or more " <>
+                "training. It trades errors: more of the common classes will be wrong.",
+            else:
+              "Not all of them are rare here. If they are in training too: train longer or with " <>
+                "another learning rate, and see that each batch mixes the classes (rows in the " <>
+                "order of the class make it forget the ones before). If they are not, a weight " <>
+                "in the loss or resampling."
+          )
         )
 
       accuracy <= base ->

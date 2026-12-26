@@ -45,7 +45,9 @@ defmodule Tycho.Slices do
     * `{:feature, f}`: by quartile of a feature (`f` its index, or its name in
       `:features`), or by value when it has 8 values or fewer;
     * `{:feature, f, cuts}`: by the ranges between the given cut points;
-    * `{name, labels}`: a group label per row of `x` (a list or a tensor);
+    * `{name, labels}`: a group label per row of `x` (a list or a tensor); a measure of each row
+      (more than 50 different numbers, not all whole: the brightness of a photo) is cut at its
+      quartiles;
     * `{name, fun}`: `fun.(row)` gives the group of a row (its values, as a list);
     * `:length` and `{:word, "not"}`: with `:text`, by how many words it has, and by whether
       it has that one (or any of a list, `{:word, ["not", "never", "n't"]}`).
@@ -587,8 +589,19 @@ defmodule Tycho.Slices do
 
   defp from_labels(name, labels) do
     distinct = labels |> Enum.reject(&is_nil/1) |> Enum.uniq() |> Enum.sort()
-    index = distinct |> Enum.with_index() |> Map.new()
-    finish(name, name, Enum.map(distinct, &label_text/1), Enum.map(labels, &index[&1]))
+
+    if measure?(distinct) do
+      by_values(name, name, labels, nil)
+    else
+      index = distinct |> Enum.with_index() |> Map.new()
+      finish(name, name, Enum.map(distinct, &label_text/1), Enum.map(labels, &index[&1]))
+    end
+  end
+
+  # A number of each row, and not the name of a group: nearly every row has its own.
+  defp measure?(distinct) do
+    length(distinct) > 50 and Enum.all?(distinct, &is_number/1) and
+      Enum.any?(distinct, &(is_float(&1) and &1 != trunc(&1)))
   end
 
   defp label_text(v) when is_float(v) and v == trunc(v), do: Integer.to_string(trunc(v))
