@@ -1001,6 +1001,9 @@ defmodule Tycho.Versus do
           if(r.runs, do: "runs of each, or rows", else: "rows") <>
           " of the same groups would not show it."
 
+      few?(overall) ->
+        "How much more data it takes cannot be told either: look at those few examples first."
+
       times > 100 ->
         "The difference seen is so small that, if it is the real one, it would take over 100 " <>
           "times as much data to show. A larger one, either way, is still possible: the " <>
