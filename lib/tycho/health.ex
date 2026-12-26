@@ -109,6 +109,7 @@ defmodule Tycho.Health do
       group: Keyword.get(opts, :group, :auto),
       # The layers with a ReLU, `fn params, x -> one summary each end`, and the rows.
       relus: nil,
+      watched?: opts[:model] != nil and opts[:inputs] != nil,
       samples: nil,
       rows: nil,
       window: [],
@@ -221,6 +222,23 @@ defmodule Tycho.Health do
     state.alerts
     |> Map.values()
     |> Enum.sort_by(&{not &1.active, @levels[&1.level], &1.order})
+  end
+
+  @doc false
+  # What nothing sent so far lets it see, in words: "no problems" is not said of it.
+  def not_looked(%{epochs: []}), do: []
+
+  def not_looked(state) do
+    [
+      if(not Enum.any?(state.epochs, fn {_, _, v} -> v != nil end),
+        do: "overfitting (no validation loss came)"
+      ),
+      if(state.grad_first == %{},
+        do: "gradients that explode or vanish (no gradients came)"
+      ),
+      if(not state.watched?, do: "dead neurons (they take model: and inputs:)")
+    ]
+    |> Enum.reject(&is_nil/1)
   end
 
   defp where(%{type: :step} = m),

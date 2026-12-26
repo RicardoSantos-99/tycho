@@ -16,6 +16,26 @@ defmodule Tycho.HealthTest do
 
   defp ids(state), do: state |> Health.alerts() |> Enum.filter(& &1.active) |> Enum.map(& &1.id)
 
+  test "what nothing sent lets it see is told" do
+    h = Tycho.Health.new()
+    assert Tycho.Health.not_looked(h) == []
+    h = Tycho.Health.observe(h, %{"loss" => 0.5}, %{type: :epoch, epoch: 0})
+
+    assert [
+             "overfitting (no validation loss came)",
+             "gradients that explode or vanish (no gradients came)",
+             "dead neurons" <> _
+           ] = Tycho.Health.not_looked(h)
+
+    h =
+      Tycho.Health.observe(h, %{"loss" => 0.4, "validation_loss" => 0.5}, %{
+        type: :epoch,
+        epoch: 1
+      })
+
+    refute Enum.any?(Tycho.Health.not_looked(h), &(&1 =~ "overfitting"))
+  end
+
   test "a healthy decreasing loss raises nothing" do
     s = Health.new() |> steps(for i <- 1..100, do: 1.0 / i + 0.01 * :math.sin(i))
     assert ids(s) == []

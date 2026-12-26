@@ -79,7 +79,7 @@ defmodule Tycho.DiagnosisTest do
     trained =
       Diagnosis.new()
       |> Diagnosis.observe(%{}, reported("data", [%{id: "dup", level: "info", title: "Dup"}], []))
-      |> Diagnosis.observe(%{loss: 0.5}, %{type: :epoch, epoch: 0})
+      |> Diagnosis.observe(%{loss: 0.5, validation_loss: 0.6}, %{type: :epoch, epoch: 0})
 
     assert Diagnosis.summary(trained).headline ==
              "Nothing serious found in how it trained (1 note); its answers were not looked at."
@@ -87,6 +87,18 @@ defmodule Tycho.DiagnosisTest do
     # An analysis of the answers that found nothing still looked at them.
     seen = Diagnosis.observe(trained, %{}, reported("regression", [], epoch: 0))
     assert Diagnosis.summary(seen).headline == "Nothing serious found (1 note)."
+  end
+
+  test "a headline of nothing found says when overfitting could not be seen" do
+    trained = Diagnosis.observe(Diagnosis.new(), %{loss: 0.5}, %{type: :epoch, epoch: 0})
+
+    assert Diagnosis.summary(trained).headline ==
+             "Nothing found; its answers were not looked at, nor was overfitting (no validation loss)."
+
+    seen = Diagnosis.observe(trained, %{}, reported("regression", [], epoch: 0))
+
+    assert Diagnosis.summary(seen).headline ==
+             "Nothing found; overfitting was not looked for (no validation loss)."
   end
 
   test "a run that compiles with EXLA is not told to" do

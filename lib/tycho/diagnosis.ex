@@ -212,7 +212,8 @@ defmodule Tycho.Diagnosis do
   A loss that goes down does not tell whether the model is any good: with the targets out
   of step with the rows, it still learns their average. When nothing serious was found and
   no analysis of the answers reported (`Tycho.Calibration`, `Tycho.Regression`,
-  `Tycho.Slices`...), the headline says that the answers were not looked at.
+  `Tycho.Slices`...), the headline says that the answers were not looked at. It says the
+  same of overfitting when no validation loss came.
   """
   def summary(state) do
     findings = findings(state)
@@ -220,12 +221,21 @@ defmodule Tycho.Diagnosis do
     counts = Map.new(Map.keys(@levels), fn l -> {l, Enum.count(active, &(&1.level == l))} end)
 
     %{
-      headline: headline(active, counts, unseen?(state)),
+      headline: headline(active, counts, unseen?(state), overfit_unseen?(state)),
       counts: counts,
       epoch: state.epoch,
       findings: findings
     }
   end
+
+  defp not_looked(false, false), do: "."
+  defp not_looked(true, false), do: "; its answers were not looked at."
+
+  defp not_looked(false, true),
+    do: "; overfitting was not looked for (no validation loss)."
+
+  defp not_looked(true, true),
+    do: "; its answers were not looked at, nor was overfitting (no validation loss)."
 
   # Whether the model trained and nothing that looks at its answers told what it saw.
   defp unseen?(state) do
@@ -233,16 +243,25 @@ defmodule Tycho.Diagnosis do
       not Enum.any?(state.reported, fn {_, e} -> e.source in @answers end)
   end
 
-  defp headline([], _, _), do: "Nothing found yet."
+  # Without a validation loss nothing tells what it learned from what it knows by heart.
+  defp overfit_unseen?(%{health: %{epochs: [_ | _] = epochs}}),
+    do: not Enum.any?(epochs, fn {_, _, v} -> v != nil end)
 
-  defp headline(active, counts, unseen?) do
+  defp overfit_unseen?(_), do: false
+
+  # Trained, and nothing to say of it: then what was not looked at is all there is to say.
+  defp headline([], _, unseen?, overfit?) when unseen? or overfit?,
+    do: "Nothing found" <> not_looked(unseen?, overfit?)
+
+  defp headline([], _, _, _), do: "Nothing found yet."
+
+  defp headline(active, counts, unseen?, overfit?) do
     case Enum.find(active, &(&1.level in ["critical", "warning"])) do
       nil ->
         notes = if counts["info"] > 0, do: " (#{plural(counts["info"], "note")})", else: ""
 
-        if unseen?,
-          do: "Nothing serious found in how it trained#{notes}; its answers were not looked at.",
-          else: "Nothing serious found#{notes}."
+        "Nothing serious found#{if unseen?, do: " in how it trained"}#{notes}" <>
+          not_looked(unseen?, overfit?)
 
       top ->
         serious =

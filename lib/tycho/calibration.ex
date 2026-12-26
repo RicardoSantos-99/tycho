@@ -554,7 +554,7 @@ defmodule Tycho.Calibration do
         gap = gap_finding(last)
         # What is well calibrated has nothing to fix.
         sound? = match?(%{level: "good"}, gap)
-        close? = sound? or match?(%{id: "wrong_more"}, gap)
+        close? = sound? or match?(%{id: id} when id in ["wrong_more", "off_place"], gap)
 
         [
           answers,
@@ -803,6 +803,19 @@ defmodule Tycho.Calibration do
     made >= 10 and made >= 2 * said and made - said > 4 * :math.sqrt(said + 1)
   end
 
+  # The bar of the diagram that is the furthest off, when that is a lot and not chance: 2% of the
+  # answers may be off by 70 points with an ECE under 0.03.
+  defp off_place(%{bins: bins}) do
+    bins
+    |> Enum.filter(fn b ->
+      b.count >= @few and abs(b.confidence - b.accuracy) >= 0.15 and
+        2 * length(bins) * by_chance(b.count - b.right, b.count, 1 - b.confidence) < 0.01
+    end)
+    |> Enum.max_by(&(&1.count * abs(&1.confidence - &1.accuracy)), fn -> nil end)
+  end
+
+  defp off_place(_), do: nil
+
   defp few_pct(v),
     do: "#{:erlang.float_to_binary(v * 100.0, decimals: if(v < 0.01, do: 2, else: 1))}%"
 
@@ -832,6 +845,31 @@ defmodule Tycho.Calibration do
           :hint,
           "Do not read its 99.9% as one error in a thousand: a rule that lets the very sure " <>
             "answers through would let #{round(times)} times as many errors through as it says."
+        )
+
+      ece < 0.03 and off_place(last) != nil ->
+        b = off_place(last)
+        over? = b.confidence > b.accuracy
+
+        "off_place"
+        |> finding(
+          if(over?, do: "warning", else: "info"),
+          "Not at its word when it says about #{pct(b.confidence)}",
+          "Of the #{b.count} answers between #{pct(b.from)} and #{pct(b.to)}, where it says " <>
+            "#{pct(b.confidence)} on average, #{pct(b.accuracy)} are right. They are few of the " <>
+            "#{last.n}, and the average hides it (ECE #{num(ece)}). #{said}."
+        )
+        |> Map.put(
+          :hint,
+          if(over?,
+            do:
+              "Look at those rows (Tycho.Kino.Slices, Tycho.Kino.Confusion): a kind of example " <>
+                "it takes for another. A rule that lets answers through from a confidence on should " <>
+                "ask for more than that.",
+            else:
+              "It is right more often there than it says: a rule that asks for a sure one leaves " <>
+                "good ones out."
+          )
         )
 
       ece < 0.03 ->

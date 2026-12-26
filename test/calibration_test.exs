@@ -84,6 +84,39 @@ defmodule Tycho.CalibrationTest do
     assert Calibration.temperature(column, Nx.tensor(labels)).t > 0.5
   end
 
+  test "well on average and far off in one place is not well calibrated" do
+    :rand.seed(:exsss, {1, 2, 3})
+
+    # One row in 40 is told 75% and is right one time in ten; the rest is at its word.
+    set = fn odd ->
+      Enum.unzip(
+        for i <- 1..2000 do
+          sure = 0.9 + 0.09 * :rand.uniform()
+          {says, is} = if rem(i, 40) == 0, do: odd, else: {sure, sure}
+          a = rem(i, 3)
+          y = if :rand.uniform() < is, do: a, else: rem(a + 1 + rem(div(i, 3), 2), 3)
+          {for(k <- 0..2, do: if(k == a, do: says, else: (1 - says) / 2)), y}
+        end
+      )
+    end
+
+    {probs, labels} = set.({0.75, 0.1})
+    o = Calibration.observe(Nx.tensor(probs), labels)
+    assert o.ece < 0.03
+    assert f = Enum.find(o.findings, &(&1.id == "off_place"))
+    assert f.level == "warning"
+    assert f.title =~ ~r"^Not at its word when it says about 75(\.0)?%$"
+    assert f.detail =~ "Of the 50 answers between"
+    refute Enum.any?(o.findings, &(&1.id == "calibrated"))
+
+    {probs, labels} = set.({0.75, 0.75})
+
+    assert Enum.any?(
+             Calibration.observe(Nx.tensor(probs), labels).findings,
+             &(&1.id == "calibrated")
+           )
+  end
+
   test "what a model already trained says of itself, in words" do
     {probs, labels} = honest()
     assert [%{id: "calibrated"}] = Calibration.observe(probs, labels).findings

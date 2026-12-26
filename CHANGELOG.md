@@ -24,6 +24,10 @@
     to no side and are six times as large in a part of the rows (a ship at low speed: an R² of 0.25
     there and of 1.00 at full speed). It now says where they are 2.5 times as large or more, and an
     R² under 0.3 is no longer good news;
+  * Health said *no problems found*, and the Diagnosis *nothing serious found*, of trainings without a
+    validation loss, where overfitting cannot be seen. They now say what was not looked for;
+  * Calibration said *well calibrated* with 50 of 2000 answers told at 75% and right 10% of the time.
+    It names that place now, as the average hides it;
   * Versus said of two models that differ by little that more data *would hardly settle it*, and the
     interval may still hold a large difference;
   * the learning rate finder could not tell a loss that falls from the first rates, as with inputs

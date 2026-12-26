@@ -160,6 +160,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             Tycho.Health.alerts(assigns.health),
             &Map.take(&1, [:id, :level, :title, :detail, :hint, :since, :last, :count, :active])
           ),
+        not_looked: Tycho.Health.not_looked(assigns.health),
         checks: assigns.health.checks,
         halted: assigns.halted,
         left: assigns.left,
