@@ -2964,7 +2964,7 @@ defmodule Tycho.Data do
             "warning",
             "Train and test differ",
             moved(sure),
-            "The test set does not look like the training set: check how it was split (by time? by source?)."
+            "The test set does not look like the training set: check how it was split (by time? by source?), and whether both sides are in the same units, with the columns in the same order and standardized with the same numbers."
           )
         ]
     end
@@ -2986,7 +2986,12 @@ defmodule Tycho.Data do
         "#{count(length(spread), "feature")} #{if one?, do: "has", else: "have"} a standard deviation in the test set far from that of the training set: " <>
           Enum.map_join(Enum.take(spread, 3), ", ", said) <>
           if(length(spread) > 3, do: "…", else: "."),
-        "Another unit on one side (cents, millimeters), or a standardization with other numbers, does that and may leave the mean where it was. Use on both sides the mean and the standard deviation of the training set."
+        if(Enum.any?(spread, &(&1.test == 0)),
+          do:
+            "One with 0 has the same value in every test row: was it filled in, or lost on the way? ",
+          else: ""
+        ) <>
+          "Another unit on one side (cents, millimeters), or a standardization with other numbers, does that and may leave the mean where it was. Use on both sides the mean and the standard deviation of the training set."
       )
     ]
   end

@@ -181,6 +181,9 @@ defmodule Tycho.DataTest do
     assert told.(Nx.multiply(xt, Nx.tensor([1, 0.1, 0]))).detail =~
              "2 features have a standard deviation"
 
+    assert told.(Nx.multiply(xt, Nx.tensor([1, 1, 0]))).hint =~ "the same value in every test row"
+    refute told.(Nx.multiply(xt, Nx.tensor([1, 1, 10]))).hint =~ "the same value"
+
     # One enormous value there widens the deviation, and not the rows.
     refute told.(Nx.indexed_put(xt, Nx.tensor([[3, 0], [4, 0]]), Nx.tensor([60.0, -60.0])))
 
