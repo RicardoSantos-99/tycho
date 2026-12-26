@@ -255,7 +255,7 @@
   plain Elixir, 13 to 19 s for 200 photos: with EXLA it now takes 0.3 s or less. And when the pictures of
   all the rows are too much for a page (2,000 of those photos were 400 MB) they are sent smaller.
 * **Many rows and many classes.** With `inputs:` of 200,000 rows Health fell 18 s behind at each epoch,
-  and now 0.3 s with EXLA. `Tycho.Kino.Slices` refused the numbers of more than 50 classes, taking them for
+  and now takes 0.5 s with EXLA. `Tycho.Kino.Slices` refused the numbers of more than 50 classes, taking them for
   amounts, though the model gave one probability for each. `Tycho.Data` says when it reads as amounts
   whole numbers that may be those of classes.
 * **Trainings of thousands of short epochs**: with EXLA, and the rows in Nx's own backend, the panels
