@@ -969,7 +969,7 @@ defmodule Tycho.Health do
     |> weights(meta, on_purpose(meta), where)
     |> survived(meta, where)
     |> dead(meta[:params], where)
-    |> then(&one_class(&1, answers(&1, m, val), meta[:baseline], where))
+    |> then(&one_class(&1, answers(&1, m, val), meta[:baseline], m["accuracy"], where))
   end
 
   # A loop that sends only its epochs: each is the mean of many steps, and two are enough.
@@ -1114,7 +1114,7 @@ defmodule Tycho.Health do
   # the time. Its errors say it: as many as those of always giving the same answer. Every
   # training starts there, so it is only said from the third epoch on, and forgotten when
   # it is over.
-  defp one_class(state, accuracy, %{rows: n, accuracy: base} = baseline, where)
+  defp one_class(state, accuracy, %{rows: n, accuracy: base} = baseline, trained, where)
        when is_number(accuracy) and map_size(state.accuracy) >= 3 do
     wrong = round((1 - accuracy) * n)
     always = round((1 - base) * n)
@@ -1131,21 +1131,32 @@ defmodule Tycho.Health do
         ),
         "On validation it is wrong #{wrong} times in #{n} (accuracy #{pct(accuracy)}), and " <>
           "always saying the most common class would be #{always} times (#{pct(base)}).",
-        one_class_hint(baseline)
+        one_class_hint(baseline, trained)
       )
     else
       forget(state, "one_class")
     end
   end
 
-  defp one_class(state, :none, _, _), do: forget(state, "one_class")
-  defp one_class(state, _, _, _), do: state
+  defp one_class(state, :none, _, _, _), do: forget(state, "one_class")
+  defp one_class(state, _, _, _, _), do: state
 
-  defp one_class_hint(%{positions: true}),
+  # On the training rows it is right far more often than chance: most of what separates that
+  # from certainty is gone.
+  defp one_class_hint(%{accuracy: base}, trained)
+       when is_number(trained) and trained > (1 + base) / 2 and base < 0.9,
+       do:
+         "On the training rows it is right #{pct(trained)} of the time, and none of that serves " <>
+           "here. Before more data or a smaller model, see that each row goes with its own " <>
+           "answer, in the training and in the validation (x and y shuffled apart?), and that " <>
+           "the validation was prepared as the training was: the same vocabulary, the same " <>
+           "scale, the classes in the same order (Tycho.Data.check/3 compares the rows)."
+
+  defp one_class_hint(%{positions: true}, _),
     do:
       "Look at its answers next to the right ones (Tycho.Kino.Samples), and at the overlap (IoU) of each class: the accuracy of all the positions together hides the rare ones. If it hardly finds them: train longer or with another learning rate, then give them a weight in the loss."
 
-  defp one_class_hint(_),
+  defp one_class_hint(_, _),
     do:
       "Look at what it answers for the rare classes (Tycho.Kino.Confusion). If it hardly finds them: train longer or with another learning rate, then give them a weight in the loss or resample. The probabilities may already tell them apart, and then another threshold is enough (Tycho.Kino.Threshold)."
 
@@ -1493,12 +1504,15 @@ defmodule Tycho.Health do
     # learn. Or huge by itself, for this loss: with a target in the thousands it always is.
     size = if is_number(loss), do: abs(loss), else: 0.0
     largest = largest(first)
+    # While the loss goes on falling, it takes more than one as large as the loss itself: a
+    # network that learns its rows by heart gets there from almost nothing, and nothing breaks.
+    least = min(1.0, size) * if(lowest_yet?(state), do: 10, else: 1)
 
     exploding =
       for n <- names,
           g = norms[n],
           not finite?(g) or g > 1.0e3 * max(1.0, size) or
-            (largest > 0 and g > 100 * largest and g > min(1.0, size)),
+            (largest > 0 and g > 100 * largest and g > least),
           do: n
 
     largest = largest(norms)
@@ -1533,6 +1547,17 @@ defmodule Tycho.Health do
       )
     else
       resolve(state, "vanishing")
+    end
+  end
+
+  # The training loss of this epoch is the lowest so far.
+  defp lowest_yet?(%{epochs: epochs}) do
+    case Enum.reverse(epochs) do
+      [{_, t, _}, _ | _] when is_number(t) ->
+        Enum.all?(epochs, fn {_, before, _} -> not is_number(before) or t <= before end)
+
+      _ ->
+        false
     end
   end
 

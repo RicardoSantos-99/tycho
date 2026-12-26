@@ -519,6 +519,32 @@ defmodule Tycho.CalibrationTest do
     Calibration.observe(rows |> Enum.concat() |> Nx.tensor(), Enum.concat(labels), opts)
   end
 
+  test "findings: two classes of several one for the other" do
+    # 100 of each of four; the last two called by the name of each other, but for 10.
+    calls = for c <- 0..3, i <- 0..99, do: {c, if(c < 2 or i < 10, do: c, else: 5 - c)}
+    rows = for {_, a} <- calls, do: for(k <- 0..3, do: if(k == a, do: 0.91, else: 0.03))
+    names = ["World", "Sports", "Business", "Sci"]
+
+    find = fn labels ->
+      rows
+      |> Nx.tensor()
+      |> Calibration.observe(labels, classes: names)
+      |> Map.fetch!(:findings)
+      |> Enum.find(&(&1.id == "reversed"))
+    end
+
+    f = find.(Enum.map(calls, &elem(&1, 0)))
+    assert f.title == "It takes Business and Sci one for the other"
+
+    assert f.detail ==
+             "It calls Sci 90 of the 100 examples of Business, and Business 90 of the 100 of Sci."
+
+    assert f.hint =~ "order of the classes"
+    # Right: nothing to say. One taken for another, and not the other way: not that.
+    refute find.(Enum.map(calls, &elem(&1, 1)))
+    refute find.(Enum.map(calls, fn {_, a} -> if(a == 3, do: 2, else: a) end))
+  end
+
   test "findings: near 100%, two points off are many times the errors it says" do
     # 99.9% sure, and right 97.5% of the time, in both answers.
     o = observe_answers([{0, 0.999, 5000, 4875}, {1, 0.999, 5000, 4875}])

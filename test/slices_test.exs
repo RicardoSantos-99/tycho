@@ -465,6 +465,11 @@ defmodule Tycho.SlicesTest do
     assert f.title == "class 0 got worse while the average held"
     assert f.detail =~ "Meanwhile class 1 (30.0% → 18.0%) improved."
     assert f.hint =~ "another threshold"
+
+    # Half a point less over all of it is the same average.
+    moved = for e <- 0..19, do: if(e < 12, do: {0.4, 0.6}, else: {0.6, 0.39})
+    assert [f] = follow.(moved)
+    assert f.title == "class 0 got worse while the average held"
   end
 
   test "follows an Axon training, and reports to the diagnosis" do

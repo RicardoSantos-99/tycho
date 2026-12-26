@@ -660,6 +660,14 @@ defmodule Tycho.VersusTest do
       pair = [old: {c.model, c.params.(0.3)}, new: {c.model, c.params.(0.9)}]
       v = Versus.models(pair, c.x, c.y, features: ~w(a b), classes: ~w(no yes))
 
+      # What Axon.Loop.run/4 returns, given as it is.
+      whole = fn {model, params} ->
+        {model, %Axon.Loop.State{step_state: %{model_state: params}}}
+      end
+
+      states = for {name, one} <- pair, do: {name, whole.(one)}
+      assert Versus.models(states, c.x, c.y, classes: ~w(no yes)).errors == v.errors
+
       assert v.metric == "error rate" and v.rate and v.better == "new"
       assert [%{name: "class", groups: [%{label: "no"}, %{label: "yes"}]}] = v.groupings
       assert v.text =~ "points lower"

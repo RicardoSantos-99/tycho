@@ -1708,8 +1708,12 @@ defmodule Tycho.Slices do
       value(setup, now) == value(setup, before) ->
         " while the average held"
 
-      now <= before ->
+      # In a rate, less than this in 1500 examples is a handful of answers.
+      now <= before and (not setup.rate? or before - now > 0.1 * before) ->
         " while the average improved"
+
+      now <= before ->
+        " while the average held"
 
       # (From 1% to 2.7% is 1.7 points, and nearly three times as much.)
       now - before <= min(threshold(setup, before, last), 0.25 * abs(before)) ->

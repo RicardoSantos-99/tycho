@@ -22,6 +22,12 @@
     also when some were copies, and that *what tells them apart is not in x* also when their labels
     were wrong. It says what it cannot tell apart, and when equal rows agree on the label no more often
     than any two rows, it asks whether `x` and `y` are in step;
+  * Health called *exploding gradients*, and critical, one that grew to 0.76 while the loss never
+    stopped falling, and spoke of rare classes with four as common as one another: of a model right
+    99.5% of the time in training and no better than chance in validation it now says that, and where to
+    look (rows out of step with their answers, a validation prepared in another way);
+  * Calibration tells two classes of several taken one for the other, where it advised more training;
+  * Slices said that a group *got worse while the average improved* when it went from 74.0% to 73.6%;
   * Slices said *no group stands out* with all 9 examples of a class wrong, or with too few examples
     to find anything, and that the average *held* when it went from 1.0% to 2.7%;
   * Calibration said *well calibrated* of a model 99.9% sure and right 97.5% of the time: it is wrong

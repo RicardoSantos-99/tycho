@@ -1047,6 +1047,10 @@ defmodule Tycho.HealthTest do
     refute "exploding" in run.([{2.6, 1.0e-6, 0.5}, {2.5, 1.0e-2, 0.5}])
     assert "exploding" in run.([{2.6, 0.5, 0.5}, {2.5, 60.0, 0.5}])
     assert "exploding" in run.([{2.6, 5.0e3, 0.5}])
+    # Rows learned by heart: from almost nothing to 0.76, and the loss never stops falling.
+    refute "exploding" in run.([{1.386, 1.0e-3, 5.0e-3}, {0.9, 0.2, 0.1}, {0.6, 0.76, 0.2}])
+    # The same, and the loss went back up.
+    assert "exploding" in run.([{1.386, 1.0e-3, 5.0e-3}, {0.5, 0.2, 0.1}, {0.6, 0.76, 0.2}])
   end
 
   test "layers frozen on purpose are as they should be" do
@@ -1277,6 +1281,24 @@ defmodule Tycho.HealthTest do
 
       refute "one_class" in Enum.map(Health.alerts(s), & &1.id)
     end
+
+    # Four classes as common as one another: none is rare, and the training rows are known.
+    hint = fn trained ->
+      m = %{"loss" => 0.1, "accuracy" => trained, "validation_accuracy" => 0.25}
+      base = %{rows: 1500, accuracy: 0.257}
+
+      0..3
+      |> Enum.reduce(Health.new(), fn e, s ->
+        Health.observe(s, m, %{type: :epoch, epoch: e, baseline: base})
+      end)
+      |> Health.alerts()
+      |> Enum.find(&(&1.id == "one_class"))
+      |> Map.fetch!(:hint)
+    end
+
+    assert hint.(0.995) =~ "On the training rows it is right 99.5% of the time"
+    assert hint.(0.995) =~ "each row goes with its own answer"
+    assert hint.(0.3) =~ "rare classes"
 
     # Without the share of the most common class, nothing to compare with.
     s =

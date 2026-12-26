@@ -193,6 +193,7 @@ defmodule Tycho.Calibration do
         if(k <= @max_classes and opts[:class] == nil and not Keyword.get(opts, :scaled, false),
           do: class_errors(probs, labels, count)
         ),
+      swapped: swapped(labels, Nx.to_flat_list(answer), names),
       answers:
         answers(
           labels,
@@ -225,6 +226,21 @@ defmodule Tycho.Calibration do
 
   defp name(nil, c), do: "class #{c}"
   defp name(name, _c), do: to_string(name)
+
+  # The pairs of classes of which most of each is called by the name of the other.
+  defp swapped(labels, answers, names) do
+    calls = labels |> Enum.zip(answers) |> Enum.frequencies()
+    of = Enum.frequencies(labels)
+    most = for {{label, c}, times} <- calls, 2 * times > of[label], into: %{}, do: {label, c}
+
+    for {a, b} <- Enum.sort(most), a < b, most[b] == a, of[a] >= 10, of[b] >= 10 do
+      %{
+        classes: [Enum.at(names, a), Enum.at(names, b)],
+        calls: [calls[{a, b}], calls[{b, a}]],
+        of: [of[a], of[b]]
+      }
+    end
+  end
 
   defp answers(labels, answers, names) do
     examples = Enum.frequencies(labels)
@@ -578,7 +594,7 @@ defmodule Tycho.Calibration do
   # With so few examples, a class without an answer is no surprise.
   @few 10
 
-  defp answer_finding(%{answers: answers, n: n, accuracy: accuracy}) when n >= 2 * @few do
+  defp answer_finding(%{answers: answers, n: n, accuracy: accuracy} = last) when n >= 2 * @few do
     common = Enum.max_by(answers, & &1.examples)
     base = common.examples / n
     never = Enum.filter(answers, &(&1.given == 0 and &1.examples >= @few))
@@ -628,6 +644,23 @@ defmodule Tycho.Calibration do
           :hint,
           "It did learn to tell them apart: look at the order of the classes, in the labels here, " <>
             "in those of the training and in the columns of the model."
+        )
+
+      match?([_ | _], last[:swapped]) and length(answers) > 2 ->
+        [%{classes: [a, b], calls: [ab, ba], of: [na, nb]} | more] = last.swapped
+
+        "reversed"
+        |> finding(
+          "warning",
+          "It takes #{a} and #{b} one for the other",
+          "It calls #{b} #{ab} of the #{na} examples of #{a}, and #{a} #{ba} of the #{nb} of #{b}." <>
+            Enum.map_join(more, "", fn %{classes: [a, b]} -> " So with #{a} and #{b}." end)
+        )
+        |> Map.put(
+          :hint,
+          "It did learn to tell them apart. Look at the order of the classes, in the labels here, " <>
+            "in those of the training and in the columns of the model, before anything else said " <>
+            "here: no training and no temperature puts names in order."
         )
 
       never != [] ->

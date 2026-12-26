@@ -389,10 +389,14 @@ defmodule Tycho.Predict do
   end
 
   defp data(%{__struct__: Axon.ModelState, data: data}), do: data
+  defp data(%{__struct__: Axon.Loop.State} = state), do: state |> model_state() |> data()
   defp data(params), do: params
 
   @doc false
   def model_state(%{__struct__: Axon.ModelState} = state), do: state
+
+  # What `Axon.Loop.run/4` returns on Axon 0.9, with the weights inside.
+  def model_state(%{__struct__: Axon.Loop.State, step_state: %{model_state: state}}), do: state
 
   def model_state(params) do
     # A module nobody has called yet is not loaded, and then it exports nothing.
