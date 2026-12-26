@@ -981,10 +981,10 @@ defmodule Tycho.Recorder do
       _measurements, %{remote: ^me_path} ->
         :ok
 
-      # Another training with the same name, at the same time.
-      _measurements, %{type: type}
+      # Another training with the same name, at the same time, or after this one ended.
+      _measurements, %{type: type} = meta
       when type in [:start, :step, :epoch, :done] and owner not in [nil, self()] ->
-        :ok
+        if type == :start, do: GenServer.cast(me, {:another, meta[:run]})
 
       measurements, meta ->
         # What the event holds and the size of the model, before the weights are dropped.
@@ -1083,6 +1083,13 @@ defmodule Tycho.Recorder do
   end
 
   @impl true
+  # Once another training of the same name starts, the findings are of that one.
+  def handle_cast({:another, run}, %{closing: {run, _, _}} = state), do: {:stop, :normal, state}
+  def handle_cast({:another, _}, state), do: {:noreply, state}
+
+  def handle_cast({:event, {_, %{type: :start, run: run}, _}}, %{closing: {run, _, _}} = state),
+    do: {:stop, :normal, state}
+
   # After the end of the run, only the findings reported on it.
   def handle_cast({:event, {_, meta, _} = event}, %{closing: {run, _, deadline}} = state) do
     if meta[:type] == :findings and meta[:run] in [run, nil] do
@@ -1121,6 +1128,10 @@ defmodule Tycho.Recorder do
   end
 
   @impl true
+  # It has ended already: this is the end of another training.
+  def handle_call({:event, _, :last}, _from, %{closing: {_, _, _}} = state),
+    do: {:reply, :ok, state}
+
   def handle_call({:event, {_, meta, _} = event, :last}, _from, state) do
     case record(state, event) do
       # Analyses reported findings during the run: those of its last epoch may still come.

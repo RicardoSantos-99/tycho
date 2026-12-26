@@ -40,6 +40,8 @@
   * a recording played back right after its training, with widgets open, was recorded into itself
     without end: the replay did not finish and the file grew until the disk was full. What is played
     back is no longer recorded, and a replay first waits for the recording to be complete;
+  * a training followed at once by another with the same name could be listed with the ending of
+    the second (*halted* for one that completed) and hold its findings;
   * *nothing worrying found* of rows sorted by class, which cost a network 15% of errors instead of
     2%. The Data check now says when the rows come in blocks of one class or in the order of the target;
   * a validation loss of exactly 0 in some epoch stopped the Health, Diagnosis and Curves widgets when

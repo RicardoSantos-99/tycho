@@ -296,4 +296,41 @@ defmodule Tycho.RecorderTest do
       assert length(Tycho.Recorder.read(path)) == events
     end
   end
+
+  @tag :tmp_dir
+  test "the end of a second training of the same name is not that of the first", %{tmp_dir: dir} do
+    train = fn status, epochs ->
+      Tycho.emit(%{}, %{type: :start, run: "twice", epochs: 3})
+      for e <- 0..(epochs - 1), do: Tycho.emit(%{}, %{type: :epoch, run: "twice", epoch: e})
+      Tycho.emit(%{}, %{type: :findings, run: "twice", source: status, findings: []})
+      Tycho.emit(%{}, %{type: :done, run: "twice", status: status})
+    end
+
+    for {name, elsewhere?} <- [{"same", false}, {"other", true}, {"unnamed", false}] do
+      path = Path.join(dir, name <> ".tycho")
+      opts = if name == "unnamed", do: [], else: [run: "twice"]
+      Tycho.record(path, opts)
+      train.(:completed, 3)
+
+      if elsewhere?,
+        do: Task.await(Task.async(fn -> train.(:halted, 1) end)),
+        else: train.(:halted, 1)
+
+      wait(fn -> not Tycho.Recorder.recording?(hd(Tycho.Runs.list(path)).session) end)
+      assert [%{status: :completed, epochs: 3}] = Tycho.Runs.list(path)
+
+      sources =
+        for e <- Tycho.Recorder.read(path), e.metadata.type == :findings, do: e.metadata.source
+
+      assert sources == [:completed]
+    end
+  end
+
+  defp wait(done?, left \\ 100) do
+    cond do
+      done?.() -> :ok
+      left == 0 -> flunk("it did not happen in 10 s")
+      true -> Process.sleep(100) && wait(done?, left - 1)
+    end
+  end
 end
