@@ -91,6 +91,18 @@ defmodule Tycho.HealthTest do
       refute "overfitting" in Enum.map(active(later.(0.7)), & &1.id)
     end
 
+    test "a training loss that went up on the way did not keep falling" do
+      says = fn rows ->
+        Tycho.Health.new() |> epochs(rows, 0) |> active() |> Enum.find(&(&1.id == "overfitting"))
+      end
+
+      rows = [{1.0, 1.0}, {0.8, 0.7}, {0.6, 0.8}, {0.5, 0.9}, {0.4, 0.95}, {0.3, 1.0}]
+      assert says.(rows).detail =~ "while the training loss kept falling (0.8"
+
+      rows = List.replace_at(rows, 4, {0.7, 0.95})
+      assert says.(rows).detail =~ "while the training loss is lower than it was then (0.8"
+    end
+
     test "the diagnosis too, of the same run only" do
       start = &%{type: :start, run: &1, epoch: &2}
       rows = [{1.0, 1.0}, {0.8, 0.7}, {0.6, 0.8}, {0.5, 0.9}, {0.4, 0.95}, {0.3, 1.0}]

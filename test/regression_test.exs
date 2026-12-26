@@ -331,6 +331,12 @@ defmodule Tycho.RegressionTest do
       f = found(points(500), &(50 + 40 * &1.other), &(&1.p + &1.noise))
       assert get(f, "no_better").title == "Worse than always saying the average"
 
+      # A scale from best to worst in the targets here, and from worst to best in training.
+      f = points(500) |> found(& &1.p, &(100 - &1.p + &1.noise)) |> get("no_better")
+      assert f.level == "warning"
+      assert f.title == "It goes the other way: where it says more, the target is less"
+      assert f.detail =~ ~r/have a correlation of -0\.9\d\.$/ and f.hint =~ "a minus sign"
+
       assert [%{id: "not_finite", level: "critical", detail: "1 of 2 are" <> _}] =
                Regression.find(Nx.tensor([:nan, 1.0]), [1.0, 2.0]).findings
     end

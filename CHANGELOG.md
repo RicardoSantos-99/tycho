@@ -27,6 +27,9 @@
     99.5% of the time in training and no better than chance in validation it now says that, and where to
     look (rows out of step with their answers, a validation prepared in another way);
   * Calibration tells two classes of several taken one for the other, where it advised more training;
+  * Regression tells a model that goes the other way (a scale from best to worst in one place and from
+    worst to best in the other), where it only said that it was worse than the average;
+  * Overfitting said that the training loss *kept falling* when it had gone up on the way;
   * Slices said that a group *got worse while the average improved* when it went from 74.0% to 73.6%;
   * a measure of each row given to Slices as a group (`by: [{"brightness", values}]`) is cut at its
     quartiles, where each value was a group of its own;

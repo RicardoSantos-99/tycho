@@ -1290,7 +1290,7 @@ defmodule Tycho.Health do
           worse = if signed?(state) or bv == 0, do: "", else: " (#{rise(v / bv)})"
 
           detail =
-            "Validation loss was best at epoch #{be + 1} (#{fmt(bv)}#{if state.from, do: "; nothing is known here of those before epoch #{state.from + 1}"}) and is #{fmt(v)} now#{worse}, while the training loss kept falling (#{fmt(bt)} → #{fmt(t)})." <>
+            "Validation loss was best at epoch #{be + 1} (#{fmt(bv)}#{if state.from, do: "; nothing is known here of those before epoch #{state.from + 1}"}) and is #{fmt(v)} now#{worse}, while the training loss #{if climbed?(rows, be), do: "is lower than it was then", else: "kept falling"} (#{fmt(bt)} → #{fmt(t)})." <>
               accuracy_text(state.accuracy[be], state.accuracy[e], be)
 
           if by_the_rows?(state.parts[be], state.parts[e]) do
@@ -1347,6 +1347,17 @@ defmodule Tycho.Health do
     margin = if signed?(state), do: 0.005, else: 0.02
 
     least - now > margin * abs(least) and not no_lower?(state, now)
+  end
+
+  # Did it go up on the way, by a tenth or more of the lowest until then?
+  defp climbed?(rows, best) do
+    since = for {e, t, _} <- rows, e >= best, is_number(t), do: t
+
+    since
+    |> Enum.scan({nil, false}, fn t, {least, _} ->
+      {min(t, least || t), least != nil and t - least > 0.1 * abs(least)}
+    end)
+    |> Enum.any?(&elem(&1, 1))
   end
 
   # Is it still at, or back to, the loss of the first batch, before any update?

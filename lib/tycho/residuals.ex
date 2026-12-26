@@ -330,6 +330,9 @@ defmodule Tycho.Residuals do
     few? = without != nil and without >= 0.05
     # Or what it is off by on average, the same in every row.
     centered = 1 - (s.metrics.mse - s.metrics.bias ** 2) / spread ** 2
+    # Or it did learn, and the targets here go the other way.
+    together = if r2 < -0.05 and s.n >= 30, do: rank_correlation(s.predictions, setup.targets)
+    mirror? = together != nil and together < min(-0.3, -5 / :math.sqrt(s.n))
 
     finding(
       "no_better",
@@ -339,6 +342,7 @@ defmodule Tycho.Residuals do
         least > 0 -> "Little better than always saying the average"
         few? -> "A few examples make it no better than always saying the average"
         most > 0.1 -> "Too few examples to tell if it beats the average"
+        mirror? -> "It goes the other way: where it says more, the target is less"
         r2 < -0.05 -> "Worse than always saying the average"
         r2 > 0.01 -> "Hardly better than always saying the average"
         true -> "No better than always saying the average"
@@ -354,6 +358,9 @@ defmodule Tycho.Residuals do
 
           most > 0.1 and not few? ->
             " With #{s.n} examples, one that explains #{pct(most)} of the variance could look like this by chance."
+
+          mirror? and not few? ->
+            " The order of what it says and that of the targets have a correlation of #{num(Float.round(together, 2))}."
 
           true ->
             ""
@@ -376,17 +383,41 @@ defmodule Tycho.Residuals do
         most > 0.1 ->
           "Measure it on more rows."
 
+        mirror? ->
+          "It did learn something of them, turned around: look at the direction of the target, here and in the training (a minus sign, a scale from best to worst in one and from worst to best in the other, an inverse: that goes down)."
+
         centered >= 0.3 ->
           "It is off by about the same in every row: without that, its R² would be " <>
             "#{num(Float.round(centered, 3))}. See what it is off by first."
 
         true ->
-          "The features may say nothing about the target, each row may have the target of another one (x and y shuffled apart), or these examples may be unlike the training ones: compare with the error on the training rows."
+          "The features may say nothing about the target, each row may have the target of another one (x and y shuffled apart), or these examples may be unlike the training ones (prepared in another way: another scale, another vocabulary): compare with the error on the training rows."
       end
     )
   end
 
   defp no_better(_, _), do: nil
+
+  # That of the ranks: a few far-off values do not make it.
+  defp rank_correlation(a, b) do
+    {a, b} = {ranks(a), ranks(b)}
+    {ma, mb} = {mean(a), mean(b)}
+    both = Enum.zip_with(a, b, &((&1 - ma) * (&2 - mb))) |> mean()
+    of = Tycho.Regression.spread(a) * Tycho.Regression.spread(b)
+    if of > 0, do: both / of
+  end
+
+  # Equal values share the middle one of their ranks.
+  defp ranks(values) do
+    {rank, _} =
+      values
+      |> Enum.frequencies()
+      |> Enum.sort()
+      |> Enum.map_reduce(0, fn {v, n}, before -> {{v, before + (n - 1) / 2}, before + n} end)
+
+    rank = Map.new(rank)
+    Enum.map(values, &rank[&1])
+  end
 
   # The spread of the middle half of the values, as a standard deviation. Where most are the
   # same there is none: then that of all of them.
