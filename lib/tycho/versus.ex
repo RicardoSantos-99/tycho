@@ -794,7 +794,7 @@ defmodule Tycho.Versus do
     size =
       "#{examples_text(r.n)}#{if r.group, do: " (#{r.group.name}: #{r.group.count})", else: ""}"
 
-    [a, b] = Enum.map(r.errors, &value(r, &1))
+    [a, b] = values(r, r.errors)
     these = r.runs && r.runs.better
 
     cond do
@@ -1130,11 +1130,12 @@ defmodule Tycho.Versus do
           %{
             id: "even",
             level: "info",
-            title: "The difference is about the same everywhere",
+            title: "No part of the data stands out in the difference",
             detail:
               "None of the #{r.conditions} conditions searched" <>
                 if(search.pairs, do: ", alone or in pairs,", else: "#{Slices.alone(search)}") <>
-                " departs from it by more than chance."
+                " departs from it by more than chance. Those of fewer than #{search.min_size} " <>
+                "examples were not searched (min_size:)."
           }
         ]
     end
@@ -1239,7 +1240,7 @@ defmodule Tycho.Versus do
   defp side_by_side(_r, %{count: 0}, _name), do: "No example of it."
 
   defp side_by_side(%{names: [first, second]} = r, x, name) do
-    [a, b] = Enum.map(x.errors, &value(r, &1))
+    [a, b] = values(r, x.errors)
 
     {mine, theirs, other, diff} =
       if name == first, do: {a, b, second, -x.diff}, else: {b, a, first, x.diff}
@@ -1288,6 +1289,23 @@ defmodule Tycho.Versus do
 
   defp about(x) when x < 10, do: :erlang.float_to_binary(x, decimals: 1)
   defp about(x), do: "#{round(x)}"
+
+  # Two errors that are not the same do not read the same: 250.25 and 249.96, and not 250 twice.
+  defp values(r, [a, b]) when is_number(a) and is_number(b) and a != b do
+    said = Enum.map([a, b], &value(r, &1))
+    {times, unit} = if r.rate, do: {100.0, "%"}, else: {1.0, ""}
+
+    if hd(said) == List.last(said) do
+      Enum.find_value(1..12, said, fn decimals ->
+        more = Enum.map([a, b], &:erlang.float_to_binary(&1 * times, decimals: decimals))
+        if hd(more) != List.last(more), do: Enum.map(more, &(&1 <> unit))
+      end)
+    else
+      said
+    end
+  end
+
+  defp values(r, errors), do: Enum.map(errors, &value(r, &1))
 
   defp value(%{rate: true} = r, v), do: percent(r, v) <> "%"
   defp value(_, v), do: Slices.num(v)

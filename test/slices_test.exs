@@ -947,7 +947,9 @@ defmodule Tycho.SlicesTest do
     assert r.found == []
     assert [%{id: "even", detail: detail}] = r.findings
     assert detail =~ "The 240 columns of x were not searched"
-    refute hd(Slices.from_errors(even, x[[.., 0..9]]).findings).detail =~ "not searched"
+
+    refute hd(Slices.from_errors(even, x[[.., 0..9]]).findings).detail =~
+             "columns of x were not searched"
   end
 
   test "named classes are classes, however many" do

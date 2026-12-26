@@ -1919,6 +1919,9 @@ defmodule Tycho.Slices do
                 "searched only where it holds for #{setup.min_size} of them or more (min_size:), " <>
                 "and a part of x with fewer may be served badly."
 
+            setup.searched ->
+              " Conditions of fewer than #{setup.min_size} examples were not searched (min_size:)."
+
             true ->
               ""
           end <> unsearched(setup)

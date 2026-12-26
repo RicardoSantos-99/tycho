@@ -11,7 +11,11 @@ defmodule Tycho.Metric do
 
   # Found anywhere in the name: long enough not to be part of another word.
   @lower_parts ~w(loss error mse mae rmse mape perplexity regret divergence deviance
-                  crossentropy cross_entropy distance)
+                  crossentropy cross_entropy)
+  # Between two things (a prediction and the answer) it is an error. Alone it may be how far an
+  # agent got, and then nothing says the direction.
+  @distances ~w(edit levenshtein hamming wasserstein frechet hausdorff chamfer mahalanobis
+                euclidean cosine manhattan)
   # Only as a whole word of the name ("wer" is not in "answer", nor "cost" in "costume").
   @lower_words ~w(nll bce wer cer ter mer fid kid ece brier cost costs mistakes penalty
                   violation violations fpr fnr eer)
@@ -73,6 +77,9 @@ defmodule Tycho.Metric do
     cond do
       # The likelihood is to raise, the negative likelihood to lower.
       "likelihood" in words and hd(words) in ~w(neg negative) -> {:name, :min}
+      # A ratio of wins to losses.
+      Enum.any?(words, &(&1 in ~w(win wins))) -> {:name, :max}
+      "distance" in words and Enum.any?(words, &(&1 in @distances)) -> {:name, :min}
       Enum.any?(@lower_parts, &String.contains?(name, &1)) -> {:name, :min}
       Enum.any?(words, &(&1 in @lower_words)) -> {:name, :min}
       Enum.any?(words, &(&1 in @higher_words)) -> {:name, :max}

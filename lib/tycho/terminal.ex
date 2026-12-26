@@ -724,6 +724,8 @@ defmodule Tycho.Terminal do
     cond do
       a == 0 -> "0"
       a < 0.001 or a >= 100_000 -> :io_lib.format("~.3e", [v]) |> to_string()
+      # 59,998 right of 60,000 are not all of them.
+      a < 1 and a >= 0.99995 -> :erlang.float_to_binary(v, decimals: 7)
       true -> :erlang.float_to_binary(v, decimals: 4)
     end
   end

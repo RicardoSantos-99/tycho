@@ -27,7 +27,24 @@
   * Examples said of a class learned in the last epochs that it was *not learned*, Threshold gave a
     range for other examples from the ones it was chosen on, and says now when the model orders them
     no better than chance, and the straight cut of Embeddings is said to be a quick one: a low
-    number does not say that there is no better.
+    number does not say that there is no better;
+  * with `group:`, the data check said that the classes, a feature or the target differed *more than a
+    random split would do*, counting the rows and not the people: in half of the random splits by
+    person. A blank name was one more person, on both sides of the split. An id of nine digits in f32
+    is another one, and is now refused;
+  * *No test row has the values of a training row*, when they held the ids of one with another text;
+  * Health said that the loss was *diverging*, or *still where it started*, when the first batch had
+    been an easy one (prices, amounts), and that a validation far worse from the first epoch was not
+    overfitting: with repeated rows, it is;
+  * Performance said that *nothing around the steps is slowing the training down* with up to half of
+    the time around them, a bit in each part. It now lists the parts;
+  * Versus said that the difference was *about the same everywhere*, and Slices that no group stood
+    out, without saying that groups of fewer than 2% of the examples were not searched;
+  * 59,998 right of 60,000 read as *1*, a best loss of 0.00003 as *0.0*, and epoch 299 of 300 as
+    *100%*.
+* **The direction of a metric called `distance` is no longer guessed**: it may be how far an agent got.
+  It is drawn as *highest*, not best, until `modes:` says it. `edit_distance`, `cosine_distance` and
+  the like are still better when lower, and `win_loss_ratio` when higher.
 * **A training that raised was said to be running**, for as long as the page was open. Nothing tells
   a widget that the cell stopped on an error, and Progress went on with a green *running*, its clock
   ticking and *left 0:00*; so did the recording of a training that was killed, played back. After 30 s

@@ -666,7 +666,7 @@ defmodule Tycho.Kino.Lines do
   @doc "The best epoch of a validation curve, and how long ago it was."
   def best_label(metric, best, epoch, modes) do
     stale = (epoch || 0) - (best.epoch || 0)
-    at = "epoch #{best.epoch} (#{Float.round(best.value / 1, 4)})"
+    at = "epoch #{best.epoch} (#{brief(best.value / 1)})"
 
     cond do
       not Tycho.Metric.known?(metric, modes) ->
@@ -677,6 +677,19 @@ defmodule Tycho.Kino.Lines do
 
       true ->
         "best: #{at}"
+    end
+  end
+
+  # Four decimals, or as many as it takes: 0.00003 is not 0, nor 0.99997 a whole 1.
+  defp brief(v) when v != 0 and abs(v) < 1.0e-3,
+    do: v |> :erlang.float_to_binary([{:scientific, 2}]) |> String.replace("e-0", "e-")
+
+  defp brief(v), do: brief(v, 4)
+
+  defp brief(v, digits) do
+    case Float.round(v, digits) do
+      r when abs(r) == 1 and abs(v) < 1 and digits < 15 -> brief(v, digits + 1)
+      r -> to_string(r)
     end
   end
 

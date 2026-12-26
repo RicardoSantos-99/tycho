@@ -12,14 +12,14 @@ defmodule Tycho.MetricTest do
   describe "which way a metric is better" do
     test "the names that say it" do
       for name <- ~w(loss validation_loss mean_absolute_error rmse perplexity regret
-                     validation_regret cost nll val_nll WER word_error_rate distance
+                     validation_regret cost nll val_nll WER word_error_rate edit_distance
                      kl_divergence binary_cross_entropy neg_log_likelihood) do
         assert Metric.mode(name) == :min, name
         assert Metric.known?(name), name
       end
 
       for name <- ~w(accuracy validation_accuracy f1_score AUC reward win_rate bleu
-                     log_likelihood r2) do
+                     log_likelihood r2 win_loss_ratio) do
         assert Metric.mode(name) == :max, name
         assert Metric.known?(name), name
       end
@@ -27,7 +27,7 @@ defmodule Tycho.MetricTest do
 
     test "a name that says nothing is assumed, and known to be" do
       # "wer" is inside "answers" and "cost" inside "costumes": whole words only.
-      for name <- ~w(elo answers costumes entropy moves) do
+      for name <- ~w(elo answers costumes entropy moves distance) do
         assert Metric.mode(name) == :max
         refute Metric.known?(name), name
         assert Metric.best_word(name) == "highest"
@@ -149,6 +149,11 @@ defmodule Tycho.MetricTest do
   test "the curves say highest until they know" do
     best = %{epoch: 2, value: 0.51}
     assert Lines.best_label("loss", best, 2, %{}) == "best: epoch 2 (0.51)"
+    # What rounds to 0, or to all of them, does not read so.
+    assert Lines.best_label("loss", %{best | value: 3.2e-5}, 2, %{}) == "best: epoch 2 (3.20e-5)"
+    most = %{best | value: 59_998 / 60_000}
+    assert Lines.best_label("accuracy", most, 2, %{}) == "best: epoch 2 (0.99997)"
+    assert Lines.best_label("accuracy", %{best | value: 1.0}, 2, %{}) == "best: epoch 2 (1.0)"
 
     assert Lines.best_label("loss", best, 3, %{}) ==
              "best: epoch 2 (0.51) · 1 epoch without improving"
