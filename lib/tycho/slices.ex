@@ -1596,10 +1596,18 @@ defmodule Tycho.Slices do
 
   defp while_the_average(%{overall_before: before, overall_now: now}, setup, last) do
     cond do
-      value(setup, now) == value(setup, before) -> " while the average held"
-      now <= before -> " while the average improved"
-      now - before <= threshold(setup, before, last) -> " while the average held"
-      true -> ", more than the average"
+      value(setup, now) == value(setup, before) ->
+        " while the average held"
+
+      now <= before ->
+        " while the average improved"
+
+      # (From 1% to 2.7% is 1.7 points, and nearly three times as much.)
+      now - before <= min(threshold(setup, before, last), 0.25 * abs(before)) ->
+        " while the average held"
+
+      true ->
+        ", more than the average"
     end
   end
 
@@ -1685,6 +1693,25 @@ defmodule Tycho.Slices do
       last.uncertainty |> Enum.at(gi) |> Enum.at(j) |> List.last() >= bound
   end
 
+  # Of a group too small for the normal curve (a rare class with 9 examples), wrong more often
+  # than the binomial gives by chance, with the same bar. Not with units: they go together.
+  defp small_stands_out?(count, e, last, g, %{rate?: true} = setup) do
+    groups = setup.groupings |> Enum.map(&length(&1.labels)) |> Enum.sum()
+
+    count in 3..9 and g.units == nil and
+      binomial_tail(count, round(e * count), last.error) < 0.05 / groups
+  end
+
+  defp small_stands_out?(_count, _e, _last, _g, _setup), do: false
+
+  # The chance of `k` or more in `n`, each with probability `p`.
+  defp binomial_tail(n, k, p) do
+    Enum.sum_by(k..n//1, fn i ->
+      choose = Enum.reduce(1..i//1, 1.0, fn j, acc -> acc * (n - j + 1) / j end)
+      choose * :math.pow(p, i) * :math.pow(1 - p, n - i)
+    end)
+  end
+
   defp worst_findings(last, setup) do
     %{error: overall, typical: typical} = last
 
@@ -1693,10 +1720,17 @@ defmodule Tycho.Slices do
           for(
             {label, j} <- Enum.with_index(g.labels),
             [count, e, _] <- [stat(last, gi, j)],
-            count >= 10,
+            count >= 3,
             far_worse?(e, last, setup),
-            stands_out?(last, gi, j, g, setup),
-            do: %{label: label, count: count, error: e, units: g.units && Enum.at(g.units, j)}
+            (count >= 10 and stands_out?(last, gi, j, g, setup)) or
+              small_stands_out?(count, e, last, g, setup),
+            do: %{
+              label: label,
+              at: j,
+              count: count,
+              error: e,
+              units: g.units && Enum.at(g.units, j)
+            }
           ),
         hits != [] do
       top = Enum.sort_by(hits, &(-&1.error))
@@ -1716,23 +1750,30 @@ defmodule Tycho.Slices do
             " against #{value(setup, overall)} overall#{setup[:output]}" <>
             if(length(top) > 3, do: ", and #{length(top) - 3} more.", else: ".")
       }
-      |> ends(g)
+      |> ends(g, Enum.take(top, 3))
     end
   end
 
   # Of a model that says all that can be known, the ends of the target are the worst too: what
   # it says of a 1 is the average of the rows like it, and few of those are a 1.
-  defp ends(%{detail: detail} = finding, %{var: "target"}) do
-    Map.merge(finding, %{
-      detail:
-        detail <>
+  defp ends(%{detail: detail} = finding, %{var: "target", labels: labels}, shown) do
+    n = length(labels)
+    near = max(1, round(n / 4))
+
+    expected =
+      if Enum.all?(shown, &(&1.at < near or &1.at >= n - near)),
+        do:
           " Expected at the ends of a target: a model that knows part of it says something " <>
-          "nearer the average.",
+            "nearer the average.",
+        else: ""
+
+    Map.merge(finding, %{
+      detail: detail <> expected,
       hint: "Tycho.Kino.Regression shows whether it could say better, by what it says."
     })
   end
 
-  defp ends(finding, _g), do: finding
+  defp ends(finding, _g, _shown), do: finding
 
   defp found_findings([], _setup, _last), do: []
 
@@ -1837,8 +1878,12 @@ defmodule Tycho.Slices do
   defp alike_text(_, _), do: ""
 
   defp even_finding(last, setup) do
+    # A slice holds at least min_size of the examples, and at most half of them.
+    none? = setup.searched and setup.candidates == []
+    short? = setup.searched and length(setup.search.rows) < 4 * setup.min_size
+
     searched =
-      if setup.searched,
+      if setup.searched and not none?,
         do: " nor among the #{length(setup.candidates)} conditions searched#{alone(setup)}",
         else: ""
 
@@ -1847,7 +1892,7 @@ defmodule Tycho.Slices do
 
     %{
       id: "even",
-      level: if(few? or unsure, do: "info", else: "good"),
+      level: if(few? or none? or short? or unsure, do: "info", else: "good"),
       title: "No group stands out",
       detail:
         "No group given is served much worse than the average#{searched} " <>
@@ -1863,7 +1908,20 @@ defmodule Tycho.Slices do
               " But with rows from #{setup.units.count} groups only (#{setup.units.name}), no " <>
                 "slice searched could be told from chance.",
             else: ""
-          ) <> unsearched(setup)
+          ) <>
+          cond do
+            none? ->
+              " No condition on x could be searched: a slice has at least #{setup.min_size} " <>
+                "examples (min_size:) and at most half of them."
+
+            short? ->
+              " With #{length(setup.search.rows)} examples that is no proof: a condition was " <>
+                "searched only where it holds for #{setup.min_size} of them or more (min_size:), " <>
+                "and a part of x with fewer may be served badly."
+
+            true ->
+              ""
+          end <> unsearched(setup)
     }
   end
 
@@ -1872,7 +1930,7 @@ defmodule Tycho.Slices do
     for {g, gi} <- Enum.with_index(setup.groupings),
         {label, j} <- Enum.with_index(g.labels),
         [count, e, _] <- [stat(last, gi, j)],
-        count >= 10 and far_worse?(e, last, setup) do
+        count >= 5 and far_worse?(e, last, setup) do
       %{label: "#{g.name} #{Args.shown(label)}", count: count, error: e}
     end
     |> Enum.max_by(& &1.error, fn -> nil end)

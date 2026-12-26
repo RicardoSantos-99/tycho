@@ -854,6 +854,65 @@ defmodule Tycho.SlicesTest do
     refute "got_worse" in by_class([{0, 400}, {1, 110}], rates)
   end
 
+  test "what few examples tell, and what they do not" do
+    says = fn y, bad, opts ->
+      wrong = Enum.zip_with(y, bad, fn c, b -> if b, do: rem(c + 1, 3), else: c end)
+      x = Nx.tensor(for i <- 1..length(y), do: [i * 1.0])
+      Slices.find(wrong, Nx.tensor(y), x, opts).findings
+    end
+
+    # 9 of 9 wrong is no chance, however few they are; 3 of 9 may be.
+    y = List.duplicate(0, 150) ++ List.duplicate(1, 150) ++ List.duplicate(2, 9)
+    bad = &(for(i <- 1..300, do: rem(i, 20) == 0) ++ for(i <- 1..9, do: i <= &1))
+    opts = [classes: ~w(A B C), discover: false]
+
+    assert [%{id: "served_worst", detail: "C: 100.0% (9 examples)" <> _}] =
+             says.(y, bad.(9), opts)
+
+    assert [%{id: "even", level: "info", detail: detail}] = says.(y, bad.(2), opts)
+    assert detail =~ "The worst is class C: 22.2% in 9 examples, too few to tell."
+
+    # Nothing found where hardly anything could be is not good news.
+    y = for i <- 1..39, do: rem(i, 2)
+
+    assert [%{id: "even", level: "info", detail: detail}] =
+             says.(y, Enum.map(1..39, &(&1 <= 16)), [])
+
+    assert detail =~ "With 39 examples that is no proof"
+
+    # Of a target, only the ends are expected to be the worst.
+    ys = for i <- 1..400, do: i / 4
+    x = Nx.tensor(for i <- 1..400, do: [rem(i * 13, 400) * 1.0])
+
+    worst = fn wrong? ->
+      preds = for t <- ys, do: if(wrong?.(t), do: t + 30, else: t + 1.0)
+      hd(Slices.find(preds, Nx.tensor(ys), x, discover: false).findings).detail
+    end
+
+    refute worst.(&(&1 >= 25 and &1 < 50)) =~ "Expected"
+    assert worst.(&(&1 >= 75)) =~ "Expected at the ends"
+  end
+
+  test "an average that nearly tripled did not hold" do
+    setup =
+      Slices.setup!(
+        Nx.tensor(for i <- 1..1000, do: [i * 1.0]),
+        Nx.tensor(List.duplicate(0, 950) ++ List.duplicate(1, 50)),
+        [discover: false],
+        "x"
+      )
+
+    observations =
+      for {k, epoch} <- Enum.with_index([10, 10, 10, 10, 10, 27, 27, 28]) do
+        (List.duplicate(0.0, 950) ++ for(i <- 1..50, do: if(i <= k, do: 1.0, else: 0.0)))
+        |> Slices.observe(setup)
+        |> Map.put(:epoch, epoch)
+      end
+
+    finding = Enum.find(Slices.analyze(observations, setup).findings, &(&1.id == "got_worse"))
+    assert finding.title == "class 1 got worse, more than the average"
+  end
+
   test "what is not searched says why" do
     y = Nx.tensor(for i <- 0..399, do: rem(i, 2))
     why = fn x, opts -> Slices.setup!(x, y, opts, "test").why_not end

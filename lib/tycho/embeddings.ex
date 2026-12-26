@@ -236,8 +236,14 @@ defmodule Tycho.Embeddings do
   share of the most common class. Rows that are nearly copies of each other (frames of a
   video) still help one another.
 
+  Least squares is quick, and not the best cut there is. It says a rare class less often than
+  it should (25 rows of 500 that one threshold sets apart perfectly may read 96%), of classes
+  in order along one direction it misses the middle one, and it is held back where two units
+  say nearly the same and the answer is in their difference. So a high number says that the
+  classes are separable, and a low one does not say that they are not.
+
   Layers wider than #{128} units are first reduced by a fixed random projection (a very
-  sparse one, Li et al., 2006).
+  sparse one, Li et al., 2006): what is in one unit of thousands may be lost in it.
   """
   def linear(acts, {:classes, classes}) do
     ids = classes |> Enum.uniq() |> Enum.sort()

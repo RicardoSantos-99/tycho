@@ -148,6 +148,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          searched: s.searched,
          why_not: s.why_not,
          conditions: length(s.candidates),
+         pairs: s.pairs,
          group: Slices.group(s),
          confirm: s.confirm && length(s.confirm.rows),
          groupings: Enum.map(s.groupings, &Map.take(&1, [:name, :labels, :counts, :units])),
