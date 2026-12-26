@@ -326,6 +326,43 @@ defmodule Tycho.RecorderTest do
     end
   end
 
+  test "the weights of a large model are written as they are, and wait for the disk", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "large.tycho")
+    rec = Tycho.record(path, run: "large")
+    {w, _} = Nx.Random.normal(Nx.Random.key(1), shape: {1_000, 400})
+    w = Nx.backend_copy(w, Nx.BinaryBackend)
+    params = %{"dense_0" => %{"kernel" => w}}
+
+    # 160 epochs of 1.6 MB are the 256 MB that may wait for a recorder that does not write.
+    :sys.suspend(rec)
+    parent = self()
+
+    spawn_link(fn ->
+      for epoch <- 0..169 do
+        Tycho.emit(%{"loss" => 0.4}, %{type: :epoch, epoch: epoch, run: "large", params: params})
+        send(parent, {:sent, epoch})
+      end
+
+      Tycho.emit(%{}, %{type: :done, run: "large"})
+      send(parent, :trained)
+    end)
+
+    assert_receive {:sent, 159}, 5_000
+    refute_receive {:sent, 160}, 200
+    ref = Process.monitor(rec)
+    :sys.resume(rec)
+    assert_receive :trained, 20_000
+    assert_receive {:DOWN, ^ref, :process, ^rec, _}, 5_000
+
+    assert [%{status: :completed, epochs: 170}] = Tycho.Runs.list(path)
+    assert_in_delta File.stat!(path).size / (170 * 1.6e6), 1, 0.01
+    weights = for {_, _, %{params: p}} <- Recorder.stream(path) |> Stream.take(3), do: p
+    assert Enum.all?(weights, &(&1["dense_0"]["kernel"] == w)) and weights != []
+    File.rm!(path)
+  end
+
   defp wait(done?, left \\ 100) do
     cond do
       done?.() -> :ok

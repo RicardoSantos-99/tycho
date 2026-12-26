@@ -19,7 +19,7 @@ defmodule Tycho.Recorder do
   ## Format
 
   A sequence of frames, each a 4-byte big-endian length followed by
-  `:erlang.term_to_binary/2` of the frame:
+  `:erlang.term_to_binary/2` of the frame (compressed, but for the weights of a large model):
 
     * `{:tycho_recording, 2, info}` starts each recording session: its id, start
       time, run, the model's topology and what describes the run (hyperparameters,
@@ -66,6 +66,12 @@ defmodule Tycho.Recorder do
   # Frames larger than this are events with weights: skipped when only listing runs, but for
   # a summary or a header (a long run's summary passes it), told by how the frame begins.
   @small 65_536
+  # Frames of weights from this size on are written as they are: compressing them takes a
+  # second for each 30 MB and spares 7% of the file.
+  @plain 1_000_000
+  # Of the weights not written yet, at most this many bytes: past it (a slow disk) the training
+  # waits, or it would fill the memory, and wait for all of them when it ends.
+  @waiting 256_000_000
   @listed ~w(tycho_recording train_viz_recording tycho_summary train_viz_summary
              tycho_annotation train_viz_annotation)
 
@@ -975,6 +981,7 @@ defmodule Tycho.Recorder do
     until = Keyword.get(opts, :until, :done)
 
     me_path = Path.expand(path)
+    waiting = :atomics.new(1, [])
 
     heard = fn
       # Its own events, read back by Tycho.Remote.tail/2 on this node: not again.
@@ -1011,7 +1018,7 @@ defmodule Tycho.Recorder do
         # events (and late findings are added for a moment, see :until).
         if meta[:type] == :done and until == :done,
           do: call(me, {:event, event, :last}),
-          else: GenServer.cast(me, {:event, event})
+          else: send_event(me, event, waiting)
     end
 
     # A recording that is played back is not recorded again: it may be this one.
@@ -1027,6 +1034,7 @@ defmodule Tycho.Recorder do
      %{
        file: file,
        path: path,
+       waiting: waiting,
        id: id,
        owner: owner,
        started: false,
@@ -1104,6 +1112,7 @@ defmodule Tycho.Recorder do
           {:stop, :normal, state}
       end
     else
+      taken(state, meta)
       {:noreply, state}
     end
   end
@@ -1120,8 +1129,11 @@ defmodule Tycho.Recorder do
 
   def handle_cast({:again, _}, state), do: {:noreply, state}
 
-  def handle_cast({:event, event}, state) do
-    case record(state, event) do
+  def handle_cast({:event, {_, meta, _} = event}, state) do
+    written = record(state, event)
+    taken(state, meta)
+
+    case written do
       {:ok, state} -> {:noreply, state}
       {:error, state} -> {:stop, :normal, state}
     end
@@ -1143,6 +1155,32 @@ defmodule Tycho.Recorder do
         {:stop, :normal, :ok, state}
     end
   end
+
+  defp send_event(me, {_, meta, _} = event, waiting) do
+    n = weights(meta)
+    if n > 0, do: wait_for_room(me, waiting, n)
+    :atomics.add(waiting, 1, n)
+    GenServer.cast(me, {:event, event})
+  end
+
+  defp taken(state, meta), do: :atomics.sub(state.waiting, 1, weights(meta))
+
+  defp wait_for_room(me, waiting, n) do
+    there = :atomics.get(waiting, 1)
+
+    if there > 0 and there + n > @waiting and Process.alive?(me) do
+      Process.sleep(5)
+      wait_for_room(me, waiting, n)
+    end
+  end
+
+  # The bytes of the weights and gradients of an event.
+  defp weights(meta), do: tensor_bytes(meta[:params]) + tensor_bytes(meta[:gradients])
+
+  defp tensor_bytes(%Nx.Tensor{} = t), do: Nx.byte_size(t)
+  defp tensor_bytes(%_{} = struct), do: struct |> Map.from_struct() |> tensor_bytes()
+  defp tensor_bytes(%{} = map), do: map |> Map.values() |> Enum.map(&tensor_bytes/1) |> Enum.sum()
+  defp tensor_bytes(_), do: 0
 
   defp close_later(state, run, deadline) do
     :persistent_term.put({__MODULE__, :closing, self()}, run)
@@ -1243,9 +1281,16 @@ defmodule Tycho.Recorder do
   end
 
   defp write(file, term) do
-    data = :erlang.term_to_binary(term, compressed: 6)
+    data =
+      if plain?(term),
+        do: :erlang.term_to_binary(term),
+        else: :erlang.term_to_binary(term, compressed: 6)
+
     :file.write(file, [<<byte_size(data)::32>>, data])
   end
+
+  defp plain?({t, _, %{} = meta}) when is_integer(t), do: weights(meta) >= @plain
+  defp plain?(_), do: false
 
   @doc false
   # Tensors on the binary backend, so the file (or a message to another node) does not

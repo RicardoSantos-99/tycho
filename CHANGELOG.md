@@ -246,6 +246,11 @@
   67 MB each, with no limit. With EXLA the change is now measured there, some 60 times faster, and at
   most 256 MB of weights wait for a panel. Past that an epoch comes without its weights: the change is
   told by epoch, and `Tycho.Kino.Examples` says how many it did not see.
+* **Recording a large model** compressed its weights, a second for each 30 MB, to spare 7% of the file:
+  with 17 million weights and epochs of a third of a second the memory grew by 67 MB an epoch, and the
+  training, once done, waited over a minute. They are now written as they are (82 s became 11, and the
+  report of that recording 6 s where it took 48), and with a slow disk the training waits when 256 MB
+  have not been written. 0.4.0 reads these recordings too.
 * **Trainings of thousands of short epochs**: with EXLA, and the rows in Nx's own backend, the panels
   predicted with the code meant for when nothing compiles. In 5,000 epochs of 5 steps with 14 panels
   open, the training took 117 s where it took 175, and `Tycho.Kino.Examples` was done 2 s after it
