@@ -1009,9 +1009,12 @@ defmodule Tycho.Calibration do
         |> finding(
           "info",
           "Too few examples to tell if it is calibrated",
-          "#{said} (ECE #{num(ece)}). With #{last.n} examples, a model that is right exactly " <>
-            "as often as it says shows an ECE of about #{num(chance.ece)}: nothing here is " <>
-            "beyond chance."
+          "#{said} (ECE #{num(ece)}). With #{last.n} example#{if last.n > 1, do: "s"}, a model that is right exactly " <>
+            "as often as it says shows an ECE of about #{num(chance.ece)}" <>
+            if(chance.ece_sd,
+              do: ", and by bad luck up to #{num(min(1.0, chance.ece + 3 * chance.ece_sd))}",
+              else: ""
+            ) <> ": nothing here is beyond chance."
         )
         |> Map.put(
           :hint,

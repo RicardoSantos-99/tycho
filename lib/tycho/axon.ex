@@ -146,10 +146,10 @@ if Code.ensure_loaded?(Axon) do
     `%{rows, accuracy}`: how often always saying the most common class is right on them.
     `Tycho.Health` compares the validation accuracy with it. With an answer for each position
     of a row (the pixels of a mask, as indices or one-hot) it is `%{rows, accuracy, positions:
-    true}`, of the positions, and so is the validation `:accuracy`. From 50 rows on they also carry
+    true}`, of the positions, and so is the validation `:accuracy`. They also carry
     `meta.validation_parts`, the validation loss of ten parts of the rows (the first, the
-    eleventh, the twenty-first... make one): it tells with them a rise of that loss from what
-    the choice of the rows explains.
+    eleventh, the twenty-first... make one; `[]` with fewer than 20 rows): it tells with them a
+    rise of that loss from what the choice of the rows explains.
 
     Step events carry `meta.first_loss`, the loss of the first batch (with 8 rows or more),
     and epoch events `meta.frozen`, the layers that are frozen, when there are any. `Tycho.Health` uses both.
@@ -1533,14 +1533,15 @@ if Code.ensure_loaded?(Axon) do
       others
     end
 
+    # With fewer rows than that, [] says that they are too few.
     @parts 10
-    @rows_of_parts 50
+    @rows_of_parts 20
 
     defp parts(by_parts, %Nx.Tensor{} = y, %Nx.Tensor{} = pred) do
       n = if Nx.rank(y) > 0, do: Nx.axis_size(y, 0), else: 0
 
-      if n >= @rows_of_parts and Nx.rank(pred) > 0 and Nx.axis_size(pred, 0) == n,
-        do: by_parts.(y, pred) |> Nx.to_flat_list()
+      if Nx.rank(pred) > 0 and Nx.axis_size(pred, 0) == n,
+        do: if(n < @rows_of_parts, do: [], else: by_parts.(y, pred) |> Nx.to_flat_list())
     rescue
       # A loss that cannot be compiled, or that takes the rows all together.
       _ -> nil

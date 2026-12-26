@@ -29,6 +29,12 @@
   * Calibration tells two classes of several taken one for the other, where it advised more training;
   * Regression tells a model that goes the other way (a scale from best to worst in one place and from
     worst to best in the other), where it only said that it was worse than the average;
+  * the check of the data said *many training images almost the same* where each test image had one:
+    now it counts them and shows the pairs;
+  * with fewer than 20 validation rows, a validation loss that goes up is a note and no longer
+    *Overfitting*; from 20 on (it was 50) the ten parts of the rows tell;
+  * two mistakes more than always saying the most common class, in 78 rows, are no longer *worse*, and
+    Calibration tells how large an ECE bad luck can make;
   * Overfitting said that the training loss *kept falling* when it had gone up on the way;
   * Slices said that a group *got worse while the average improved* when it went from 74.0% to 73.6%;
   * a measure of each row given to Slices as a group (`by: [{"brightness", values}]`) is cut at its

@@ -467,14 +467,14 @@ defmodule Tycho.Performance do
     {name, seconds, hint} =
       [
         {"the validation", s.validation,
-         "Use a smaller validation set (a few thousand rows say as much), or run it every few epochs."},
+         "Run it every few epochs, or, with more than a few thousand rows, on fewer: they say as much."},
         {"the gradients", s.gradients,
          "Use a smaller sample in gradients: (Tycho.Axon.attach/2, Tycho.Loop.new/3): a few hundred rows are enough."},
         {if(python?,
            do: "what the training does after its last step",
            else: "what your function does after its last step"
          ), s.rest,
-         "If it is a validation: use fewer rows (a few thousand say as much), or run it every few epochs. If it makes samples: fewer or shorter ones."},
+         "If it is a validation: run it every few epochs, or, with more than a few thousand rows, on fewer: they say as much. If it makes samples: fewer or shorter ones."},
         {if(python?, do: "measuring the layers", else: "copying the weights"), s.params,
          if(python?,
            do: "Leave model= out of run.start if nobody looks at the gradients.",

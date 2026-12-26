@@ -885,9 +885,10 @@ defmodule Tycho.Loop do
   end
 
   # The validation loss given row by row: its mean, and that of ten parts of the rows (the
-  # first, the eleventh, the twenty-first... make one), as Tycho.Axon sends them.
+  # first, the eleventh, the twenty-first... make one), as Tycho.Axon sends them. None of them
+  # with fewer rows than twenty: [] says that they are too few.
   @parts 10
-  @rows_of_parts 50
+  @rows_of_parts 20
 
   defp by_rows(metrics) do
     given =
@@ -906,11 +907,18 @@ defmodule Tycho.Loop do
         rows = length(losses)
 
         parts =
-          if rows >= @rows_of_parts and is_number(loss) do
-            losses
-            |> Enum.take(rows - rem(rows, @parts))
-            |> Enum.chunk_every(@parts)
-            |> Enum.zip_with(&mean/1)
+          cond do
+            not is_number(loss) ->
+              nil
+
+            rows < @rows_of_parts ->
+              []
+
+            true ->
+              losses
+              |> Enum.take(rows - rem(rows, @parts))
+              |> Enum.chunk_every(@parts)
+              |> Enum.zip_with(&mean/1)
           end
 
         {Enum.map(metrics, fn {name, x} -> {name, if(name == k, do: loss, else: x)} end), parts}

@@ -2021,7 +2021,8 @@ defmodule Tycho.Data do
         pairs: Enum.take(pairs, 50),
         disagree: disagree,
         alike: once.(r.alike),
-        group: r.group
+        # One each is no group: the pairs say more.
+        group: if(r.group == 1 and copies != [], do: nil, else: r.group)
       }
     end
   end
@@ -2501,9 +2502,13 @@ defmodule Tycho.Data do
       finding(
         "near_groups",
         "critical",
-        "Most test images have many training images almost the same",
-        "For half of them, at least #{k} training #{images(k)} far closer than the next one: the " <>
-          "frames of a video, a burst of photos, or images altered before the split.",
+        if(k == 1,
+          do: "Many test images have a training image almost the same",
+          else: "Most test images have many training images almost the same"
+        ),
+        "For half of them, at least #{k} training #{images(k)} far closer than the next one: " <>
+          if(k == 1, do: "the same image in both sets, ", else: "") <>
+          "the frames of a video, a burst of photos, or images altered before the split.",
         @test_is_seen <>
           "Split by video (scene, person, original image), and say it with group:. To augment, " <>
           "split first."
@@ -2517,7 +2522,7 @@ defmodule Tycho.Data do
         "near_groups",
         "warning",
         "The images come in groups almost the same",
-        "Half of them have at least #{k} others far closer than the next one: the frames of a " <>
+        "Half of them have at least #{k} #{if k == 1, do: "other", else: "others"} far closer than the next one: the frames of a " <>
           "video, a burst of photos, or altered images of the same one.",
         "Keep each group on one side when you split, or the test score is about images the " <>
           "model has seen. Say which go together with group:."

@@ -53,7 +53,8 @@ defmodule Tycho.Health do
     * `:validation_parts` (epoch events): the validation loss of ten parts of its rows, always
       the same ones. A validation set is a sample, and with a few hundred rows another one
       would put the best epoch elsewhere: the rise since then counts as overfitting when it is
-      two standard errors of what it is in each part. Without them, any rise of 2% does.
+      two standard errors of what it is in each part. `[]` says that the rows are too few to
+      tell: no rise counts. Without this key, any rise of 2% does.
 
   ## Alerts that come and go
 
@@ -952,8 +953,11 @@ defmodule Tycho.Health do
 
     state =
       case meta[:validation_parts] do
-        [_, _ | _] = parts when is_number(val) -> put_in(state.parts[e], parts)
-        _ -> state
+        parts when is_list(parts) and length(parts) != 1 and is_number(val) ->
+          put_in(state.parts[e], parts)
+
+        _ ->
+          state
       end
 
     state
@@ -1119,18 +1123,31 @@ defmodule Tycho.Health do
     wrong = round((1 - accuracy) * n)
     always = round((1 - base) * n)
 
+    # What chance alone does to the difference of two such counts.
+    luck = 2 * :math.sqrt(always)
+
     if always >= 10 and wrong > 0.8 * always do
       raise_alert(
         state,
         "one_class",
         if(wrong > 0.95 * always or base >= 0.9, do: "warning", else: "info"),
         where,
-        if(wrong > 1.05 * always,
-          do: "The answers are worse than always saying the most common class",
-          else: "The answers are hardly better than always saying the most common class"
-        ),
+        cond do
+          wrong > 1.05 * always and wrong > always + luck ->
+            "The answers are worse than always saying the most common class"
+
+          wrong >= always ->
+            "The answers are no better than always saying the most common class"
+
+          true ->
+            "The answers are hardly better than always saying the most common class"
+        end,
         "On validation it is wrong #{wrong} times in #{n} (accuracy #{pct(accuracy)}), and " <>
-          "always saying the most common class would be #{always} times (#{pct(base)}).",
+          "always saying the most common class would be #{always} times (#{pct(base)})." <>
+          if(n < 1000 and abs(wrong - always) <= luck and not is_map_key(baseline, :positions),
+            do: " On so few rows, #{round(luck)} more or fewer can be chance.",
+            else: ""
+          ),
         one_class_hint(baseline, trained)
       )
     else
@@ -1302,7 +1319,12 @@ defmodule Tycho.Health do
               where,
               "The validation loss went up, perhaps by chance",
               detail <>
-                " It did not in every part of the validation rows: which rows are in it may explain the rise.",
+                if(state.parts[e] == [],
+                  do:
+                    " The validation rows are too few to tell: which ones they are may explain the rise.",
+                  else:
+                    " It did not in every part of the validation rows: which rows are in it may explain the rise."
+                ),
               "Wait before stopping it: if it is overfitting, it goes on. More validation rows tell sooner."
             )
           else
@@ -1368,6 +1390,8 @@ defmodule Tycho.Health do
   # varies from one to another? (On 345 ordinary trainings with 100 to 1000 validation rows,
   # against 2000 to 10,000 other rows: the first time it showed, a rise of 2% alone was wrong
   # about the network in 23% of them, and this one in 7%.)
+  defp by_the_rows?([], []), do: true
+
   defp by_the_rows?([_, _ | _] = before, [_, _ | _] = now) when length(before) == length(now) do
     rises = Enum.zip_with(before, now, &if(is_number(&1) and is_number(&2), do: &2 - &1))
 
@@ -1462,7 +1486,7 @@ defmodule Tycho.Health do
     end
   end
 
-  defp few_rows?(_, _), do: false
+  defp few_rows?(parts, _), do: parts == []
 
   defp apart_hint(language) do
     "Measure the loss of some training rows as the validation's is. If it is as high, the difference is in how it is measured: " <>

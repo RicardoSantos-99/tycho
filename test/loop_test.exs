@@ -219,7 +219,8 @@ defmodule Tycho.LoopTest do
       assert sent.(Nx.tensor(losses) |> Nx.reshape({57, 1})) == {28.0, parts}
 
       # Too few rows to say anything, one number, and a loss that broke.
-      assert sent.(Enum.take(losses, 49)) == {24.0, nil}
+      assert sent.(Enum.take(losses, 19)) == {9.0, []}
+      assert sent.(Enum.take(losses, 20)) == {9.5, for(i <- 0..9, do: i + 5.0)}
       assert sent.(0.25) == {0.25, nil}
       assert sent.(Nx.tensor([0.25])) == {0.25, nil}
       assert sent.([:nan | losses]) == {:nan, nil}

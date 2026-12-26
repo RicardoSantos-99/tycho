@@ -61,10 +61,10 @@ ones, and the panel looks at whether the rise shows across them:
 * it may be a few rows: **The validation loss went up, perhaps by chance**, a note. Seven times in
   ten it was overfitting there too, so wait some epochs: if it is, it goes on.
 
-With fewer than 50 rows, or in a training that does not go through `Tycho.Axon.attach/2`, there are
-no parts, and any rise of 2% is told as overfitting. A `Tycho.Loop` sends them if its function
-gives the validation loss of each row, and any other loop can (`validation_parts`, in
-`Tycho.Health`).
+With fewer than 20 rows it is always the note: they are too few to tell. In a training that does
+not go through `Tycho.Axon.attach/2` there are no parts, and any rise of 2% is told as overfitting.
+A `Tycho.Loop` sends them if its function gives the validation loss of each row, and any other loop
+can (`validation_parts`, in `Tycho.Health`).
 
 ### Accuracy with a rare class
 

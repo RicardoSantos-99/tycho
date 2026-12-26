@@ -369,6 +369,7 @@ defmodule Tycho.CalibrationTest do
              observed.findings
 
     assert f.detail =~ "With 200 examples, a model that is right exactly as often as it says"
+    assert f.detail =~ ~r/an ECE of about 0\.0\d+, and by bad luck up to 0\.[01]\d+: nothing here/
     assert_in_delta observed.chance.ece, 0.05, 0.02
 
     # One that is too sure is found with as few.

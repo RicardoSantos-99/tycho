@@ -91,6 +91,20 @@ defmodule Tycho.HealthTest do
       refute "overfitting" in Enum.map(active(later.(0.7)), & &1.id)
     end
 
+    test "a handful of validation rows is not told as overfitting" do
+      rows = [{1.0, 1.0}, {0.8, 0.7}, {0.6, 0.8}, {0.5, 0.9}, {0.4, 0.95}, {0.3, 1.0}]
+
+      h =
+        for {{t, v}, e} <- Enum.with_index(rows), reduce: Tycho.Health.new() do
+          h ->
+            m = %{"loss" => t, "validation_loss" => v}
+            Tycho.Health.observe(h, m, %{type: :epoch, epoch: e, validation_parts: []})
+        end
+
+      assert [%{id: "validation_up", level: "info", detail: detail}] = active(h)
+      assert detail =~ "The validation rows are too few to tell"
+    end
+
     test "a training loss that went up on the way did not keep falling" do
       says = fn rows ->
         Tycho.Health.new() |> epochs(rows, 0) |> active() |> Enum.find(&(&1.id == "overfitting"))
@@ -1276,6 +1290,23 @@ defmodule Tycho.HealthTest do
     assert [%{id: "one_class", level: "warning"} = a] = Health.alerts(run.([60, 55, 52]))
     assert a.detail =~ "wrong 52 times in 40000 (accuracy 99.87%)"
     assert a.detail =~ "would be 60 times (99.85%)"
+    assert a.title =~ "hardly better" and not (a.detail =~ "chance")
+
+    # Two mistakes more in 78 are not worse, and twenty are.
+    few = fn wrong ->
+      for e <- 0..2, reduce: Health.new() do
+        s ->
+          m = %{"loss" => 0.5, "validation_accuracy" => 1 - wrong / 78}
+
+          Health.observe(s, m, %{type: :epoch, epoch: e, baseline: %{rows: 78, accuracy: 61 / 78}})
+      end
+      |> Health.alerts()
+      |> Enum.find(&(&1.id == "one_class"))
+    end
+
+    assert few.(19).title =~ "are no better than" and few.(37).title =~ "are worse than"
+    assert few.(19).detail =~ "On so few rows, 8 more or fewer can be chance."
+
     # Over once it finds them, and then forgotten.
     assert Health.alerts(run.([60, 55, 52, 20])) == []
     # NaN outputs answer the first class, whatever the row: that is no answer. With the

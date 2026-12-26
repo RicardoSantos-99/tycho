@@ -424,8 +424,8 @@ defmodule Tycho.AxonTest do
     assert length(parts) == 10
 
     # Too few rows to tell, and a loss that does not come out as a number for some of them.
-    {_, meta} = run.({x[0..48], y[0..48]}, :mean_squared_error)
-    refute is_map_key(meta, :validation_parts)
+    {_, meta} = run.({x[0..18], y[0..18]}, :mean_squared_error)
+    assert meta.validation_parts == []
 
     whole = fn y, p ->
       if Nx.axis_size(y, 0) < n,
