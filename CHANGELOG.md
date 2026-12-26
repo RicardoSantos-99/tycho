@@ -241,6 +241,12 @@
 * **`Tycho.Data.check/3` notices a 0 that is no measure**: a blood pressure, a cholesterol, of 0 in a
   column where nothing is near it and the others are far. It is a note, as it may be a real 0; the
   0 of a house without a garage is not told.
+* **Trainings of thousands of short epochs**: with EXLA, and the rows in Nx's own backend, the panels
+  predicted with the code meant for when nothing compiles. In 5,000 epochs of 5 steps with 14 panels
+  open, the training took 117 s where it took 175, and `Tycho.Kino.Examples` was done 2 s after it
+  instead of 58. That panel also waits longer between two analyses the longer they take, and sends a
+  page that opens 500 of the epochs at most (what it says is still of all): the report of that
+  training went from 44 MB to 10.
 * **Slices is up to 29 times faster when the answer is a number** and there are many columns. With
   3,060 rows of 81 columns it took 19 seconds at each epoch, 86 with `group:`, and was still behind
   long after the training had ended. It takes under 3, and finds the same slices.

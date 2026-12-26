@@ -56,6 +56,12 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     alias Tycho.Kino.Follow
 
     @flush 200
+    # What each analysis goes over is every epoch there was, so in a long training the next
+    # one waits longer, for the widget to keep up: this many times what the last one took.
+    @rest 5
+    @longest 10_000
+    # The epochs a page that opens is sent, at most (a curve has no room for more).
+    @epochs_sent 500
     @shown_features 8
 
     @doc """
@@ -268,6 +274,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
          pending: [],
          stats: nil,
          scheduled: false,
+         took: 0,
          error: nil,
          # The epochs left out since the last one that was not.
          broken: [],
@@ -281,7 +288,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     def handle_connect(ctx) do
       # What it shows is of every epoch there was, also of those not sent yet.
       ctx = if ctx.assigns.scheduled, do: flush(ctx), else: ctx
-      columns = ctx.assigns.observations |> Enum.reverse() |> Enum.map(&column/1)
+      columns = ctx.assigns.observations |> Enum.reverse() |> spread() |> Enum.map(&column/1)
 
       {:ok,
        Map.merge(ctx.assigns.client, %{
@@ -435,19 +442,33 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     def handle_info(_msg, ctx), do: {:noreply, ctx}
 
+    # Evenly spread, the first and the last always there.
+    defp spread(observations) do
+      last = length(observations) - 1
+
+      if last < @epochs_sent do
+        observations
+      else
+        at = MapSet.new(0..(@epochs_sent - 1), &round(&1 * last / (@epochs_sent - 1)))
+        for {obs, i} <- Enum.with_index(observations), i in at, do: obs
+      end
+    end
+
     defp flush(ctx) do
+      started = System.monotonic_time(:millisecond)
       a = ctx.assigns
       result = Examples.analyze(Enum.reverse(a.observations), a.labels, a.indices, a.options)
       stats = client_stats(result)
 
       broadcast_event(ctx, "update", %{
-        columns: a.pending |> Enum.reverse() |> Enum.map(&column/1),
+        columns: a.pending |> Enum.reverse() |> spread() |> Enum.map(&column/1),
         stats: stats,
         # (An epoch may have been left out since: its message stays.)
         error: a.error
       })
 
-      assign(ctx, pending: [], stats: stats, scheduled: false)
+      took = System.monotonic_time(:millisecond) - started
+      assign(ctx, pending: [], stats: stats, scheduled: false, took: took)
     end
 
     @impl true
@@ -491,7 +512,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     defp schedule(%{assigns: %{scheduled: true}} = ctx), do: ctx
 
     defp schedule(ctx) do
-      Process.send_after(self(), :flush, @flush)
+      wait = (@rest * ctx.assigns.took) |> max(@flush) |> min(@longest)
+      Process.send_after(self(), :flush, wait)
       assign(ctx, scheduled: true)
     end
 

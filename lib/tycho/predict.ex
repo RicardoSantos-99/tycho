@@ -343,15 +343,16 @@ defmodule Tycho.Predict do
       {_init, predict} = Axon.build(model, mode: :inference)
       axon = fn params, x -> predict.(model_state(params), x) end
 
-      # A chain of dense layers on the binary backend: the same computation through
-      # Tycho.Topology, whose products are several times faster there.
+      # A chain of dense layers on the binary backend, with nothing to compile it: the same
+      # computation through Tycho.Topology, whose products are several times faster there.
+      # Compiled (EXLA), the model itself is faster, wherever the rows are.
       case dense_chain(model) do
         nil ->
           axon
 
         topology ->
           fn params, x ->
-            if Tycho.Linalg.binary?(x) do
+            if Tycho.Linalg.binary?(x) and not compiled?() do
               topology |> Tycho.Topology.forward(data(params), x) |> List.last()
             else
               axon.(params, x)
@@ -363,6 +364,9 @@ defmodule Tycho.Predict do
             "expected an Axon model, a topology or a prediction function, got: #{inspect(model)}"
     end
   end
+
+  defp compiled?,
+    do: Nx.Defn.default_options()[:compiler] not in [nil, Nx.Defn.Evaluator]
 
   defp output!(%Nx.Tensor{} = out, x) do
     rows = Tycho.Inputs.rows(x)

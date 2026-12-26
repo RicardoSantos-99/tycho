@@ -405,6 +405,27 @@ defmodule Tycho.Kino.ExamplesTest do
     Tycho.stop(:examples_widget_test)
   end
 
+  test "a page that opens in a long training is sent some of the epochs, and what all of them say" do
+    widget = Tycho.Kino.Examples.new(run: "long", id: :examples_long_test)
+    y = Nx.tensor([0, 1, 1])
+
+    for epoch <- 0..1199 do
+      p = if epoch == 700, do: 0.9, else: 0.2
+      probs = Nx.tensor([[0.9, 0.1], [1 - p, p], [0.1, 0.9]])
+      Tycho.Examples.emit(probs, y, run: "long", epoch: epoch)
+    end
+
+    data = connect(widget)
+    epochs = Enum.map(data.columns, & &1.epoch)
+    assert length(epochs) == 500 and epochs == Enum.sort(epochs)
+    assert hd(epochs) == 0 and List.last(epochs) == 1199
+    assert data.stats.epochs == 1200
+    # Right in one epoch only, which counts even if it is not among those sent.
+    assert Enum.at(data.stats.first_right, 1) == 700
+    assert Enum.at(data.stats.forgets, 1) == 1
+    Tycho.stop(:examples_long_test)
+  end
+
   test "examples observed elsewhere, without a start event, are drawn" do
     widget = Tycho.Kino.Examples.new(run: "seen", id: :examples_seen_test)
     connect(widget)

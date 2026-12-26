@@ -76,6 +76,53 @@ defmodule Tycho.PredictTest do
     assert_raise ArgumentError, ~r/shape/, fn -> Predict.check_input!(model, Nx.iota({2, 36})) end
   end
 
+  defmodule Noted do
+    @moduledoc false
+    # The evaluator, telling the process that it was asked.
+    @behaviour Nx.Defn.Compiler
+    alias Nx.Defn.Evaluator
+
+    @impl true
+    defdelegate __partitions_options__(opts), to: Evaluator
+    @impl true
+    defdelegate __to_backend__(opts), to: Evaluator
+    @impl true
+    defdelegate __shard_jit__(key, mesh, vars, fun, args, opts), to: Evaluator
+
+    @impl true
+    def __jit__(key, vars, fun, args, opts) do
+      send(self(), :compiled)
+      Evaluator.__jit__(key, vars, fun, args, opts)
+    end
+
+    @impl true
+    def __compile__(key, vars, fun, opts) do
+      send(self(), :compiled)
+      Evaluator.__compile__(key, vars, fun, opts)
+    end
+  end
+
+  test "with a compiler, a chain of dense layers is compiled, wherever its rows are" do
+    model =
+      Axon.input("x", shape: {nil, 3})
+      |> Axon.dense(4, activation: :relu)
+      |> Axon.dense(2, activation: :softmax)
+
+    {init, _} = Axon.build(model)
+    params = init.(Nx.template({1, 3}, :f32), Axon.ModelState.empty()).data
+    x = Nx.iota({5, 3}, type: :f32, backend: Nx.BinaryBackend)
+    predict = Tycho.Predict.build(model)
+
+    plain = predict.(params, x)
+    refute_received :compiled
+
+    before = Nx.Defn.default_options(compiler: Noted)
+    on_exit(fn -> Nx.Defn.default_options(before) end)
+    compiled = predict.(params, x)
+    assert_received :compiled
+    assert Nx.to_number(Nx.all_close(plain, compiled, atol: 1.0e-6)) == 1
+  end
+
   test "the confusion snapshot rounds probabilities and picks the class" do
     probs = Nx.tensor([[0.12345, 0.87655], [0.9, 0.1], [:nan, :nan]])
     snap = Tycho.Kino.Confusion.snapshot(3, probs, [1, 1, 0])
