@@ -1543,9 +1543,10 @@ defmodule Tycho.Health do
     # learn. Or huge by itself, for this loss: with a target in the thousands it always is.
     size = if is_number(loss), do: abs(loss), else: 0.0
     largest = largest(first)
-    # While the loss goes on falling, it takes more than one as large as the loss itself: a
-    # network that learns its rows by heart gets there from almost nothing, and nothing breaks.
-    least = min(1.0, size) * if(lowest_yet?(state), do: 10, else: 1)
+    # Until the loss is halfway back to where it began, it takes more than one as large as the
+    # loss itself: a network that learns its rows by heart gets there from almost nothing, with
+    # a loss that goes up and down on its way, and nothing breaks.
+    least = min(1.0, size) * if(still_down?(state), do: 10, else: 1)
 
     exploding =
       for n <- names,
@@ -1589,11 +1590,12 @@ defmodule Tycho.Health do
     end
   end
 
-  # The training loss of this epoch is the lowest so far.
-  defp lowest_yet?(%{epochs: epochs}) do
-    case Enum.reverse(epochs) do
-      [{_, t, _}, _ | _] when is_number(t) ->
-        Enum.all?(epochs, fn {_, before, _} -> not is_number(before) or t <= before end)
+  # The training loss fell, and of what it fell it has not given back half.
+  defp still_down?(%{epochs: epochs}) do
+    case for({_, t, _} <- epochs, is_number(t), do: t) do
+      [first, _ | _] = losses ->
+        lowest = Enum.min(losses)
+        lowest < first and List.last(losses) <= lowest + (first - lowest) / 2
 
       _ ->
         false

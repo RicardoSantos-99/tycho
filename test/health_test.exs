@@ -1106,8 +1106,10 @@ defmodule Tycho.HealthTest do
     assert "exploding" in run.([{2.6, 5.0e3, 0.5}])
     # Rows learned by heart: from almost nothing to 0.76, and the loss never stops falling.
     refute "exploding" in run.([{1.386, 1.0e-3, 5.0e-3}, {0.9, 0.2, 0.1}, {0.6, 0.76, 0.2}])
-    # The same, and the loss went back up.
-    assert "exploding" in run.([{1.386, 1.0e-3, 5.0e-3}, {0.5, 0.2, 0.1}, {0.6, 0.76, 0.2}])
+    # The same, with a loss that goes up a little on its way.
+    refute "exploding" in run.([{1.386, 1.0e-3, 5.0e-3}, {0.5, 0.2, 0.1}, {0.6, 0.76, 0.2}])
+    # And one that went back to where it began.
+    assert "exploding" in run.([{1.386, 1.0e-3, 5.0e-3}, {0.5, 0.2, 0.1}, {1.3, 1.4, 0.2}])
   end
 
   test "layers frozen on purpose are as they should be" do

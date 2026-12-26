@@ -22,10 +22,12 @@
     also when some were copies, and that *what tells them apart is not in x* also when their labels
     were wrong. It says what it cannot tell apart, and when equal rows agree on the label no more often
     than any two rows, it asks whether `x` and `y` are in step;
-  * Health called *exploding gradients*, and critical, one that grew to 0.76 while the loss never
-    stopped falling, and spoke of rare classes with four as common as one another: of a model right
-    99.5% of the time in training and no better than chance in validation it now says that, and where to
-    look (rows out of step with their answers, a validation prepared in another way);
+  * Health called *exploding gradients*, and critical, one that grew to 0.76 in a training that was
+    learning its rows by heart. Until the loss is halfway back to where it began, it now takes a
+    gradient ten times as large as the loss;
+  * Health spoke of rare classes with four as common as one another: of a model right 99.5% of the
+    time in training and no better than chance in validation it now says that, and where to look (rows
+    out of step with their answers, a validation prepared in another way);
   * Calibration tells two classes of several taken one for the other, where it advised more training;
   * Regression tells a model that goes the other way (a scale from best to worst in one place and from
     worst to best in the other), where it only said that it was worse than the average;
