@@ -75,6 +75,20 @@ defmodule Tycho.DiagnosisTest do
     assert Diagnosis.summary(state).headline == "Nothing serious found (1 note)."
   end
 
+  test "a headline of nothing serious says when nobody looked at the answers" do
+    trained =
+      Diagnosis.new()
+      |> Diagnosis.observe(%{}, reported("data", [%{id: "dup", level: "info", title: "Dup"}], []))
+      |> Diagnosis.observe(%{loss: 0.5}, %{type: :epoch, epoch: 0})
+
+    assert Diagnosis.summary(trained).headline ==
+             "Nothing serious found in how it trained (1 note); its answers were not looked at."
+
+    # An analysis of the answers that found nothing still looked at them.
+    seen = Diagnosis.observe(trained, %{}, reported("regression", [], epoch: 0))
+    assert Diagnosis.summary(seen).headline == "Nothing serious found (1 note)."
+  end
+
   test "a run that compiles with EXLA is not told to" do
     timing = %{steps: 100, compute: 1.0, data: 0.01, overhead: 0.01, seconds: 1.02}
 

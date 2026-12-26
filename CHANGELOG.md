@@ -6,6 +6,8 @@
   on which it is false:
   * *nothing serious found* of a model that ends in a softmax over a single output, which answers 1 to
     every row while its loss goes down. Health says it from the first epoch, as critical;
+  * *nothing serious found*, in the Diagnosis, when nothing had looked at what the model answers: it
+    now says so;
   * Health called *overfitting* a validation loss that rose while the training loss had blown up or
     only bounced, and said of a loss that had stopped where it started that it *may have converged*;
   * the data check called *exact copies*, and critical, the rows of whoever has nothing written (who

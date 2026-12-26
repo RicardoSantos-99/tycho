@@ -53,6 +53,9 @@ defmodule Tycho.Diagnosis do
     "what_if" => Tycho.Kino.WhatIf
   }
 
+  # The sources that look at what the model answers.
+  @answers ~w(calibration regression slices forecast labels anomaly)
+
   @doc """
   A new diagnosis. Options: `:loss` (the name of the loss, for `Tycho.Health`) and
   `:batch_size` (for `Tycho.Performance`).
@@ -202,6 +205,11 @@ defmodule Tycho.Diagnosis do
   @doc """
   The diagnosis in short: `%{headline, counts, epoch, findings}`. `counts` has the
   number of active findings of each level; `headline` says the most serious in a line.
+
+  A loss that goes down does not tell whether the model is any good: with the targets out
+  of step with the rows, it still learns their average. When nothing serious was found and
+  no analysis of the answers reported (`Tycho.Calibration`, `Tycho.Regression`,
+  `Tycho.Slices`...), the headline says that the answers were not looked at.
   """
   def summary(state) do
     findings = findings(state)
@@ -209,20 +217,29 @@ defmodule Tycho.Diagnosis do
     counts = Map.new(Map.keys(@levels), fn l -> {l, Enum.count(active, &(&1.level == l))} end)
 
     %{
-      headline: headline(active, counts),
+      headline: headline(active, counts, unseen?(state)),
       counts: counts,
       epoch: state.epoch,
       findings: findings
     }
   end
 
-  defp headline([], _), do: "Nothing found yet."
+  # Whether the model trained and nothing that looks at its answers told what it saw.
+  defp unseen?(state) do
+    state.epoch != nil and
+      not Enum.any?(state.reported, fn {_, e} -> e.source in @answers end)
+  end
 
-  defp headline(active, counts) do
+  defp headline([], _, _), do: "Nothing found yet."
+
+  defp headline(active, counts, unseen?) do
     case Enum.find(active, &(&1.level in ["critical", "warning"])) do
       nil ->
-        "Nothing serious found" <>
-          if(counts["info"] > 0, do: " (#{plural(counts["info"], "note")}).", else: ".")
+        notes = if counts["info"] > 0, do: " (#{plural(counts["info"], "note")})", else: ""
+
+        if unseen?,
+          do: "Nothing serious found in how it trained#{notes}; its answers were not looked at.",
+          else: "Nothing serious found#{notes}."
 
       top ->
         serious =
