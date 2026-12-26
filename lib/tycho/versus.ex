@@ -984,7 +984,9 @@ defmodule Tycho.Versus do
 
     cond do
       times > 100 ->
-        "The two are about as good here: more data would hardly settle it."
+        "The difference seen is so small that, if it is the real one, it would take over 100 " <>
+          "times as much data to show. A larger one, either way, is still possible: the " <>
+          "interval says how large."
 
       times > 1 ->
         "If the difference is real, it takes about #{times(times)} as much data to show#{games(r)}" <>
@@ -1018,7 +1020,8 @@ defmodule Tycho.Versus do
 
     if enough,
       do: "If the difference is real, it takes about #{enough} runs of #{whose} to show.",
-      else: "The two are about as good here: more runs would hardly settle it."
+      else:
+        "The difference seen is so small that, if it is the real one, more runs would hardly show it."
   end
 
   defp times(t) when t < 1.95, do: "#{:erlang.float_to_binary(t, decimals: 1)} times"

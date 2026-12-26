@@ -215,6 +215,36 @@ defmodule Tycho.RegressionTest do
       assert get(f, "below_zero").title == "It says less than 0, and no target is"
     end
 
+    test "a feature that is one value in most rows is looked at too" do
+      # A holiday in 7 of 100 rows, an amount of rain that is 0 in the others, and a flag that
+      # few rows do not have.
+      for {on, off, said} <- [
+            {fn _ -> 1.0 end, 0.0, "where x2 = 1"},
+            {fn i -> 1.0 + i end, 0.0, "where x2 ≥ "},
+            {fn _ -> 0.0 end, 1.0, "where x2 = 0"}
+          ] do
+        :rand.seed(:exsss, {4, 5, 6})
+        says = for _ <- 1..1000, do: 10 * :rand.normal()
+        flag = for i <- 0..999, do: if(rem(i, 14) == 0, do: on.(i), else: off)
+
+        is =
+          Enum.zip_with(says, flag, &(&1 + :rand.normal() + if(&2 == off, do: 0, else: 3)))
+
+        t = &Nx.tensor(&1, type: :f32)
+        x = t.(Enum.map(flag, &[:rand.normal(), &1]))
+        f = get(Tycho.Regression.find(t.(says), t.(is), x).findings, "feature_pattern")
+        assert f.title == "The errors follow x2"
+        assert f.detail =~ said
+      end
+    end
+
+    test "an average that is off by less than a finding is told" do
+      f = points(5000) |> found(&(&1.p - 0.25), &(&1.p + &1.noise))
+      assert %{level: "good", detail: detail} = get(f, "sound")
+      refute detail =~ "neither too high"
+      assert detail =~ ~r/its mean is 0\.3\d* too low/
+    end
+
     test "targets cut at a value" do
       cut = &min(&1.p + &1.noise, 80.0)
       f = points(1000) |> found(& &1.p, cut) |> get("at_the_cap")

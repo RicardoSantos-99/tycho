@@ -18,7 +18,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       the other charts are of one of them (`:output`, the first when it is not given), and this
       one tells how well each is predicted.
     * **What stands out**, in words: too much or too little on average, errors that follow
-      the prediction or a feature, a few examples that hold most of the error (the findings
+      the prediction or a feature, a few examples that hold much of the error (the findings
       of `Tycho.Regression`). They are also reported to `Tycho.Diagnosis`.
     * **Largest errors** and **errors that grew** across the epochs, as lists; clicking
       one shows its prediction over the epochs and its inputs, and picks it out in

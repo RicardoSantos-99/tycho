@@ -10,6 +10,8 @@ defmodule Tycho.Residuals do
   @parts 10
   # Examples for a pattern to be more than a few of them.
   @enough 50
+  # And in a part of a column that is mostly one value.
+  @few_rows 10
 
   # Shares of the squared error (or of the variance of the errors).
   @bias 0.3
@@ -73,7 +75,9 @@ defmodule Tycho.Residuals do
   end
 
   # The rows in at most 10 parts of about the same size, by value; equal values stay
-  # together. `from` is the smallest value of each, `single?` whether it is the only one.
+  # together, and the few other rows of a column that is mostly one value (a flag of the
+  # holidays, millimeters of rain) are a part of their own: with that value, or left out,
+  # nothing would be said of them. `from` is the smallest value of each, `single?` whether it is the only one.
   defp parts(values) do
     size = length(values) / @parts
 
@@ -86,9 +90,11 @@ defmodule Tycho.Residuals do
 
     {full, rest} =
       Enum.reduce(equal, {[], []}, fn same, {full, part} ->
+        alone? = length(same) >= size and rows_in(part) >= @few_rows
+        {full, part} = if alone?, do: {[part | full], []}, else: {full, part}
         part = [same | part]
 
-        if part |> Enum.map(&length/1) |> Enum.sum() >= size,
+        if rows_in(part) >= size,
           do: {[part | full], []},
           else: {full, part}
       end)
@@ -96,9 +102,16 @@ defmodule Tycho.Residuals do
     # What is left at the end is too little for a part of its own.
     full =
       case {rest, full} do
-        {[], full} -> full
-        {rest, []} -> [rest]
-        {rest, [last | full]} -> [rest ++ last | full]
+        {[], full} ->
+          full
+
+        {rest, []} ->
+          [rest]
+
+        {rest, [last | full]} ->
+          if rows_in(last) >= 2 * size and rows_in(rest) >= @few_rows,
+            do: [rest, last | full],
+            else: [rest ++ last | full]
       end
 
     parts = Enum.reverse(full)
@@ -346,7 +359,7 @@ defmodule Tycho.Residuals do
       |> Enum.take(-3)
       |> Enum.all?(&(&1.metrics.rmse != nil and off(&1.metrics, setup) * sign(off) >= 0.5))
 
-    if abs(off) >= 1 and abs(m.bias) >= 4 * sd / :math.sqrt(n) and held? do
+    if abs(off) >= 1 and beyond_chance?(s) and held? do
       said = mean(s.predictions)
       is = said - m.bias
 
@@ -365,6 +378,9 @@ defmodule Tycho.Residuals do
 
   defp bias(_, _, _), do: nil
 
+  defp beyond_chance?(%{n: n, metrics: m}),
+    do: abs(m.bias) >= 4 * :math.sqrt(max(m.mse - m.bias ** 2, 0.0) / n) and m.bias != 0
+
   # How far off, 1 being worth a word: as a share of the RMSE or, for a target that is never
   # negative, of its mean (with a long tail the RMSE is so large that nothing is a share of
   # it, and still all the predictions together add up to much less).
@@ -379,9 +395,16 @@ defmodule Tycho.Residuals do
 
     if abs(raw_share(raw)) < abs(share) / 2 and ratio > 0,
       do:
-        "Before inverse: it is about centered. The average of a log turned back is not the " <>
-          "average: it is nearer the middle of the possible values, which a long tail leaves " <>
-          "below. Multiplying the predictions by #{num(ratio)} puts the average right (take the " <>
+        "Before inverse: it is about centered. " <>
+          if(m.bias < 0,
+            do:
+              "The average of a log turned back is not the average: it is nearer the middle of " <>
+                "the possible values, which a long tail leaves below. ",
+            else:
+              "Turned back, what it says too much weighs more than what it says too little: " <>
+                "with a log, the errors upwards are stretched and those downwards shrink. "
+          ) <>
+          "Multiplying the predictions by #{num(ratio)} puts the average right (take the " <>
           "factor from the training rows and check it here).",
       else: bias_hint()
   end
@@ -746,6 +769,8 @@ defmodule Tycho.Residuals do
     end
   end
 
+  defp rows_in(part), do: part |> Enum.map(&length/1) |> Enum.sum()
+
   ## Larger errors for larger values
 
   defp funnel(%{n: n, parts: %{rows: rows}} = s) when n >= 100 and length(rows) >= 6 do
@@ -805,7 +830,7 @@ defmodule Tycho.Residuals do
         finding(
           "few_hold_it",
           "info",
-          "A few examples hold most of the error",
+          "A few examples hold #{if share > 0.5, do: "most", else: "much"} of the error",
           "#{k} of #{n} have #{pct(share)} of the squared error. Without them the " <>
             "RMSE is #{num(:math.sqrt(squared(rest) / (n - k)))} and not #{num(s.metrics.rmse)}. The " <>
             "worst is row #{row}: it says #{num(said)}, and the target is #{num(target)}.",
@@ -975,10 +1000,18 @@ defmodule Tycho.Residuals do
       "good",
       "Nothing stands out in the errors",
       "It is off by #{num(s.metrics.mae)} on average#{r2(s)}, " <>
-        "neither too high nor too low, and no pattern by what it says" <>
+        "#{leaning(s)}, and no pattern by what it says" <>
         "#{if setup.columns != [], do: " or by feature"} was found.",
       nil
     )
+  end
+
+  # An average that is off, but by little next to the error, or in this epoch and not in the
+  # ones before it, is no finding: it is told all the same.
+  defp leaning(%{metrics: %{bias: bias}} = s) do
+    if beyond_chance?(s),
+      do: "its mean is #{num(abs(bias))} too #{if bias > 0, do: "high", else: "low"}",
+      else: "neither too high nor too low"
   end
 
   defp r2(%{metrics: %{r2: nil}}), do: ""
