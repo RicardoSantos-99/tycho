@@ -140,6 +140,58 @@ defmodule Tycho.DataTest do
     refute r.leakage.by_chance or r.duplicates.by_chance
   end
 
+  test "equal rows whose labels are those of any two rows: x and y out of step" do
+    :rand.seed(:exsss, {3, 1, 4})
+    # 400 kinds of row, each of its own class, and one label in twenty wrong.
+    kinds = for _ <- 1..400, do: {[Enum.random(1..9), Enum.random(1..9), :rand.normal()], 0}
+    kinds = for {x, _} <- kinds, do: {x, Enum.random(0..3)}
+    rows = kinds ++ Enum.take(kinds, 200)
+    x = rows |> Enum.map(&elem(&1, 0)) |> Nx.tensor()
+    y = Enum.map(rows, &elem(&1, 1))
+
+    wrong =
+      for {c, i} <- Enum.with_index(y),
+          do: if(i < 200 and rem(i, 20) == 0, do: rem(c + 1, 4), else: c)
+
+    r = Data.check(x, Nx.tensor(wrong))
+    assert find(r, "conflicting").title == "Identical rows with different labels"
+    assert r.duplicates.agree == nil
+
+    f = x |> Data.check(Nx.tensor(Enum.shuffle(y))) |> find("conflicting")
+    assert f.level == "warning" and f.hint =~ "Are x and y in step?"
+
+    assert f.detail =~
+             "Of 200 groups of identical training rows, the first two have the same label"
+
+    # A few pairs show nothing.
+    r = Data.check(x[0..419], Nx.tensor(Enum.shuffle(Enum.take(y, 420))))
+    assert r.duplicates.agree == nil
+  end
+
+  test "a feature on another scale in the test set, around the same mean" do
+    {x, key} = Nx.Random.normal(Nx.Random.key(1), shape: {600, 3})
+    {xt, _} = Nx.Random.normal(key, shape: {150, 3})
+    told = &(x |> Data.check(nil, test: &1, features: ~w(a b c)) |> find("spread"))
+    refute told.(xt)
+    refute told.(Nx.multiply(xt, 1.8))
+
+    assert told.(Nx.multiply(xt, Nx.tensor([1, 10, 1]))).detail =~
+             ~r/^1 feature has a standard deviation in the test set far from .*: b \(11.4 against 1.03\)\.$/
+
+    assert told.(Nx.multiply(xt, Nx.tensor([1, 0.1, 0]))).detail =~
+             "2 features have a standard deviation"
+
+    # One enormous value there widens the deviation, and not the rows.
+    refute told.(Nx.indexed_put(xt, Nx.tensor([[3, 0], [4, 0]]), Nx.tensor([60.0, -60.0])))
+
+    # By chance, with few rows and many features: never in 40 sets.
+    refute Enum.any?(1..40, fn seed ->
+             {x, key} = Nx.Random.normal(Nx.Random.key(seed), shape: {80, 30})
+             {xt, _} = Nx.Random.normal(key, shape: {10, 30})
+             find(Data.check(x, nil, test: xt), "spread")
+           end)
+  end
+
   describe "numbers that stand for a missing value" do
     # A column of 500 values, those of the first `times` rows replaced by the code.
     defp coded(fun, code, times),

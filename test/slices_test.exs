@@ -19,6 +19,37 @@ defmodule Tycho.SlicesTest do
     {Nx.tensor(rows), Nx.tensor(truth), predicted}
   end
 
+  test "a cut is written so that it takes the same rows as it does" do
+    :rand.seed(:exsss, {4, 2, 3})
+
+    for _ <- 1..5_000 do
+      # From 0.00001 to 100 thousand, on either side of 0, and as close as a millionth.
+      size = 10 ** (:rand.uniform() * 10 - 5)
+      below = (:rand.uniform() - 0.5) * size
+      cut = below + size * 10 ** (-6 * :rand.uniform())
+      {written, ""} = cut |> Slices.edge(below) |> Float.parse()
+      assert below < written and written <= cut
+    end
+
+    assert Slices.edge(-0.01510145, -0.443) == "-0.0152"
+    assert Slices.edge(2.4163, 2.4141) == "2.416"
+    assert Slices.edge(30, 29) == "30" and Slices.edge(0.5, nil) == "0.5"
+
+    # A column of few values, standardized: many rows have the cut itself.
+    values = Enum.map(1..2000, fn i -> (rem(i * 7, 16) - 7.94) / 2.3 end)
+    x = Nx.tensor(Enum.map(values, &[&1]))
+    truth = List.duplicate(0, 2000)
+    wrong = Enum.map(values, &if(&1 >= 0.02 and :rand.uniform() < 0.6, do: 1, else: 0))
+    assert [s | _] = Slices.find(wrong, Nx.tensor(truth), x, features: ["a"]).found
+    [_, sign, written] = Regex.run(~r/^a (<|≥) (\S+)$/, s.text)
+    {written, ""} = Float.parse(written)
+
+    taken =
+      Enum.count(Nx.to_flat_list(x), &if(sign == "<", do: &1 < written, else: &1 >= written))
+
+    assert taken == s.count
+  end
+
   test "finds where the errors concentrate, and nothing in noise" do
     {x, y, predicted} = planted(1)
     r = Slices.find(predicted, y, x, features: ~w(age inland noise), classes: ~w(a b c))
@@ -28,12 +59,12 @@ defmodule Tycho.SlicesTest do
     assert Enum.sum(counts) == 3000
 
     assert [s] = r.found
-    assert s.conditions |> Enum.sort() == ["age < 2.42", "inland"]
-    assert s.text == "age < 2.42 and inland"
+    assert s.conditions |> Enum.sort() == ["age < 2.415", "inland"]
+    assert s.text == "age < 2.415 and inland"
     assert s.count > 300 and s.error > 0.5 and s.lift > 3 and length(s.rows) == s.count
 
     assert [%{id: "concentrated", level: "warning", title: title}] = r.findings
-    assert title =~ "age < 2.42 and inland"
+    assert title =~ "age < 2.415 and inland"
 
     {x, y, predicted} = planted(2, false)
     r = Slices.find(predicted, y, x)

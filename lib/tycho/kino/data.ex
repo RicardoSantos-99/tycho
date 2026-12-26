@@ -107,7 +107,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         findings: r.findings,
         classes: r.classes,
         labels: r.labels,
-        features: drift_into(r.features, r.drift),
+        features:
+          r.features
+          |> drift_into(r.drift, :shift, :shift)
+          |> drift_into(r.spread, :times, :spread),
         pixels: r.pixels,
         duplicates: Map.update!(r.duplicates, :merged, &(&1 && Map.delete(&1, :texts))),
         leakage:
@@ -130,15 +133,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
 
     defp type({kind, bits}), do: "#{kind}#{bits}"
 
-    defp drift_into(features, nil), do: features
+    defp drift_into(features, nil, _, _), do: features
 
-    defp drift_into(features, drift) do
+    defp drift_into(features, drift, of, key) do
       by_index = Map.new(drift, &{&1.index, &1})
 
       Enum.map(features, fn f ->
         case by_index[f.index] do
           nil -> f
-          d -> Map.put(f, :shift, d.shift)
+          d -> Map.put(f, key, Map.fetch!(d, of))
         end
       end)
     end

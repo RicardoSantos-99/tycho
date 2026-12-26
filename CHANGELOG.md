@@ -14,6 +14,14 @@
     never bought, a blank form), said that a column of 1 or blank *has no information*, that a count
     that starts at 1 was *capped*, and that a feature gave the target away for one row with the
     totals. What a rule gets right with a feature that few rows have is said to be of those rows;
+  * Slices, and the parts of a prediction in Regression, wrote the limit of a range rounded, at
+    times to the other side of the rows that have it: *x-ege ≥ -0.0151 and y-ege ≥ -0.264: 1149
+    examples, 12.2%* was the sentence of 1149 rows, and taken at its word gives 544, with 18.2%. A
+    limit is now written with the digits it takes to choose the same rows;
+  * of equal rows in a table whose values repeat, the data check said that *chance alone makes* them
+    also when some were copies, and that *what tells them apart is not in x* also when their labels
+    were wrong. It says what it cannot tell apart, and when equal rows agree on the label no more often
+    than any two rows, it asks whether `x` and `y` are in step;
   * Slices said *no group stands out* with all 9 examples of a class wrong, or with too few examples
     to find anything, and that the average *held* when it went from 1.0% to 2.7%;
   * Calibration said *well calibrated* of a model 99.9% sure and right 97.5% of the time: it is wrong
@@ -44,6 +52,9 @@
     the second (*halted* for one that completed) and hold its findings;
   * *nothing worrying found* of rows sorted by class, which cost a network 15% of errors instead of
     2%. The Data check now says when the rows come in blocks of one class or in the order of the target;
+  * *nothing worrying found*, of a column that is 10 times larger in the test set around the same mean.
+    Drift looked at the mean alone. The Data check now says which features spread 2.5 times as much on
+    one side as on the other;
   * a validation loss of exactly 0 in some epoch stopped the Health, Diagnosis and Curves widgets when
     it went up later, and `Tycho.Calibration.analyze/1` failed on observations with no `:epoch`;
   * Health called *overfitting*, with a training loss that *kept falling*, networks that had died

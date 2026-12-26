@@ -47,7 +47,9 @@ do about it. The tabs below hold the details:
 | One class only, or a target that never changes | there is nothing to learn | was the file sorted, and only its start read? |
 | Rows in blocks of one class, or in the order of the target | a batch then holds one answer or a few, and the model forgets the others | shuffle them once, `x` and `y` together, before splitting |
 | Identical rows, different labels | no model can get them all right | find the wrong label, or drop them |
+| Identical rows whose labels agree no more often than those of any two rows | `x` and `y` are out of step: shuffled, sorted or joined apart | go back to where the two were made |
 | Train and test differ | the test set does not look like the training set | check how the split was made |
+| A feature spreads otherwise in the test set | a column in cents on one side, or standardized with other numbers, and the mean may stay the same | use the mean and the standard deviation of the training set on both sides |
 | A number that may stand for a missing value | -999 or 99999 (or 0, in a column that never comes near it) is taken for a measure, and moves the mean and the standard deviation | the mean of the others in its place, and a column that says where it was |
 | Extreme values | a typo, a unit error or a long tail | look at the rows; fix, clip or take a log |
 | Very different scales | gradient descent struggles | standardize each feature, [inside the model](for_whom_does_it_fail.md#give-it-the-data-in-its-own-units) to keep reading it in its own units |
@@ -92,8 +94,10 @@ In a table of few columns with few values each, two people are often the same ro
 census of `notebooks/slices.livemd`, 3065 of the 15060 test rows are equal to a training row,
 and by a column left out of the table all but 25 of them are other people: there are many
 married men of 40 who finished high school and work 40 hours a week. The check estimates how
-many equal rows chance makes in the table at hand, and when that explains them they are a
-note, *Test rows equal to a training one*, and not a leak. One column that hardly repeats,
+many equal rows chance makes in the table at hand, and when that may explain them they are a
+note, *Test rows equal to a training one*, and not a leak. A note, and not a clean bill: the
+estimate is a rough one, and in such a table a few rows repeated before the split look like
+all the others. One column that hardly repeats,
 such as an amount in cents, and chance explains none: they are copies, unless nearly all of
 them are the same few rows, each many times in the training set. Those are how whoever has
 nothing written looks (a customer who never bought, a blank form), and they are a note too.

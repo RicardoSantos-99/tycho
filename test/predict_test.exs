@@ -29,7 +29,7 @@ defmodule Tycho.PredictTest do
     # A widget reads the model at each epoch, and it is said once.
     predict = Predict.build(fn _params, x -> x end)
     log = ExUnit.CaptureLog.capture_log(fn -> for _ <- 1..3, do: predict.(%{}, score) end)
-    assert [_, _] = String.split(log, "These look like scores")
+    assert [_, _] = String.split(log, "Tycho: These look like scores")
 
     # Nothing but the probabilities is needed when there are no logits.
     assert Predict.order(Nx.tensor([[0.2], [0.9]])) == nil

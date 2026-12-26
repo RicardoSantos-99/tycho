@@ -122,6 +122,11 @@ defmodule Tycho.Residuals do
     %{
       rows: for(p <- parts, do: p |> Enum.concat() |> Enum.map(&elem(&1, 1))),
       from: for(p <- parts, do: value.(List.last(p))),
+      # The same as it is written, and above the last value of the part before.
+      edges:
+        for {p, before} <- Enum.zip(parts, [nil | parts]) do
+          Slices.edge(value.(List.last(p)), before && value.(hd(before)))
+        end,
       single?: for(p <- parts, do: length(p) == 1),
       flag?: Enum.map(equal, value) in [[0, 1], [0.0, 1.0]]
     }
@@ -769,14 +774,14 @@ defmodule Tycho.Residuals do
   defp where_says(parts, i, j), do: range(parts, i, j, "the prediction")
 
   defp range(parts, i, j, name) do
-    from = Enum.at(parts.from, i)
-    to = Enum.at(parts.from, j + 1)
+    from = Enum.at(parts.edges, i)
+    to = Enum.at(parts.edges, j + 1)
 
     cond do
-      i == j and Enum.at(parts.single?, i) -> "#{name} = #{num(from)}"
-      i == 0 -> "#{name} < #{num(to)}"
-      to == nil -> "#{name} ≥ #{num(from)}"
-      true -> "#{num(from)} ≤ #{name} < #{num(to)}"
+      i == j and Enum.at(parts.single?, i) -> "#{name} = #{num(Enum.at(parts.from, i))}"
+      i == 0 -> "#{name} < #{to}"
+      to == nil -> "#{name} ≥ #{from}"
+      true -> "#{from} ≤ #{name} < #{to}"
     end
   end
 

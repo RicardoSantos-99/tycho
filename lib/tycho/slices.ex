@@ -601,11 +601,11 @@ defmodule Tycho.Slices do
 
     if cuts == nil and length(distinct) <= @distinct do
       index = distinct |> Enum.with_index() |> Map.new()
-      labels = Enum.map(distinct, &"#{name} = #{num(&1)}")
+      labels = Enum.map(apart(distinct), &"#{name} = #{&1}")
       finish(name, var, labels, Enum.map(values, &index[&1]))
     else
       cuts = cuts || quartiles(values)
-      labels = range_labels(name, cuts)
+      labels = range_labels(name, edges(cuts, values))
       finish(name, var, labels, Enum.map(values, &bin(&1, cuts)))
     end
   end
@@ -645,14 +645,48 @@ defmodule Tycho.Slices do
     |> Enum.reject(&(&1 <= low))
   end
 
+  # Of the cuts as they are written, see edge/2.
   defp range_labels(name, []), do: ["all #{name}"]
 
-  defp range_labels(name, cuts) do
-    pairs = Enum.zip(cuts, tl(cuts))
+  defp range_labels(name, edges) do
+    pairs = Enum.zip(edges, tl(edges))
 
-    ["#{name} < #{num(hd(cuts))}"] ++
-      Enum.map(pairs, fn {a, b} -> "#{num(a)} ≤ #{name} < #{num(b)}" end) ++
-      ["#{name} ≥ #{num(List.last(cuts))}"]
+    ["#{name} < #{hd(edges)}"] ++
+      Enum.map(pairs, fn {a, b} -> "#{a} ≤ #{name} < #{b}" end) ++
+      ["#{name} ≥ #{List.last(edges)}"]
+  end
+
+  defp edges(cuts, values) do
+    values = Enum.filter(values, &is_number/1)
+
+    for cut <- cuts,
+        do: edge(cut, values |> Enum.filter(&(&1 < cut)) |> Enum.max(fn -> nil end))
+  end
+
+  @doc false
+  # A cut as it is written: rounded, but above the largest value `below` it and no higher than
+  # it, so that whoever takes the rows by what is written takes the same ones. (The cut is one
+  # of the values, and of a column with few of them many rows have it.)
+  def edge(cut, below) do
+    fits? = fn text ->
+      {v, ""} = Float.parse(text)
+      v <= cut and (below == nil or v > below)
+    end
+
+    Enum.find_value(3..17, "#{cut}", fn digits ->
+      Enum.find([num(cut, digits), num(cut - unit(cut, digits), digits)], fits?)
+    end)
+  end
+
+  defp unit(v, _) when v == 0, do: 0.0
+  defp unit(v, digits), do: 10 ** (floor(:math.log10(abs(v))) - digits + 1) * 1.0
+
+  # Different values, written with the digits that it takes to tell them from each other.
+  defp apart(values) do
+    Enum.find_value(3..17, Enum.map(values, &"#{&1}"), fn digits ->
+      texts = Enum.map(values, &num(&1, digits))
+      if Enum.uniq(texts) == texts, do: texts
+    end)
   end
 
   defp length_labels([]), do: ["any length"]
@@ -885,12 +919,13 @@ defmodule Tycho.Slices do
         ]
 
       length(distinct) <= @distinct ->
-        for v <- distinct,
-            do: {{:feature, c}, "#{name} = #{num(v)}", rows_where(values, &(&1 == v))}
+        for {v, text} <- Enum.zip(distinct, apart(distinct)),
+            do: {{:feature, c}, "#{name} = #{text}", rows_where(values, &(&1 == v))}
 
       true ->
         cuts = quartiles(values)
-        labels = range_labels(name, cuts)
+        edges = edges(cuts, distinct)
+        labels = range_labels(name, edges)
         bins = Enum.map(values, &bin(&1, cuts))
 
         ranges =
@@ -900,9 +935,11 @@ defmodule Tycho.Slices do
         halves =
           case cuts do
             [_, median, _] ->
+              edge = Enum.at(edges, 1)
+
               [
-                {{:feature, c}, "#{name} < #{num(median)}", rows_where(values, &(&1 < median))},
-                {{:feature, c}, "#{name} ≥ #{num(median)}", rows_where(values, &(&1 >= median))}
+                {{:feature, c}, "#{name} < #{edge}", rows_where(values, &(&1 < median))},
+                {{:feature, c}, "#{name} ≥ #{edge}", rows_where(values, &(&1 >= median))}
               ]
 
             _ ->
@@ -2020,9 +2057,10 @@ defmodule Tycho.Slices do
   defp mean(list), do: Enum.sum(list) / length(list)
 
   @doc false
-  def num(v) when is_integer(v), do: Integer.to_string(v)
+  def num(v, digits \\ 3)
+  def num(v, _digits) when is_integer(v), do: Integer.to_string(v)
 
-  def num(v) when is_float(v) do
+  def num(v, digits) when is_float(v) do
     cond do
       v == trunc(v) and abs(v) < 1.0e6 ->
         Integer.to_string(trunc(v))
@@ -2031,15 +2069,15 @@ defmodule Tycho.Slices do
         "0"
 
       abs(v) >= 1.0e6 or abs(v) < 1.0e-3 ->
-        :erlang.float_to_binary(v, [{:scientific, 2}])
+        :erlang.float_to_binary(v, [{:scientific, digits - 1}])
 
       true ->
-        digits = max(0, 2 - floor(:math.log10(abs(v))))
-        v |> Float.round(digits) |> :erlang.float_to_binary(decimals: digits) |> trim()
+        places = min(max(0, digits - 1 - floor(:math.log10(abs(v)))), 15)
+        v |> Float.round(places) |> :erlang.float_to_binary(decimals: places) |> trim()
     end
   end
 
-  def num(v), do: inspect(v)
+  def num(v, _digits), do: inspect(v)
 
   defp trim(s) do
     if String.contains?(s, "."),

@@ -34,9 +34,10 @@ defmodule Tycho.Data do
       average: a blood pressure of 0. That one is a note, as it may be a real 0, and one that
       the others come closer to (no garage, no income) is not told;
     * **duplicates**: identical rows in the training set, and those whose labels
-      disagree (in a table whose values repeat, and go together, so much that chance alone makes
-      equal rows, that is said, and they are not called copies); with `:text`, different texts that became the same ids are told apart from
-      copies;
+      disagree (in a table whose values repeat, and go together, so much that chance alone may
+      make them, that is said, and they are not called copies), and labels on which equal rows
+      agree no more often than any two rows, as when `x` and `y` are out of step; with `:text`,
+      different texts that became the same ids are told apart from copies;
     * **leakage**: test rows identical to a training row (more than chance makes, in a table
       whose training rows repeat by chance: `expected`), and, with `:group`, test rows of
       someone (a patient, a game, a document) who has rows in the training set too;
@@ -49,8 +50,9 @@ defmodule Tycho.Data do
       values that only one training row has explain. Looked up in an embedding, its weights
       are still the random ones they started with;
     * **drift**: features whose mean moves by more than half a standard deviation
-      between train and test, and by more than chance does with so many rows. Of images, their
-      pixels as a whole, and test images on another scale (one side divided by 255);
+      between train and test, and by more than chance does with so many rows, and those that
+      spread 2.5 times as much on one side as on the other. Of images, their pixels as a
+      whole, and test images on another scale (one side divided by 255);
     * **outliers**: the rows furthest from the others (for tables, the largest |z| of
       their values; for images, the distance to the mean image of their class). A series of one
       channel, `{rows, steps, 1}`, is judged as a whole, and few of its rows must go far;
@@ -487,6 +489,10 @@ defmodule Tycho.Data do
               else:
                 stats |> drift(test_stats, names, image) |> by_units(stats, flat, opts, picked)
             )
+        ),
+      spread:
+        if(test_stats && image == nil && not tokens,
+          do: spread_apart({flat, stats}, {flat_test, test_stats}, names, opts[:group])
         ),
       # How many times more a share of the rows varies when they come from few people.
       units_vary: labels && test_labels && classes_vary(labels, test_labels, opts[:group]),
@@ -1694,8 +1700,37 @@ defmodule Tycho.Data do
       examples: Enum.take(groups, 20),
       conflicting: length(conflicting),
       conflicting_examples: Enum.take(conflicting, 20),
+      agree: labels && out_of_step(groups, labels),
       merged: if(text, do: merged(Enum.filter(alike, &several?(&1, says)), disagree, says, text))
     }
+  end
+
+  # Do equal rows agree on their label more often than any two rows? One pair of each group, as
+  # the many rows of one kind say one thing. Told only where they hardly do, and are enough to
+  # show it if they did: what x says of the label, out of what is left to say (Cohen's kappa),
+  # is under 0.1 with two standard errors.
+  defp out_of_step(groups, labels) do
+    pairs =
+      for [i, j | _] <- groups, a = elem(labels, i), b = elem(labels, j), do: {a, b}
+
+    n = length(pairs)
+
+    any =
+      labels
+      |> Tuple.to_list()
+      |> Enum.reject(&is_nil/1)
+      |> then(fn of ->
+        of |> Enum.frequencies() |> Enum.map(fn {_, c} -> (c / length(of)) ** 2 end) |> Enum.sum()
+      end)
+
+    if n >= 30 and any < 1 do
+      same = Enum.count(pairs, fn {a, b} -> a == b end)
+      left = 1 - any
+      kappa = (same / n - any) / left
+      error = :math.sqrt(max(any * left, 0) / n) / left
+
+      if kappa + 2 * error < 0.1, do: %{groups: n, same: same, any: any}
+    end
   end
 
   defp merged(groups, disagree, says, text) do
@@ -1966,6 +2001,43 @@ defmodule Tycho.Data do
     end
   end
 
+  # A column in cents on one side and in reais on the other, around 0, keeps its mean. Its values
+  # are then further from the middle, or closer: most of them, as one enormous value does it to
+  # the standard deviation alone.
+  @wider 2.5
+  defp spread_apart({flat, stats}, {flat_test, test_stats}, names, group) do
+    features = length(names)
+    moved = stats |> drift(test_stats, names, nil) |> MapSet.new(& &1.index)
+
+    for {name, %{std: s, mean: m}, %{std: u, mean: t}, i} <-
+          Enum.zip([names, by_column(stats), by_column(test_stats), 0..(features - 1)]),
+        is_number(m) and is_number(t) and s > 0,
+        u >= 2 * s or u <= s / 2,
+        not MapSet.member?(moved, i),
+        far = from_the_middle(flat, i),
+        far_test = from_the_middle(flat_test, i),
+        {usual, usual_test} = {middle(far), middle(far_test)},
+        usual > 0,
+        (usual_test >= @wider * usual and u > s) or (usual_test <= usual / @wider and u < s),
+        {n, k} = if(group, do: units(group), else: {length(far), length(far_test)}),
+        share = Enum.count(far_test, &(&1 > usual)) / length(far_test),
+        beyond_chance?((share - 0.5) / :math.sqrt(0.25 / n + 0.25 / max(k, 1)), n + k, features) do
+      %{index: i, name: name, train: s, test: u, times: u / s}
+    end
+    |> Enum.sort_by(&if(&1.times > 0, do: -abs(:math.log(&1.times)), else: -1000))
+  end
+
+  defp units(%{train: train, test: test}),
+    do: {length(Enum.uniq(apart(train))), length(Enum.uniq(apart(test)))}
+
+  defp from_the_middle(flat, i) do
+    values = flat[[.., i]] |> Nx.to_flat_list() |> Enum.filter(&is_number/1)
+    middle = middle(values)
+    Enum.map(values, &abs(&1 - middle))
+  end
+
+  defp middle(values), do: values |> Enum.sort() |> Enum.at(div(length(values), 2))
+
   # The rows of one person are alike, and a split that takes whole people moves a mean more than
   # one that takes rows. What is within that says so (`by_units`), and is no sign of a bad split.
   defp by_units([], _, _, _, _), do: []
@@ -2166,6 +2238,7 @@ defmodule Tycho.Data do
       &duplicate_findings/1,
       &unseen_findings/1,
       &drift_findings/1,
+      &spread_findings/1,
       &code_findings/1,
       &far_findings/1,
       &scale_findings/1,
@@ -2272,7 +2345,7 @@ defmodule Tycho.Data do
   defp finding(id, level, title, detail, hint),
     do: %{id: id, level: level, title: title, detail: detail, hint: hint}
 
-  @few_values "Its values repeat, and go together, so much that chance alone makes equal rows. "
+  @few_values "Its values repeat, and go together, so much that chance alone may make this many equal rows: nothing in them tells copies from different cases. "
 
   defp leakage_findings(%{leakage: %{rows: k, by_chance: true}, test_rows: t}) when k > 0 do
     [
@@ -2282,7 +2355,7 @@ defmodule Tycho.Data do
         "Test rows equal to a training one",
         "#{k} of the #{t} test rows (#{pct(k, t)}) have the same values as a training row.",
         @few_values <>
-          "If they are other people or things that look the same here, nothing is wrong, and the model will meet them in use as well. If no two rows should be of the same one, look for copies made before the split."
+          "If they are other people or things that look the same here, nothing is wrong, and the model will meet them in use as well. Were rows repeated before the split, or are there several of the same person or thing? Then the test score overstates how the model does on unseen ones."
       )
     ]
   end
@@ -2544,6 +2617,19 @@ defmodule Tycho.Data do
 
   defp bad_findings(_), do: []
 
+  # Equal rows whose labels are those of any two rows.
+  defp conflict_findings(%{duplicates: %{conflicting: k, agree: %{} = agree}}) when k > 0 do
+    [
+      finding(
+        "conflicting",
+        "warning",
+        "Identical rows with labels that have nothing in common",
+        "Of #{agree.groups} groups of identical training rows, the first two have the same label in #{pct(agree.same, agree.groups)}. Any two rows of the set have it in #{pct(agree.any, 1)}.",
+        "Are x and y in step? Shuffled or sorted apart, or joined by the wrong column, each row has the label of another one, and nothing can be learned. If they are in step, these columns say next to nothing about the label of such rows."
+      )
+    ]
+  end
+
   defp conflict_findings(%{duplicates: %{conflicting: k, by_chance: true}}) when k > 0 do
     [
       finding(
@@ -2551,7 +2637,7 @@ defmodule Tycho.Data do
         "info",
         "Identical rows with different labels",
         "#{count(k, "group")} of identical training rows #{if k == 1, do: "does", else: "do"} not agree on their label.",
-        "Its values repeat, and go together, so much that different cases look the same here: what tells them apart is not in x. No model can get all of them right, and its probability for them should say how often each label comes."
+        "Its values repeat, and go together, so much that different cases may well look the same here. Then what tells them apart is not in x, and the probability of a model for them should say how often each label comes. But a wrong label looks just like that: look at some of them. No model can get all of them right."
       )
     ]
   end
@@ -2885,6 +2971,27 @@ defmodule Tycho.Data do
   end
 
   defp drift_findings(_), do: []
+
+  defp spread_findings(%{spread: [_ | _] = spread}) do
+    one? = length(spread) == 1
+
+    num = &Tycho.Slices.num/1
+    said = fn f -> "#{f.name} (#{num.(f.test)} against #{num.(f.train)})" end
+
+    [
+      finding(
+        "spread",
+        "warning",
+        "A feature spreads otherwise in the test set",
+        "#{count(length(spread), "feature")} #{if one?, do: "has", else: "have"} a standard deviation in the test set far from that of the training set: " <>
+          Enum.map_join(Enum.take(spread, 3), ", ", said) <>
+          if(length(spread) > 3, do: "…", else: "."),
+        "Another unit on one side (cents, millimeters), or a standardization with other numbers, does that and may leave the mean where it was. Use on both sides the mean and the standard deviation of the training set."
+      )
+    ]
+  end
+
+  defp spread_findings(_), do: []
 
   defp moved(drift) do
     "#{count(length(drift), "feature")} #{if length(drift) == 1, do: "has", else: "have"} a mean that moves by more than half a standard deviation from train to test: " <>
