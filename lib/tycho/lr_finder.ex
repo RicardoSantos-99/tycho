@@ -281,6 +281,7 @@ defmodule Tycho.LRFinder do
   # anything, in standard errors. It is the lowest of many, hence more than the usual 2: of
   # 900 tests of 50 to 300 steps with a rate that does nothing, none got there.
   @clear 3.5
+  @first 5
 
   defp clear?(points, at) do
     losses = Enum.map(points, &Map.get(&1, :loss, &1.smooth))
@@ -289,13 +290,38 @@ defmodule Tycho.LRFinder do
     i = Enum.find_index(points, &(&1.lr == at))
     around = Enum.slice(losses, max(0, i - half)..(i + half))
 
-    if i - half < length(first) or length(around) < 2 do
-      false
-    else
-      noise = variance(first)
-      error = :math.sqrt(noise / length(first) + max(noise, variance(around)) / length(around))
-      mean(first) - mean(around) > @clear * error
+    cond do
+      length(around) < 2 ->
+        false
+
+      i - half >= length(first) and fell?(first, around, variance(first)) ->
+        true
+
+      # With inputs that were not scaled, the loss falls in the first quarter already, and that
+      # fall is no noise: only the first few are from before it, and the noise is that from one
+      # batch to the next. Then every loss of the lowest place has to be below a quarter of them all.
+      i - half >= @first ->
+        start = Enum.take(losses, @first)
+        noise = losses |> Enum.take(i + half + 1) |> jumps()
+
+        Enum.max(around) < Enum.min(start) - 0.75 * abs(Enum.min(start)) and
+          fell?(start, around, noise)
+
+      true ->
+        false
     end
+  end
+
+  defp fell?(from, to, noise) do
+    error = :math.sqrt(noise / length(from) + max(noise, variance(to)) / length(to))
+    mean(from) - mean(to) > @clear * error
+  end
+
+  # The variance of what is around a curve, from its jumps: the median one, as those of a
+  # steep fall are few.
+  defp jumps(losses) do
+    squares = losses |> Enum.zip_with(tl(losses), &((&1 - &2) ** 2)) |> Enum.sort()
+    Enum.at(squares, div(length(squares), 2)) / 0.91
   end
 
   defp point(p) do

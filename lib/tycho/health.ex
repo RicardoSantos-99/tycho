@@ -709,7 +709,12 @@ defmodule Tycho.Health do
       if signed?(state),
         do:
           "It is #{fmt(v)}: it started at #{fmt(from)} and has been as low as #{fmt(state.lowest)}.",
-        else: "It is #{fmt(v)}, more than #{times}× the #{fmt(from)} it started at."
+        else:
+          "It is #{fmt(v)}, more than #{times}× the #{fmt(from)} " <>
+            if(from == state.start or state.readings == 0,
+              do: "it started at.",
+              else: "of its first readings."
+            )
 
     diverged(state, detail, where)
   end
@@ -722,7 +727,7 @@ defmodule Tycho.Health do
       where,
       "The loss is diverging",
       detail,
-      "The learning rate is probably too high: try 3 to 10 times lower. If the loss comes back down by itself, look for rows with a wrong number in them (Tycho.Data.check/3)."
+      "The learning rate is probably too high: try 3 to 10 times lower. If the loss comes back down by itself, look for rows with a wrong number in them (Tycho.Data.check/3), and see that the rows are shuffled: sorted by their answer, the loss jumps where the answer changes."
     )
   end
 
@@ -1087,6 +1092,19 @@ defmodule Tycho.Health do
             unmoved_advice(state)
           )
 
+        # It fell in the first epoch alone, from where its first steps had taken it.
+        scale > 0 and no_lower?(state, last) and (before - now) / scale < 0.005 ->
+          raise_alert(
+            state,
+            "plateau",
+            "warning",
+            where,
+            "The training loss is hardly lower than at the start",
+            "It is #{fmt(last)} after #{length(series)} epochs, and that of the first batch, before any update, was #{fmt(from)}. " <>
+              "It came down only from the #{fmt(hd(series))} of the first epoch, and has stopped.",
+            "The first steps probably undid the network, and what they left no longer learns: start again with a learning rate 3 to 10 times lower. If the first batch happened to have easier rows than the others, this may be a training that has converged: the validation says which."
+          )
+
         scale > 0 and (from != nil or last > 0.02 or signed?(state)) and
           not learned?(state, min(before, now)) and (before - now) / scale < 0.005 ->
           raise_alert(
@@ -1131,7 +1149,8 @@ defmodule Tycho.Health do
         {e, t, v} = List.last(rows)
         scale = if signed?(state), do: max(abs(bv), (started(state) || first) - bv), else: bv
 
-        if e - be >= 3 and v > bv + 0.02 * scale and is_number(t) and is_number(bt) and t < bt do
+        if e - be >= 3 and v > bv + 0.02 * scale and is_number(t) and is_number(bt) and t < bt and
+             still_falling?(state, rows, be, t) do
           worse = if signed?(state), do: "", else: " (#{rise(v / bv)})"
 
           detail =
@@ -1175,6 +1194,18 @@ defmodule Tycho.Health do
         state
     end
   end
+
+  # Below the epoch after the best one too: when the best is the first epoch, its loss is the
+  # mean of steps that had learned nothing, or that had blown up, and to come down from there
+  # is not to fit the training rows more and more. Nor is a loss no lower than at the start.
+  defp still_falling?(state, rows, best, now) do
+    {_, next, _} = Enum.find(rows, fn {e, _, _} -> e > best end)
+    (not is_number(next) or now < next) and not no_lower?(state, now)
+  end
+
+  # Is it still at, or back to, the loss of the first batch, before any update?
+  defp no_lower?(%{start: start} = state, now),
+    do: is_number(start) and not signed?(state) and now > 0.95 * start
 
   # The same rows at two epochs, in ten parts: is what the loss rose in each more than what it
   # varies from one to another? (On 345 ordinary trainings with 100 to 1000 validation rows,

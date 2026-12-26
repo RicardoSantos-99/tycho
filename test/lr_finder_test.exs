@@ -250,6 +250,12 @@ defmodule Tycho.LRFinderTest do
     end
   end
 
+  test "a loss that falls from the first rates, as with inputs not scaled, does fall" do
+    # From 100,000 to 0.1 in the first quarter of the test.
+    points = noisy(100, fn x -> 1 - 1.0e5 * 10 ** (-6 * min(1.0, (x + 6) / 1.5)) end)
+    assert LRFinder.suggest(points).clear
+  end
+
   test "suggest takes the points in any order, with string keys, and leaves out NaN" do
     points = noisy(100, fn x -> if x < -3, do: 0.0, else: 0.8 - (x + 1) ** 2 / 5 end)
     r = LRFinder.suggest(points)

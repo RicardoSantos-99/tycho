@@ -407,6 +407,42 @@ defmodule Tycho.HealthTest do
     assert [%{since: "a step"}] = Health.alerts(s)
   end
 
+  test "a training that its first steps undid has not converged, nor does it overfit" do
+    # The first epoch is the mean of steps that had blown up: coming down from there is not
+    # to learn, and where it stops is where it had started.
+    run = fn first, rows ->
+      s = Health.observe(Health.new(), %{"loss" => first}, %{type: :step, first_loss: first})
+      epochs(s, for({{t, v}, e} <- Enum.with_index(rows), do: {e, losses(t, v)}))
+    end
+
+    dead = [{1.252, 1.044}, {1.082, 1.1}, {1.116, 1.11}] ++ List.duplicate({1.108, 1.117}, 5)
+    assert [%{id: "plateau", level: "warning"} = a] = Health.alerts(run.(1.087, dead))
+    assert a.title == "The training loss is hardly lower than at the start"
+    assert a.detail =~ "It came down only from the 1.2520 of the first epoch"
+    refute a.hint =~ "simply have converged"
+
+    # One that bounces does not keep on falling either.
+    bounces = [{20.9, 14.0}, {16.6, 12.0}, {13.9, 7.3}, {9.0, 9.0}, {13.1, 11.0}, {12.2, 10.4}]
+    assert ids(run.(121.0, bounces)) == []
+
+    # And one that learns the rows by heart from its first epoch on does overfit.
+    learns = for e <- 0..6, do: {0.6 * 0.7 ** e, 0.5 + 0.05 * e}
+    assert ids(run.(0.7, learns)) == ["overfitting"]
+  end
+
+  defp losses(train, validation), do: %{"loss" => train, "validation_loss" => validation}
+
+  test "a loss that jumps says from where, and that the rows may be sorted" do
+    s = Health.observe(Health.new(), %{"loss" => 0.69}, %{type: :step, first_loss: 0.69})
+    s = steps(s, [0.4, 0.39, 0.3, 0.3] ++ List.duplicate(0.05, 20) ++ [2.2, 2.3, 2.4])
+
+    assert [%{detail: detail, hint: hint}] =
+             for(%{id: "diverging"} = a <- Health.alerts(s), do: a)
+
+    assert detail =~ "of its first readings"
+    assert hint =~ "the rows are shuffled"
+  end
+
   test "a plateau is told by the lowest of five epochs" do
     run = fn losses ->
       for({l, e} <- Enum.with_index(losses), do: {e, %{"loss" => l}})
