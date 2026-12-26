@@ -58,6 +58,8 @@ do about it. The tabs below hold the details:
 | Values of an id never seen in training | a user or a movie the network knows nothing of | measure those rows apart: [below](#ids-it-has-never-seen) |
 | Columns that repeat another | what the network gives to one is shared between the two, and each looks half as important | drop one |
 | Constant features | no information; if the test set has other values there, they move the prediction at random | drop them |
+| Features with one value, or none | a flag written as 1 or left blank: the blank may say as much as the 1 | put a number in its place, such as 0 |
+| A few rows make a feature follow the target | the row of the totals at the end of a file, or -999 in both columns, is enough for a correlation near 1 | look at the largest and the smallest values |
 | Features that stop changing in f32 | a time in seconds since 1970 has more digits than f32 keeps | subtract the first before converting |
 | More columns than rows | a network can tell the training rows apart by chance alone | fewer columns, a strong weight decay, and a test set that is not touched |
 | Pixels not scaled | networks train better on inputs around 0 to 1 | divide by 255, or for values below 0 (decibels) take away the mean and divide by the standard deviation, in the test set as well |
@@ -91,7 +93,9 @@ and by a column left out of the table all but 25 of them are other people: there
 married men of 40 who finished high school and work 40 hours a week. The check estimates how
 many equal rows chance makes in the table at hand, and when that explains them they are a
 note, *Test rows equal to a training one*, and not a leak. One column that hardly repeats,
-such as an amount in cents, and chance explains none: they are copies.
+such as an amount in cents, and chance explains none: they are copies, unless nearly all of
+them are the same few rows, each many times in the training set. Those are how whoever has
+nothing written looks (a customer who never bought, a blank form), and they are a note too.
 
 In a table like that census the training set says how many to expect: of its own rows, 21.3%
 have an equal one. With one test row in ten copied on purpose, there are too many:

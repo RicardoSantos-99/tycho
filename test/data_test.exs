@@ -47,7 +47,9 @@ defmodule Tycho.DataTest do
     assert find(r, "conflicting").detail =~ "2 groups of identical training rows do not agree"
     one = Data.check(Nx.tensor([[1.0], [1.0], [2.0]]), Nx.tensor([0, 1, 0]))
     assert find(one, "conflicting").detail =~ "1 group of identical training rows does not"
-    assert find(one, "duplicates").detail =~ "1 training row (33.3%) is a copy of another one."
+
+    assert find(one, "duplicates").detail =~
+             "1 training row (33.3%) has exactly the values of another one."
 
     assert [%{name: "cat", train: 358, test: 90}, %{name: "dog", train: 42, test: 10}] =
              r.classes
@@ -624,7 +626,9 @@ defmodule Tycho.DataTest do
                r.separations
 
       assert_in_delta third, 1 / 3, 1.0e-9
-      assert find(r, "target_leak").detail =~ "Always saying the most common class gets 40.0%."
+
+      assert find(r, "target_leak").detail =~
+               "Always saying the most common class gets 40.0% of those."
     end
 
     test "more classes: an index of the class, whose middle has an AUC of 0.5", c do
@@ -922,6 +926,8 @@ defmodule Tycho.DataTargetTest do
     {x, y}
   end
 
+  defp find(r, id), do: Enum.find(r.findings, &(&1.id == id))
+
   test "a numeric target: distribution, cap, far values, leakage, shift" do
     {x, y} = data(600, 1)
     y = y |> Nx.put_slice([0], Nx.tensor([-40.0, -30.0]))
@@ -1130,6 +1136,81 @@ defmodule Tycho.DataTargetTest do
 
     r = Data.check(x[[.., 5..9]], Nx.remainder(Nx.iota({30}), 2))
     refute Enum.any?(r.findings, &(&1.id in ["wide", "scale"]))
+  end
+
+  test "customers who never bought are equal rows, and not copies" do
+    :rand.seed(:exsss, {3, 1, 4})
+    # Three amounts in cents, all 0 for a third of the customers.
+    row = fn i ->
+      if rem(i, 3) == 0, do: [0.0, 0.0, 0.0], else: for(_ <- 1..3, do: :rand.uniform() * 900)
+    end
+
+    x = Nx.tensor(for(i <- 1..600, do: row.(i)), type: :f32)
+    t = Nx.tensor(for(i <- 1..150, do: row.(i)), type: :f32)
+    y = Nx.tensor(for i <- 1..600, do: rem(div(i, 7), 2))
+    r = Data.check(x, y, test: t)
+
+    assert %{level: "info", detail: detail} = find(r, "leakage")
+    assert detail =~ "all of them are the same row, which the training set has 200 times"
+    assert %{level: "info"} = find(r, "duplicates")
+    assert %{level: "info", hint: hint} = find(r, "conflicting")
+    refute hint =~ "mislabeled"
+
+    # Rows of all kinds that are in both are copies.
+    r = Data.check(x, y, test: Nx.concatenate([t, x[0..59]]))
+    assert %{level: "critical", detail: detail} = find(r, "leakage")
+    assert detail =~ "exactly the values of a training row"
+  end
+
+  test "a flag that is 1 or blank is no constant, and a rule says of which rows it is" do
+    :rand.seed(:exsss, {3, 1, 5})
+    coupon = for i <- 1..400, do: if(rem(i, 5) == 0, do: 1.0, else: :nan)
+    x = Nx.tensor(for(c <- coupon, do: [c, :rand.normal()]), type: :f32)
+    r = Data.check(x, nil, features: ["coupon", "age"])
+    assert %{title: "Features with one value, or none", detail: detail} = find(r, "constant")
+    assert detail == "coupon is 1.0 or not a number (in 320 rows)."
+
+    # A measure that few have, and that gives those away.
+    y = for i <- 1..1000, do: if(rem(i, 3) == 0, do: 1, else: 0)
+
+    lab =
+      for {l, i} <- Enum.with_index(y, 1),
+          do: if(rem(i, 10) == 0, do: l + :rand.uniform(), else: :nan)
+
+    x = Nx.tensor(for(v <- lab, do: [v, :rand.normal()]), type: :f32)
+    detail = find(Data.check(x, Nx.tensor(y), features: ["lab", "age"]), "target_leak").detail
+    assert detail =~ "% of the 100 rows that have it (lab, AUC 1.0)"
+    assert detail =~ "were left out"
+  end
+
+  test "what is said of a target that a few rows, a count or f32 explain" do
+    :rand.seed(:exsss, {3, 1, 6})
+
+    check =
+      &Data.check(Nx.tensor(Enum.map(&1, fn v -> [v] end), type: :f32), &2, task: :regression)
+
+    normal = fn n, m, s -> for _ <- 1..n, do: m + s * :rand.normal() end
+    ids = fn r -> Enum.map(r.findings, & &1.id) end
+
+    # The totals, left at the end of the file.
+    {a, b} = {normal.(200, 10, 1), normal.(200, 50, 5)}
+    r = check.(a ++ [Enum.sum(a)], Nx.tensor(b ++ [Enum.sum(b)]))
+    assert "far_rows" in ids.(r)
+    refute "target_leak" in ids.(r)
+    refute "target_skew" in ids.(r)
+    # One that follows it has the ranks as well.
+    assert "target_leak" in ids.(check.(a, Nx.tensor(Enum.map(a, &(&1 * 3)))))
+
+    # Orders of a customer: 1 or more.
+    orders = for _ <- 1..2000, do: 1.0 + trunc(:math.exp(1.3 * :rand.normal()))
+    r = check.(normal.(2000, 0, 1), Nx.tensor(orders))
+
+    assert %{level: "info", title: "Many targets have the smallest value"} =
+             find(r, "target_capped")
+
+    # Seconds since 1970.
+    times = Nx.tensor(for(i <- 1..100, do: 1.7e9 + rem(i, 40)), type: :f64)
+    assert find(check.(a |> Enum.take(100), times), "target_constant").title =~ "in f32"
   end
 
   test "named classes are classes, however many" do

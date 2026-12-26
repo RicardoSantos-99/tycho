@@ -479,7 +479,11 @@ defmodule Tycho.Data do
         if(image == nil and not tokens, do: same_columns(flat, raw, stats, names), else: []),
       means: image && class_means(flat, sample_labels || labels),
       misread: image && Tycho.Image.misread(x, image),
-      target: targets && target(targets, test_targets, flat, picked, names, image)
+      target:
+        targets &&
+          targets
+          |> target(test_targets, flat, picked, names, image)
+          |> Map.put(:lost, lost?(targets, y))
     }
 
     Map.put(report, :findings, findings(report))
@@ -731,6 +735,15 @@ defmodule Tycho.Data do
     }
   end
 
+  # Different numbers that are one in f32, what networks compute in.
+  defp lost?([v | rest], y) when is_number(v) do
+    Nx.type(y) in [{:f, 64}, {:s, 64}, {:u, 64}] and Enum.all?(rest, &(&1 == v)) and
+      y |> Nx.reshape({:auto}) |> then(&Nx.not_equal(&1, &1[0])) |> Nx.any() |> Nx.to_number() ==
+        1
+  end
+
+  defp lost?(_, _), do: false
+
   defp target_stats([]), do: nil
 
   defp target_stats(values) do
@@ -865,7 +878,7 @@ defmodule Tycho.Data do
         beside = next |> Enum.take(5) |> Enum.map(&elem(&1, 1)) |> Enum.sort() |> Enum.at(2)
 
         if rows >= 5 and rows / n >= 0.005 and rows >= 3 * beside,
-          do: [%{side: side, value: v, rows: rows}],
+          do: [%{side: side, value: v, rows: rows, count?: count?(v, next), next: next(next)}],
           else: []
       end)
       |> Enum.max_by(& &1.rows, fn -> nil end)
@@ -874,6 +887,16 @@ defmodule Tycho.Data do
         c -> Map.put(c, :share, c.rows / n)
       end
     end
+  end
+
+  defp next([{v, _} | _]), do: v
+
+  # Whole numbers one after the other.
+  defp count?(v, next) do
+    values = [v | next |> Enum.take(3) |> Enum.map(&elem(&1, 0))]
+
+    Enum.all?(values, &(&1 == trunc(&1))) and
+      values |> Enum.zip(tl(values)) |> Enum.all?(fn {a, b} -> abs(a - b) == 1 end)
   end
 
   # Each feature's correlation with the target, on the sampled rows: Pearson, and
@@ -942,7 +965,10 @@ defmodule Tycho.Data do
             auc: auc && Float.round(auc, 3),
             class: class,
             alone: alone(equal, max(10, n / 20)) / n,
-            base: (classes |> Map.values() |> Enum.max()) / n
+            base: (classes |> Map.values() |> Enum.max()) / n,
+            # The rows where it is a number: only of those is anything said.
+            rows: n,
+            all?: n == length(Enum.reject(labels, &is_nil/1))
           }
         ]
       else
@@ -1609,6 +1635,7 @@ defmodule Tycho.Data do
     %{
       rows: groups |> Enum.map(&(length(&1) - 1)) |> Enum.sum(),
       groups: length(groups),
+      few: few(Map.new(groups, &{{hd(&1), length(&1)}, length(&1) - 1})),
       examples: Enum.take(groups, 20),
       conflicting: length(conflicting),
       conflicting_examples: Enum.take(conflicting, 20),
@@ -1657,6 +1684,7 @@ defmodule Tycho.Data do
 
   defp leakage(train_rows, test_rows, text, test_text) do
     index = train_rows |> Enum.with_index() |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    train = List.to_tuple(train_rows)
 
     # The last of the rows alike, with the texts at hand the last that says the same.
     copied = fn
@@ -1674,7 +1702,33 @@ defmodule Tycho.Data do
           i = copied.(alike, j),
           do: [j, i]
 
-    %{rows: length(pairs), pairs: Enum.take(pairs, 50)}
+    times = for [_, i] <- pairs, do: {i, length(index[elem(train, i)])}
+    %{rows: length(pairs), pairs: Enum.take(pairs, 50), few: few(Enum.frequencies(times))}
+  end
+
+  # Equal rows that are nearly all one of a few, each many times in the training set: a
+  # default (who never bought), and not copies, which are of any row. From the count of each
+  # `{row, times it is in the training set}`.
+  @kinds 5
+  @often 5
+  defp few(counts) do
+    total = counts |> Map.values() |> Enum.sum()
+
+    often =
+      counts
+      |> Enum.filter(fn {{_, times}, _} -> times >= @often end)
+      |> Enum.sort_by(&(-elem(&1, 1)))
+      |> Enum.take(@kinds)
+
+    {rows, enough} =
+      Enum.reduce_while(often, {0, []}, fn {{_, times}, k}, {rows, taken} ->
+        if rows >= 0.95 * total,
+          do: {:halt, {rows, taken}},
+          else: {:cont, {rows + k, [times | taken]}}
+      end)
+
+    if total >= @often and rows >= 0.8 * total,
+      do: %{rows: rows, kinds: length(enough), most: Enum.max(enough)}
   end
 
   # Would as many equal rows come up by themselves, in a table with so few different values?
@@ -2080,6 +2134,22 @@ defmodule Tycho.Data do
     ]
   end
 
+  defp leakage_findings(%{leakage: %{rows: k, few: %{} = few}, test_rows: t}) when k > 0 do
+    [
+      finding(
+        "leakage",
+        "info",
+        "Test rows equal to a training one",
+        "#{k} of the #{t} test rows (#{pct(k, t)}) have the same values as a training row, and " <>
+          "#{if few.rows == k, do: "all", else: few.rows} of them are #{same_few(few)}.",
+        "That is how those look of whom nothing is known: who never bought, a blank form, an " <>
+          "empty picture. If so, nothing is wrong: the model will meet them in use as well, and " <>
+          "without them the test would be of other people. If they are one row written many " <>
+          "times, remove it from one side."
+      )
+    ]
+  end
+
   defp leakage_findings(%{leakage: %{rows: k}, test_rows: t}) when k > 0 do
     [
       finding(
@@ -2090,13 +2160,19 @@ defmodule Tycho.Data do
           true -> "info"
         end,
         "Test rows also in the training set",
-        "#{k} of the #{t} test rows (#{pct(k, t)}) are exact copies of a training row.",
-        "The test score counts them as new data and overstates how the model does on unseen rows. Remove them from one side."
+        "#{k} of the #{t} test rows (#{pct(k, t)}) have exactly the values of a training row.",
+        "If they are copies, the test score counts them as new data and overstates how the model does on unseen rows: remove them from one side. If they are other people or things that look the same here, leave them."
       )
     ]
   end
 
   defp leakage_findings(_), do: []
+
+  defp same_few(%{kinds: 1, most: n}),
+    do: "the same row, which the training set has #{n} times"
+
+  defp same_few(%{kinds: k, most: n}),
+    do: "one of only #{k} different rows, which the training set has up to #{n} times each"
 
   defp group_findings(%{groups: %{shared: k} = g, test_rows: t}) when is_integer(k) and k > 0 do
     [
@@ -2218,15 +2294,18 @@ defmodule Tycho.Data do
   defp images(1), do: "image"
   defp images(_), do: "images"
 
-  defp wide_findings(%{image: nil, tokens: false, rows: n, features: features})
+  defp wide_findings(%{image: nil, tokens: false, rows: n, features: features} = r)
        when length(features) >= n do
+    equal? = r.duplicates.rows > 0
+
     [
       finding(
         "wide",
         "info",
         "As many columns as rows, or more",
         "#{length(features)} columns for #{n} rows: even a linear model can fit any labels " <>
-          "here, random ones included, so a perfect training score says nothing.",
+          "here, random ones included#{if equal?, do: " (but in rows that are equal)"}, so a " <>
+          "perfect training score says nothing.",
         "Judge it only on rows it has not seen, start from a small model with strong " <>
           "regularization (weight decay, dropout, stopping early), and compare over several " <>
           "seeds: here they move the score a lot."
@@ -2311,6 +2390,18 @@ defmodule Tycho.Data do
     ]
   end
 
+  defp conflict_findings(%{duplicates: %{conflicting: k, few: %{}}}) when k > 0 do
+    [
+      finding(
+        "conflicting",
+        "info",
+        "Identical rows with different labels",
+        "#{count(k, "group")} of identical training rows #{if k == 1, do: "does", else: "do"} not agree on their label.",
+        "Nearly all the equal rows are one of a few, as those of whom nothing is known are: different cases look the same here. No model can get all of them right, and its probability for them should say how often each label comes."
+      )
+    ]
+  end
+
   defp conflict_findings(%{duplicates: %{conflicting: k}} = r) when k > 0 do
     [
       finding(
@@ -2318,7 +2409,7 @@ defmodule Tycho.Data do
         "warning",
         "Identical rows with different labels",
         "#{count(k, "group")} of identical training rows #{if k == 1, do: "does", else: "do"} not agree on their label.",
-        "No model can get all of them right. Some are probably mislabeled; Tycho.Kino.#{if r.labels, do: "Labels", else: "Examples"} can point out others during training." <>
+        "No model can get all of them right. If they are copies, some are mislabeled; Tycho.Kino.#{if r.labels, do: "Labels", else: "Examples"} can point out others during training." <>
           if(r.tokens and r.duplicates.merged == nil,
             do:
               " Or they are different texts that became the same ids, with words out of the " <>
@@ -2492,14 +2583,29 @@ defmodule Tycho.Data do
     ]
   end
 
+  defp duplicate_findings(%{duplicates: %{rows: k, few: %{} = few}, rows: n}) when k > 0 do
+    [
+      finding(
+        "duplicates",
+        "info",
+        "Duplicated rows",
+        "#{count(k, "training row")} (#{pct(k, n)}) have the same values as another one, and " <>
+          "most of them are #{same_few(few)}.",
+        "That is how those look of whom nothing is known (who never bought, a blank form), and " <>
+          "then nothing is wrong. If it is one row written many times, a join or an append went " <>
+          "wrong."
+      )
+    ]
+  end
+
   defp duplicate_findings(%{duplicates: %{rows: k}, rows: n}) when k > 0 do
     [
       finding(
         "duplicates",
         if(k / n > 0.05, do: "warning", else: "info"),
         "Duplicated rows",
-        "#{count(k, "training row")} (#{pct(k, n)}) #{if k == 1, do: "is a copy", else: "are copies"} of another one.",
-        "Copies weigh more in the loss than other rows. Usually harmless in small numbers; many of them often mean a join or an append went wrong."
+        "#{count(k, "training row")} (#{pct(k, n)}) #{if k == 1, do: "has", else: "have"} exactly the values of another one.",
+        "Copies weigh more in the loss than other rows. Usually harmless in small numbers; many of them often mean a join or an append went wrong, unless other people or things can look the same here."
       )
     ]
   end
@@ -2687,7 +2793,10 @@ defmodule Tycho.Data do
   defp scale_findings(_), do: []
 
   defp constant_findings(%{image: nil, tokens: false, features: features}) do
-    constant = Enum.filter(features, & &1.constant)
+    # A flag written as 1 or left blank has one value, and it says something all the same.
+    {blank, constant} =
+      features |> Enum.filter(& &1.constant) |> Enum.split_with(&((&1.bad || 0) > 0))
+
     lost = Enum.filter(features, & &1.lost)
     # In the test set, another value or several.
     other =
@@ -2719,6 +2828,7 @@ defmodule Tycho.Data do
         )
       ]
     ) ++
+      blank_findings(blank) ++
       if lost == [],
         do: [],
         else: [
@@ -2735,6 +2845,23 @@ defmodule Tycho.Data do
   end
 
   defp constant_findings(_), do: []
+
+  defp blank_findings([]), do: []
+
+  defp blank_findings(blank) do
+    [
+      finding(
+        "constant",
+        "warning",
+        "Features with one value, or none",
+        Enum.map_join(Enum.take(blank, 5), "; ", fn f ->
+          "#{f.name} is #{fmt(f.min)} or not a number (in #{count(f.bad, "row")})"
+        end) <> if(length(blank) > 5, do: "; and #{length(blank) - 5} more", else: "") <> ".",
+        "If the blank says something (no coupon, not measured), put a number of its own in its " <>
+          "place, such as 0: it is then a feature like the others. If it does not, drop it."
+      )
+    ]
+  end
 
   defp same_column_findings(%{same_columns: [_ | _] = same}) do
     k = length(same)
@@ -2836,27 +2963,15 @@ defmodule Tycho.Data do
   defp pixel_drift(_), do: []
 
   defp target_leak_findings(%{target: %{correlations: [_ | _] = cs}}) do
-    leaks =
-      Enum.filter(cs, &(abs(&1.pearson || 0) >= @leak or abs(&1.spearman || 0) >= @leak))
+    # The total at the end of the file, or a -999 for not known in both columns, is enough for
+    # a Pearson near 1. By the ranks, where no row counts more than another, they say nothing
+    # of each other.
+    {far, leaks} =
+      cs
+      |> Enum.filter(&(abs(&1.pearson || 0) >= @leak or abs(&1.spearman || 0) >= @leak))
+      |> Enum.split_with(&(abs(&1.spearman || 1) < 0.5))
 
-    if leaks == [] do
-      []
-    else
-      # One of them leaves 5% of the squared error.
-      sure? = Enum.any?(leaks, &(max(abs(&1.pearson || 0), abs(&1.spearman || 0)) >= @leak_sure))
-
-      [
-        finding(
-          "target_leak",
-          if(sure?, do: "critical", else: "warning"),
-          "Features that #{if sure?, do: "give", else: "almost give"} the target away",
-          Enum.map_join(Enum.take(leaks, 5), ", ", fn c ->
-            "#{c.name} (Pearson #{c.pearson}, Spearman #{c.spearman})"
-          end) <> " #{verb(leaks, "follows", "follow")} the target closely.",
-          "Is it known when the model has to predict? What is computed from the target, or measured after it, will not be there, and the test score will lie: drop it. If it is known in time (the value of an hour before, say), it is the score to beat: how far off is it by itself?"
-        )
-      ]
-    end
+    far_rows(far) ++ given_away(leaks)
   end
 
   defp target_leak_findings(%{separations: [_ | _] = all, classes: [_ | _] = classes} = r) do
@@ -2896,6 +3011,44 @@ defmodule Tycho.Data do
 
   defp target_leak_findings(_), do: []
 
+  defp far_rows([]), do: []
+
+  defp far_rows(far) do
+    [
+      finding(
+        "far_rows",
+        "warning",
+        "A few rows make a feature follow the target",
+        Enum.map_join(Enum.take(far, 5), ", ", fn c ->
+          "#{c.name} (Pearson #{c.pearson}, by the ranks #{c.spearman})"
+        end) <>
+          ": some rows are so far from the others in both that they alone make the first number.",
+        "Look at the largest and the smallest values: a row with the totals, left at the end of " <>
+          "the file, or a code for not known (-999) in both columns. Without them the feature " <>
+          "says little of the target by itself."
+      )
+    ]
+  end
+
+  defp given_away([]), do: []
+
+  defp given_away(leaks) do
+    # One of them leaves 5% of the squared error.
+    sure? = Enum.any?(leaks, &(max(abs(&1.pearson || 0), abs(&1.spearman || 0)) >= @leak_sure))
+
+    [
+      finding(
+        "target_leak",
+        if(sure?, do: "critical", else: "warning"),
+        "Features that #{if sure?, do: "give", else: "almost give"} the target away",
+        Enum.map_join(Enum.take(leaks, 5), ", ", fn c ->
+          "#{c.name} (Pearson #{c.pearson}, Spearman #{c.spearman})"
+        end) <> " #{verb(leaks, "follows", "follow")} the target closely.",
+        "Is it known when the model has to predict? What is computed from the target, or measured after it, will not be there, and the test score will lie: drop it. If it is known in time (the value of an hour before, say), it is the score to beat: how far off is it by itself?"
+      )
+    ]
+  end
+
   # With a rare class, always saying the other is right nearly always, and so is any rule:
   # what the feature does is in the order it puts the rows in.
   defp leak_detail(leaks, classes, true, false) do
@@ -2913,9 +3066,15 @@ defmodule Tycho.Data do
   defp leak_detail(leaks, _classes, two?, _) do
     "With one feature alone, a rule gets right " <>
       Enum.map_join(Enum.take(leaks, 5), ", ", fn s ->
-        "#{pct(s.alone, 1)} of the rows (#{s.name}#{if two?, do: ", AUC #{s.auc}"})"
+        "#{pct(s.alone, 1)} of the #{unless s.all?, do: "#{s.rows} "}rows#{unless s.all?, do: " that have it"} " <>
+          "(#{s.name}#{if two?, do: ", AUC #{s.auc}"})"
       end) <>
-      ". Always saying the most common class gets #{pct(hd(leaks).base, 1)}."
+      ". Always saying the most common class gets #{pct(hd(leaks).base, 1)}" <>
+      if(hd(leaks).all?, do: ".", else: " of those.") <>
+      if(Enum.all?(leaks, & &1.all?),
+        do: "",
+        else: " The rows without it (not a number) were left out."
+      )
   end
 
   # Many zeros at the bottom are rarely a cut: no sale, no rain, nothing bought.
@@ -2940,6 +3099,18 @@ defmodule Tycho.Data do
         "Targets that are NaN or infinite",
         "Those of #{sides}.",
         "One of them in a batch makes the loss NaN. A row without its target teaches nothing: drop it."
+      )
+    ]
+  end
+
+  defp target_constant_findings(%{target: %{lost: true, train: %{n: n, min: value}}}) do
+    [
+      finding(
+        "target_constant",
+        "critical",
+        "The target stops changing in f32",
+        "Its #{n} training rows have different values, and all become the same one in f32, what networks compute in: #{fmt(value)}.",
+        "f32 keeps 7 digits. Subtract the smallest value (of a time, the first) before converting, and add it back to what the model says."
       )
     ]
   end
@@ -2972,14 +3143,27 @@ defmodule Tycho.Data do
     ]
   end
 
+  # Orders of a customer, nights of a stay: a count starts where it starts.
+  defp target_capped_findings(%{target: %{capped: %{side: :min, count?: true} = c}}) do
+    [
+      finding(
+        "target_capped",
+        "info",
+        "Many targets have the smallest value",
+        "#{c.rows} rows (#{pct(c.rows, round(c.rows / c.share))}) have a target of #{fmt(c.value)}, and the next ones are #{fmt(c.next)}.",
+        "Of a count that starts there, this is ordinary, and a squared loss pulls the predictions toward it. If smaller values were cut to it, the true ones are unknown: the model cannot learn below it."
+      )
+    ]
+  end
+
   defp target_capped_findings(%{target: %{capped: %{} = c}}) do
     [
       finding(
         "target_capped",
         "warning",
-        "The target is capped",
+        "The target looks capped",
         "#{c.rows} rows (#{pct(c.rows, round(c.rows / c.share))}) have exactly the #{if c.side == :max, do: "largest", else: "smallest"} value, #{fmt(c.value)}.",
-        "Values beyond a limit were cut to it: the model cannot learn past it, and those rows will carry large errors. Drop them, or keep in mind that their true value is unknown."
+        "If values beyond a limit were cut to it, the model cannot learn past it, and those rows will carry large errors: drop them, or keep in mind that their true value is unknown."
       )
     ]
   end
@@ -3023,8 +3207,9 @@ defmodule Tycho.Data do
 
   defp target_shift_findings(_), do: []
 
-  defp target_skew_findings(%{target: %{train: %{skew: skew, min: min}}})
-       when skew > 1.5 and min > 0 do
+  # (One typo is enough for a skewness: those rows have a finding of their own.)
+  defp target_skew_findings(%{target: %{train: %{skew: skew, min: min, n: n}, outliers: far}})
+       when skew > 1.5 and min > 0 and (far == nil or far.count == 0 or far.count / n > 0.005) do
     [
       finding(
         "target_skew",
