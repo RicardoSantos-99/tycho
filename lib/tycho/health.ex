@@ -115,6 +115,9 @@ defmodule Tycho.Health do
       window: [],
       first: [],
       start: nil,
+      # The epoch it goes on from, when nothing of what came before it was seen: what is said
+      # of the start is not of this.
+      from: nil,
       blown: nil,
       lowest: nil,
       # The largest reading and where it was, and the events (steps, epochs) that say of the
@@ -214,6 +217,54 @@ defmodule Tycho.Health do
     end
   end
 
+  @doc false
+  # `state` for a training that starts from where another stopped (`meta` of its `:start`), which
+  # is the one it has seen, or one that nothing was seen of. Going on from its end, all goes on.
+  # From an earlier epoch, the alerts are of weights that are gone, and what was read until that
+  # epoch stays.
+  def goes_on(state, meta) do
+    from = meta[:epoch]
+    kept = Enum.filter(state.epochs, fn {e, _, _} -> is_integer(e) and e < from end)
+    until = &Map.filter(&1, fn {e, _} -> is_integer(e) and e < from end)
+
+    cond do
+      state.checks == 0 ->
+        %{state | from: from}
+
+      kept == state.epochs and not match?(%{active: true}, state.alerts["nan"]) ->
+        state
+
+      true ->
+        losses = for {_, t, v} <- kept, l <- [t, v], is_number(l), do: l
+
+        %{
+          state
+          | from: if(kept == [], do: from, else: state.from),
+            start: if(kept == [], do: nil, else: state.start),
+            first: if(kept == [], do: [], else: state.first),
+            epochs: kept,
+            parts: until.(state.parts),
+            accuracy: until.(state.accuracy),
+            lowest: Enum.min(losses, fn -> nil end),
+            window: [],
+            calm: [],
+            spikes: [],
+            high: 0,
+            blown: nil,
+            highest: nil,
+            unread: %{},
+            nan_metrics: [],
+            survived: nil,
+            first_nan: nil,
+            gradient?: false,
+            alike: 0,
+            previous: %{},
+            still: %{},
+            alerts: %{}
+        }
+    end
+  end
+
   @doc """
   The alerts, most severe and then oldest first. One that went away stays in the list with
   `active: false`; if it comes back, its `:since` and `:count` are those of this time.
@@ -303,7 +354,9 @@ defmodule Tycho.Health do
 
   defp step(state, measurements, meta, where) do
     m = stringify(measurements)
-    state = %{state | start: state.start || num(meta[:first_loss])}
+    # (Of a training that goes on, the first batch is not of a network that knows nothing.)
+    start = if state.from == nil, do: num(meta[:first_loss])
+    state = %{state | start: state.start || start}
     # Kept until the loss is a number again.
     first = first_nan(meta) || if(is_number(m[state.loss]), do: nil, else: state.first_nan)
     state = %{state | first_nan: first}
@@ -502,7 +555,7 @@ defmodule Tycho.Health do
     from = started(state)
 
     if last > from + 0.05 * abs(from) do
-      {"It had climbed to #{fmt(last)}, from #{fmt(from)} at the start. ",
+      {"It had climbed to #{fmt(last)}, from #{fmt(from)} #{if state.from, do: "at epoch #{state.from + 1}, where this goes on from", else: "at the start"}. ",
        "Lower the learning rate (3 to 10 times), or clip the gradients (Polaris.Updates.clip_by_global_norm). Normalized inputs help too."}
     else
       {"It was #{fmt(last)} just before. ",
@@ -621,7 +674,7 @@ defmodule Tycho.Health do
     why =
       case state.highest do
         {v, at} when is_number(from) and v > 100 * abs(from) ->
-          "It started at #{fmt(from)} and was #{fmt(v)} at #{at}: next to that, "
+          "It #{if state.from, do: "went on from", else: "started at"} #{fmt(from)} and was #{fmt(v)} at #{at}: next to that, "
 
         _ ->
           "After so many steps, "
@@ -737,15 +790,20 @@ defmodule Tycho.Health do
     detail =
       if signed?(state),
         do:
-          "It is #{fmt(v)}: it started at #{fmt(from)} and has been as low as #{fmt(state.lowest)}.",
+          "It is #{fmt(v)}: it #{if state.from, do: "went on from", else: "started at"} #{fmt(from)} and has been as low as #{fmt(state.lowest)}.",
         else:
           "It is #{fmt(v)}, more than #{times}× the #{fmt(from)} " <>
-            if(from == state.start or state.readings == 0,
-              do: "it started at.",
-              else: "of its first readings."
-            )
+            which_loss(state, from)
 
     diverged(state, detail, where)
+  end
+
+  defp which_loss(state, from) do
+    cond do
+      state.from -> "it went on from, at epoch #{state.from + 1}."
+      from == state.start or state.readings == 0 -> "it started at."
+      true -> "of its first readings."
+    end
   end
 
   defp diverged(state, detail, where) do
@@ -823,11 +881,18 @@ defmodule Tycho.Health do
         if signed?(state), do: fmt(sd), else: "#{round(sd / mean * 100)}%"
 
       {level, hint} =
-        if mean > 0.5 * started(state),
-          do: {"warning", "Try a lower learning rate or bigger batches."},
-          else:
+        cond do
+          state.from != nil ->
+            {"info",
+             "With small batches some of this is only which rows fall in each. To go lower: a learning rate that goes down along the training, or bigger batches."}
+
+          mean > 0.5 * started(state) ->
+            {"warning", "Try a lower learning rate or bigger batches."}
+
+          true ->
             {"info",
              "More than half of the loss it started with is gone, and with small batches some of this is only which rows fall in each. To go lower: a learning rate that goes down along the training, or bigger batches."}
+        end
 
       raise_alert(
         state,
@@ -1099,7 +1164,7 @@ defmodule Tycho.Health do
 
   defp plateau(state, where) do
     series = for {_, t, _} <- state.epochs, is_number(t), do: t
-    from = started(state)
+    from = if state.from == nil, do: started(state)
 
     with true <- length(series) >= 6,
          last = List.last(series),
@@ -1214,7 +1279,7 @@ defmodule Tycho.Health do
           worse = if signed?(state), do: "", else: " (#{rise(v / bv)})"
 
           detail =
-            "Validation loss was best at epoch #{be + 1} (#{fmt(bv)}) and is #{fmt(v)} now#{worse}, while the training loss kept falling (#{fmt(bt)} → #{fmt(t)})." <>
+            "Validation loss was best at epoch #{be + 1} (#{fmt(bv)}#{if state.from, do: "; nothing is known here of those before epoch #{state.from + 1}"}) and is #{fmt(v)} now#{worse}, while the training loss kept falling (#{fmt(bt)} → #{fmt(t)})." <>
               accuracy_text(state.accuracy[be], state.accuracy[e], be)
 
           if by_the_rows?(state.parts[be], state.parts[e]) do
@@ -1247,7 +1312,11 @@ defmodule Tycho.Health do
             )
           end
         else
-          state |> resolve("overfitting") |> resolve("validation_up")
+          # With no training loss to compare, what was found is not over while the validation
+          # stays up there.
+          if t == nil and v > bv + 0.02 * scale,
+            do: state,
+            else: state |> resolve("overfitting") |> resolve("validation_up")
         end
 
       _ ->

@@ -139,7 +139,11 @@ defmodule Tycho.Kino.Lines do
       # What it reports, drawn or not.
       names: MapSet.new(),
       marks: [],
-      health: Tycho.Health.new([])
+      health:
+        if(meta[:type] == :start and Tycho.Kino.Follow.goes_on?(meta),
+          do: Tycho.Health.goes_on(Tycho.Health.new([]), meta),
+          else: Tycho.Health.new([])
+        )
     }
 
     %{state | order: order, next: state.next + 1} |> put(told(run, meta))
@@ -193,7 +197,7 @@ defmodule Tycho.Kino.Lines do
         lines: lines,
         status: "training",
         announced: true,
-        health: Tycho.Health.new([]),
+        health: Tycho.Health.goes_on(run.health, meta),
         # Its clock goes on from there, without the time in between.
         started: at - (t || run.last_t || 0),
         step: if(known?, do: step, else: run.step),

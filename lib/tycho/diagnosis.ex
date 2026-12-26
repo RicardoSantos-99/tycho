@@ -72,7 +72,9 @@ defmodule Tycho.Diagnosis do
       opts: opts,
       reported: %{},
       order: 0,
-      epoch: nil
+      epoch: nil,
+      # {its name}, once a training said that it starts.
+      run: nil
     }
   end
 
@@ -81,10 +83,19 @@ defmodule Tycho.Diagnosis do
     case meta do
       %{type: :start} ->
         fresh = new(state.opts)
+        # The same training, going on from an epoch, is not another one.
+        same? = state.run != nil and state.run == {meta[:run]}
+        health = if same?, do: state.health, else: fresh.health
 
         %{
           fresh
           | reported: drop_computed(state.reported),
+            run: {meta[:run]},
+            health:
+              if(Tycho.Kino.Follow.goes_on?(meta),
+                do: Health.goes_on(health, meta),
+                else: fresh.health
+              ),
             perf: Performance.observe(fresh.perf, meta)
         }
 

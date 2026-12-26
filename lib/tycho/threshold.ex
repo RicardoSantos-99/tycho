@@ -127,8 +127,8 @@ defmodule Tycho.Threshold do
         precision_range, current}
 
   `recall` is the share of the class that is found and `precision` the share of the answers
-  that are right (`nil` when there are none), each with the range that 95 of 100 sets of this
-  size would give. These are the examples the threshold was chosen on: on public data, the
+  that are right (`nil` when there are none), each with the 95% range of what it would be over
+  many more examples like these (another set as small as this one varies more). These are the examples the threshold was chosen on: on public data, the
   share on other examples was in it 82 to 98 times in 100. Not of a model that tells nothing
   (an AUC near 0.5): the best of many thresholds then looks good by luck alone, and the range
   does not know it. `current` says the same of the

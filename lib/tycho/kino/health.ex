@@ -109,9 +109,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         {:keep, follow} ->
           {:noreply, ctx |> assign(follow: follow) |> observe(measurements, meta)}
 
-        # Another training, or the same one going on from an epoch: it starts over.
-        {_clear_or_goes_on, follow} ->
-          ctx = assign(ctx, follow: follow, left: nil, health: ctx.assigns.fresh, halted: nil)
+        # Another training starts over; the same one, going on from an epoch, does not.
+        {how, follow} ->
+          health = if how == :goes_on, do: ctx.assigns.health, else: ctx.assigns.fresh
+
+          health =
+            if meta[:type] == :start and Follow.goes_on?(meta),
+              do: Tycho.Health.goes_on(health, meta),
+              else: health
+
+          ctx = assign(ctx, follow: follow, left: nil, health: health, halted: nil)
           broadcast_event(ctx, "state", view(ctx.assigns))
           {:noreply, observe(ctx, measurements, meta)}
       end

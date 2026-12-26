@@ -346,7 +346,7 @@ defmodule Tycho.Versus do
     sizes!(sides)
     # Several runs count by their mean, example by example.
     [a, b] = for side <- sides, do: mean_of(side.runs)
-    diffs = Enum.zip_with(b, a, &(&1 - &2))
+    diffs = Enum.zip_with(b, a, &apart(&2, &1))
 
     # What is searched is a difference: it has no rate, and goes both ways.
     search = Map.merge(setup, %{rate?: false, sides: 2})
@@ -460,19 +460,20 @@ defmodule Tycho.Versus do
 
   defp by_run(rows, margin, level, ctx) do
     [a, b] = errors = for side <- ctx.runs.errors, do: Enum.map(side, &mean(rows, &1))
-    # Two runs as good on these rows can differ by the last bit of their sums: even.
-    apart = fn x, y -> if abs(y - x) <= 1.0e-12 * (abs(x) + abs(y)), do: 0.0, else: y - x end
-    diffs = if ctx.runs.paired, do: Enum.zip_with(a, b, apart)
+    diffs = if ctx.runs.paired, do: Enum.zip_with(a, b, &apart/2)
     these = %{margin | seeds: nil}
 
     %{
       errors: errors,
       diffs: diffs,
-      wins: wins(diffs || for(x <- a, y <- b, do: apart.(x, y))),
+      wins: wins(diffs || for(x <- a, y <- b, do: apart(x, y))),
       interval: interval(these, @level),
       better: better(these, level, ctx)
     }
   end
+
+  # Two errors that are the same can differ by the last bit of their sums: even.
+  defp apart(x, y), do: if(abs(y - x) <= 1.0e-12 * (abs(x) + abs(y)), do: 0.0, else: y - x)
 
   # [the first errs less, even, the second does], of some differences or sums of them.
   defp wins(diffs) do
@@ -625,9 +626,16 @@ defmodule Tycho.Versus do
           rows
           |> Enum.reduce(%{}, fn i, acc ->
             d = elem(values, i)
-            Map.update(acc, elem(of, i), {d, 1}, fn {s, c} -> {s + d, c + 1} end)
+
+            Map.update(acc, elem(of, i), {d, 1, abs(d)}, fn {s, c, w} ->
+              {s + d, c + 1, w + abs(d)}
+            end)
           end)
           |> Map.values()
+          # What one row takes from another can leave the last bit: the group is even.
+          |> Enum.map(fn {s, c, whole} ->
+            {if(abs(s) <= 1.0e-12 * whole, do: 0.0, else: s), c}
+          end)
       end
 
     n = length(rows)
@@ -802,8 +810,10 @@ defmodule Tycho.Versus do
         %{
           id: "same",
           level: "info",
-          title: "The two are the same",
-          detail: "Same error on every one of the #{size}#{runs_text(r)}: #{r.metric} #{a}."
+          title: "The two err the same",
+          detail:
+            "Same error on every one of the #{size}#{runs_text(r)}: #{r.metric} #{a}. " <>
+              "What they answer may still differ where both are wrong."
         }
 
       r.better ->
@@ -981,8 +991,16 @@ defmodule Tycho.Versus do
   defp more_text(%{interval: {_, _}, diff: diff} = r, overall) when diff != 0 do
     rows = new_rows_half(overall, @level)
     times = (rows / abs(diff)) ** 2
+    differ = Enum.count(overall.totals, &(&1 != 0))
 
     cond do
+      # Of five or less, all on the same side happens to a coin once in sixteen.
+      differ < 6 and r.group != nil ->
+        "Only #{differ} of the #{r.group.count} #{r.group.name} groups differ, and it takes at " <>
+          "least 6 to tell a difference from chance, however large: more " <>
+          if(r.runs, do: "runs of each, or rows", else: "rows") <>
+          " of the same groups would not show it."
+
       times > 100 ->
         "The difference seen is so small that, if it is the real one, it would take over 100 " <>
           "times as much data to show. A larger one, either way, is still possible: the " <>

@@ -101,6 +101,32 @@ defmodule Tycho.VersusTest do
       refute finding(v, "alike")
     end
 
+    test "groups with the same errors are even, whatever the runs that made them" do
+      run = fn counts -> for r <- 1..5, do: Enum.map(counts, &if(r <= &1, do: 1, else: 0)) end
+      # The same mistakes in 5 games, on other rows; and 8 games where the first has them all.
+      a = List.duplicate([1, 1, 1, 0], 5) ++ List.duplicate([5, 5, 5, 5], 8)
+      b = List.duplicate([0, 0, 0, 3], 5) ++ List.duplicate([0, 0, 0, 0], 8)
+      game = for g <- 1..13, _ <- 1..4, do: g
+      sides = [old: run.(Enum.concat(a)), new: run.(Enum.concat(b))]
+      v = Versus.compare(sides, group: {"game", game})
+      assert v.wins.groups == [0, 5, 8]
+      assert v.text =~ "By game, it is ahead in 8 and behind in 0 (even in 5)."
+    end
+
+    test "too few groups for any number of runs to show a difference" do
+      :rand.seed(:exsss, {1, 2, 3})
+
+      side = fn p ->
+        for _ <- 1..4, do: for(_ <- 1..400, do: if(:rand.uniform() < p, do: 1, else: 0))
+      end
+
+      game = for g <- 1..4, _ <- 1..100, do: g
+      v = Versus.compare([old: side.(0.5), new: side.(0.2)], group: {"game", game})
+      assert v.better == nil
+      assert Enum.any?(v.findings, &(to_string(&1[:hint]) =~ "at least 6"))
+      refute Enum.any?(v.findings, &(to_string(&1[:hint]) =~ "runs of each to show"))
+    end
+
     test "rows next to each other that go together are told, by blocks of them" do
       # Twenty games of 200 positions in a row, where the game moves how much the second errs.
       # Next rows hardly look alike (a correlation of about 0.03), but 200 of them do: the
@@ -221,7 +247,7 @@ defmodule Tycho.VersusTest do
 
       v = Versus.compare([old: g.old, new: g.old], x: g.x)
       assert v.better == nil and v.diff == 0 and v.found == []
-      assert [%{id: "same", title: "The two are the same"}] = v.findings
+      assert [%{id: "same", title: "The two err the same"}] = v.findings
     end
   end
 

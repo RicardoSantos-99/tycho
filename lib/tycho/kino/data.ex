@@ -119,6 +119,7 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         tokens: r.tokens,
         separations: Enum.take(r.separations, 10),
         target: r.target,
+        answers: y != nil,
         means: means(r),
         train: rows_view(x, y, Enum.uniq(train_rows), r.image, names, opts[:text]),
         test:

@@ -16,6 +16,101 @@ defmodule Tycho.HealthTest do
 
   defp ids(state), do: state |> Health.alerts() |> Enum.filter(& &1.active) |> Enum.map(& &1.id)
 
+  describe "a training that goes on from where another stopped" do
+    defp epochs(h, rows, from) do
+      for {{t, v}, i} <- Enum.with_index(rows), reduce: h do
+        h ->
+          m = %{"loss" => t, "validation_loss" => v}
+          Tycho.Health.observe(h, m, %{type: :epoch, epoch: from + i})
+      end
+    end
+
+    defp active(h), do: for(a <- Tycho.Health.alerts(h), a.active, do: a)
+
+    test "is measured against its real start" do
+      flat = for i <- 1..8, do: {0.27 - i / 1.0e4, 0.3}
+
+      h =
+        Tycho.Health.new()
+        |> Tycho.Health.observe(%{"loss" => 2.9}, %{
+          type: :step,
+          epoch: 0,
+          step: 1,
+          first_loss: 2.9
+        })
+        |> epochs([{1.0, 1.0}, {0.4, 0.5}, {0.28, 0.3}], 0)
+        |> Tycho.Health.goes_on(%{type: :start, epoch: 3})
+        |> epochs(flat, 3)
+
+      refute Enum.any?(active(h), &(&1.title =~ "started"))
+      assert [%{id: "plateau", level: "info"}] = active(h)
+
+      # Nothing seen of what came before: nothing is said of the start.
+      h = Tycho.Health.new() |> Tycho.Health.goes_on(%{type: :start, epoch: 3})
+
+      h =
+        h
+        |> Tycho.Health.observe(%{"loss" => 0.25}, %{
+          type: :step,
+          epoch: 3,
+          step: 9,
+          first_loss: 0.2
+        })
+        |> epochs(flat, 3)
+
+      assert [%{id: "plateau", level: "info"}] = active(h)
+    end
+
+    test "keeps the best epoch, and says when it does not know of those before" do
+      rows = [{1.0, 1.0}, {0.8, 0.7}, {0.6, 0.8}, {0.5, 0.9}, {0.4, 0.95}, {0.3, 1.0}]
+      more = [{0.25, 1.05}, {0.2, 1.1}, {0.15, 1.15}, {0.1, 1.2}, {0.08, 1.3}]
+
+      # Without a break, though it starts again: it is still overfitting.
+      h = Tycho.Health.new() |> epochs(rows, 0)
+      assert [%{id: "overfitting", since: since}] = active(h)
+      h = Tycho.Health.goes_on(h, %{epoch: 6}) |> epochs(more, 6)
+      assert [%{id: "overfitting", since: ^since, detail: detail}] = active(h)
+      assert detail =~ "best at epoch 2 (0.7000)"
+
+      # From an earlier epoch, those after it are gone.
+      h = Tycho.Health.new() |> epochs(rows, 0) |> Tycho.Health.goes_on(%{epoch: 2})
+      assert active(h) == []
+      assert Enum.map(h.epochs, &elem(&1, 0)) == [0, 1]
+
+      h = Tycho.Health.new() |> Tycho.Health.goes_on(%{epoch: 6}) |> epochs(more, 6)
+      assert [%{id: "overfitting", detail: detail}] = active(h)
+      assert detail =~ "best at epoch 7 (1.0500; nothing is known here of those before epoch 7)"
+    end
+
+    test "overfitting is not over because the training loss can no longer be read" do
+      rows = [{1.0, 1.0}, {0.8, 0.7}, {0.6, 0.8}, {0.5, 0.9}, {0.4, 0.95}, {0.3, 1.0}]
+      h = epochs(Tycho.Health.new(), rows, 0)
+      unread = %{type: :epoch, epoch: 6, unread: %{"loss" => %{under: 1.0e-5}}}
+      later = &Tycho.Health.observe(h, %{"validation_loss" => &1}, unread)
+      assert "overfitting" in Enum.map(active(later.(1.1)), & &1.id)
+      refute "overfitting" in Enum.map(active(later.(0.7)), & &1.id)
+    end
+
+    test "the diagnosis too, of the same run only" do
+      start = &%{type: :start, run: &1, epoch: &2}
+      rows = [{1.0, 1.0}, {0.8, 0.7}, {0.6, 0.8}, {0.5, 0.9}, {0.4, 0.95}, {0.3, 1.0}]
+
+      d =
+        for {{t, v}, i} <- Enum.with_index(rows),
+            reduce: Tycho.Diagnosis.observe(Tycho.Diagnosis.new(), %{}, start.("a", nil)) do
+          d ->
+            m = %{"loss" => t, "validation_loss" => v}
+            Tycho.Diagnosis.observe(d, m, %{type: :epoch, epoch: i, run: "a"})
+        end
+
+      ids = fn d -> for f <- Tycho.Diagnosis.findings(d), f.active, do: f.id end
+      assert ids.(d) == ["overfitting"]
+      assert d |> Tycho.Diagnosis.observe(%{}, start.("a", 6)) |> ids.() == ["overfitting"]
+      assert d |> Tycho.Diagnosis.observe(%{}, start.("b", 6)) |> ids.() == []
+      assert d |> Tycho.Diagnosis.observe(%{}, start.("a", nil)) |> ids.() == []
+    end
+  end
+
   test "what nothing sent lets it see is told" do
     h = Tycho.Health.new()
     assert Tycho.Health.not_looked(h) == []

@@ -143,10 +143,18 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         {:keep, follow} ->
           ctx |> assign(follow: follow) |> act(measurements, meta)
 
-        # Another training, or the same one going on from an epoch: it starts over.
-        {_clear_or_goes_on, follow} ->
+        # Another training starts over. Of the same one, going on from an epoch, the health
+        # checks go on.
+        {how, follow} ->
+          state = restart(ctx.assigns, meta[:run])
+
+          state =
+            if how == :goes_on,
+              do: Map.merge(state, Map.take(ctx.assigns.state, [:health, :run])),
+              else: state
+
           ctx
-          |> assign(follow: follow, left: nil, state: restart(ctx.assigns, meta[:run]))
+          |> assign(follow: follow, left: nil, state: state)
           |> assign(acted: MapSet.new())
           |> act(measurements, meta)
       end

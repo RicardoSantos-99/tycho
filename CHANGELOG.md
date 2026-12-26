@@ -25,7 +25,18 @@
     there and of 1.00 at full speed). It now says where they are 2.5 times as large or more, and an
     R² under 0.3 is no longer good news;
   * Health said *no problems found*, and the Diagnosis *nothing serious found*, of trainings without a
-    validation loss, where overfitting cannot be seen. They now say what was not looked for;
+    validation loss, where overfitting cannot be seen. They now say what was not looked for, and so
+    does the Data check when there is no test set or no answers;
+  * After a checkpoint was resumed, Health, the Diagnosis and the marks of Curves had forgotten what
+    came before: a healthy training was *still where it started*, the best epoch was the best since
+    then, and an overfitting that went on was marked as passed. They go on with it now, and of a
+    recording that has only the second part they say so;
+  * Threshold said that whatever a threshold gets is luck of an order with the AUC of chance that is
+    right about its surest rows, wrote 100% of 999 in 1000, and gave its range as that of other sets
+    of the same size, which vary more;
+  * Versus counted groups with the same errors as won, by the last bit of a sum of several runs, called
+    *the same* two models that only err the same, and with fewer than 6 groups promised that more
+    runs would show a difference;
   * Calibration said *well calibrated* with 50 of 2000 answers told at 75% and right 10% of the time.
     It names that place now, as the average hides it;
   * Versus said of two models that differ by little that more data *would hardly settle it*, and the
