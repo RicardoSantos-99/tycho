@@ -192,6 +192,34 @@ defmodule Tycho.SlicesTest do
     assert lift > 2
   end
 
+  test "a slice whose error is nearly all of one row says so, and what it is without it" do
+    # Really worse where a is high, by half: one absurd value there makes it a hundred times.
+    :rand.seed(:exsss, {4, 5, 6})
+    rows = for i <- 0..799, do: {rem(i, 4), :rand.uniform(), abs(:rand.normal())}
+    x = Nx.tensor(for {a, b, _} <- rows, do: [a, b])
+    sizes = for {a, _, e} <- rows, do: if(a == 3, do: 2 * e, else: e)
+    find = &Slices.find(Nx.tensor(&1), Nx.broadcast(0.0, {800}), x, &2)
+    opts = [features: ["a", "b"], task: :regression]
+
+    slice = fn r -> Enum.find(r.findings, &(&1.id == "concentrated")) end
+    even = find.(sizes, opts)
+    assert slice.(even).title =~ "a = 3"
+    refute slice.(even).detail =~ "alone has"
+    refute Map.has_key?(hd(even.found), :few)
+
+    one = find.(List.replace_at(sizes, 7, 50_000.0), opts)
+    assert %{level: "info", title: title, detail: detail} = slice.(one)
+    assert title =~ "a = 3"
+    assert detail =~ "Row 7 alone has"
+    assert detail =~ "of its error: without it, 1."
+    assert %{few: %{rows: [7], lift: lift}} = hd(one.found)
+    assert_in_delta lift, 1.6, 0.2
+
+    f = find.(List.replace_at(sizes, 7, 500.0), [by: [{:feature, 0}]] ++ opts).findings
+    assert %{level: "info", detail: detail} = Enum.find(f, &(&1.id == "served_worst"))
+    assert detail =~ "(200 examples, a quarter of it or more in one)"
+  end
+
   test "of 60 groups one is always the worst, and that is no finding" do
     :rand.seed(:exsss, {1, 2, 3})
     x = Nx.iota({1000, 1})

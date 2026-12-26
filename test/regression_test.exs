@@ -396,6 +396,39 @@ defmodule Tycho.RegressionTest do
       assert title == "Little better than always saying the average"
     end
 
+    test "one absurd value does not make a good model say the same to all, nor a part worse" do
+      points = points(1000)
+      is = Enum.map(points, &(&1.p + &1.noise))
+      says = Enum.map(points, & &1.p)
+      x = Nx.tensor(for d <- points, do: [d.other, d.flag])
+      wrong = &List.replace_at(&1, 7, 1.0e7)
+
+      for {says, is} <- [{says, wrong.(is)}, {wrong.(says), is}] do
+        found = Regression.find(says, is, x).findings
+        f = get(found, "no_better")
+        assert f.title == "A few examples make it no better than always saying the average"
+        assert f.detail =~ "without them its R² is 0.9" and not (f.detail =~ "by chance")
+        assert f.hint =~ "Without those few it beats the average"
+        assert get(found, "few_hold_it").detail =~ "The worst is row 7"
+        refute get(found, "larger_where")
+      end
+
+      # One that does say the same to all, with an absurd target too.
+      f = Regression.find(Enum.map(says, &(50 + &1 / 1000)), wrong.(is), x).findings
+      assert get(f, "no_better").title == "It says about the same for every example"
+    end
+
+    test "a good model in another unit, or off by a constant, is told to look at that" do
+      is = &(&1.p + &1.noise)
+      f = found(points(500), &(&1.p + 100), is)
+      assert get(f, "no_better").title == "Worse than always saying the average"
+      assert get(f, "no_better").hint =~ "without that, its R² would be 0.9"
+      assert get(f, "bias").hint =~ "both are in the same unit"
+
+      f = found(points(500), &(&1.p + 6), is)
+      refute get(f, "bias").hint =~ "same unit"
+    end
+
     test "no better than the average because of a few examples says so" do
       # Right but for 1% of the targets, written 10 times larger.
       points = points(2000)

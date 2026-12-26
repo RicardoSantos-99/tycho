@@ -35,6 +35,11 @@
   * Regression wrote *52.7 too little where alcohol < .* of errors to the same side in every row, and
     advised a larger network and a longer training for a model that does worse than the average. It
     says how much is off everywhere, where more and where less, and to see first why it knows nothing;
+  * one absurd value, in the target or in the predictions, made Regression say that a good model *says
+    about the same for every example*, or that *one that explains 1769443% of the variance could look
+    like this by chance*, and that a whole part of the rows was worse. It says that a few examples make
+    it so, and which. Slices, in the same case, wrote 5.3 times the average of 285 rows: it now says
+    which row has most of that error, and what the slice is without it;
   * the data check read a column of ratings, `{n, 1}`, as classes and did not say so, as it did of a flat
     one. It also asks whether `x` and `y` are in step when the target is a number;
   * Health said *no problems found*, and the Diagnosis *nothing serious found*, of trainings without a

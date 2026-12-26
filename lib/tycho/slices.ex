@@ -1390,6 +1390,7 @@ defmodule Tycho.Slices do
       |> Enum.map(fn s ->
         s
         |> told(scale, setup, original)
+        |> with_few(s.rows, errs, scale, setup, original)
         |> Map.merge(%{
           text: joined(s.conditions),
           conditions: s.conditions,
@@ -1440,6 +1441,42 @@ defmodule Tycho.Slices do
       rows: Enum.map(s.rows, &elem(original, &1))
     }
   end
+
+  # When a row or two hold most of the error of a slice, how much worse it is comes from them:
+  # `few` has what it is without them.
+  defp with_few(%{lift: lift} = slice, rows, errs, scale, %{rate?: false}, original)
+       when lift != nil do
+    most = max(1, div(slice.count, 100))
+    worst = rows |> Enum.sort_by(&{-elem(errs, &1), &1}) |> Enum.take(most)
+    total = slice.error * slice.count
+
+    # The fewest that do.
+    {k, held} =
+      worst
+      |> Enum.with_index(1)
+      |> Enum.reduce_while({0, 0.0}, fn {i, k}, {_, sum} ->
+        sum = sum + elem(errs, i)
+        if sum >= 0.5 * total, do: {:halt, {k, sum}}, else: {:cont, {k, sum}}
+      end)
+
+    if held >= 0.5 * total do
+      top = Enum.take(worst, k)
+      error = (total - held) / (slice.count - k)
+      overall = (scale.mu * scale.n - held) / (scale.n - k)
+
+      Map.put(slice, :few, %{
+        rows: Enum.map(top, &elem(original, &1)),
+        share: held / total,
+        error: error,
+        overall: overall,
+        lift: if(overall > 0, do: error / overall)
+      })
+    else
+      slice
+    end
+  end
+
+  defp with_few(slice, _rows, _errs, _scale, _setup, _original), do: slice
 
   @doc false
   # Some errors are negative: their mean is smaller than the mean of their sizes.
@@ -1791,7 +1828,7 @@ defmodule Tycho.Slices do
         hits =
           for(
             {label, j} <- Enum.with_index(g.labels),
-            [count, e, _] <- [stat(last, gi, j)],
+            [count, e, sd] <- [stat(last, gi, j)],
             count >= 3,
             far_worse?(e, last, setup),
             (count >= 10 and stands_out?(last, gi, j, g, setup)) or
@@ -1801,6 +1838,8 @@ defmodule Tycho.Slices do
               at: j,
               count: count,
               error: e,
+              # The largest is at least the sum of the squares over the sum.
+              one?: e > 0 and not setup.rate? and sd ** 2 + e ** 2 >= 0.25 * count * e ** 2,
               units: g.units && Enum.at(g.units, j)
             }
           ),
@@ -1811,13 +1850,16 @@ defmodule Tycho.Slices do
       %{
         id: "served_worst",
         level:
-          if(g.var != "target" and h.error - overall >= typical, do: "warning", else: "info"),
+          if(g.var != "target" and h.error - overall >= typical and not h.one?,
+            do: "warning",
+            else: "info"
+          ),
         title:
           "Served worst by #{g.name}: " <>
             (top |> Enum.take(3) |> Enum.map_join(", ", &Args.shown(&1.label))),
         detail:
           Enum.map_join(Enum.take(top, 3), "; ", fn h ->
-            "#{Args.shown(h.label)}: #{value(setup, h.error)} (#{h.count} examples#{units_text(h, setup, setup.units)})"
+            "#{Args.shown(h.label)}: #{value(setup, h.error)} (#{h.count} examples#{units_text(h, setup, setup.units)}#{if h.one?, do: ", a quarter of it or more in one"})"
           end) <>
             " against #{value(setup, overall)} overall#{setup[:output]}" <>
             if(length(top) > 3, do: ", and #{length(top) - 3} more.", else: ".")
@@ -1853,7 +1895,12 @@ defmodule Tycho.Slices do
     [s | rest] = found
     more = if rest == [], do: "", else: " #{slices(length(rest), "more ")} below."
 
-    [concentrated(s, "#{where(s, setup)}." <> more <> alike_text(last, setup))]
+    [
+      concentrated(
+        s,
+        "#{where(s, setup)}." <> few_text(s, setup) <> more <> alike_text(last, setup)
+      )
+    ]
   end
 
   defp found_findings(found, setup, last) do
@@ -1891,7 +1938,7 @@ defmodule Tycho.Slices do
 
   # How much worse is judged where the slice was not chosen for it.
   defp concentrated(s, detail) do
-    at = s.confirm || s
+    at = s.confirm || s[:few] || s
 
     detail =
       case s[:examples] do
@@ -1909,6 +1956,19 @@ defmodule Tycho.Slices do
           "use there, or labels noisier there."
     }
   end
+
+  defp few_text(%{few: few}, setup) do
+    who =
+      case few.rows do
+        [row] -> "Row #{row} alone has"
+        [row | _] = rows -> "#{length(rows)} of them (row #{row} the most) have"
+      end
+
+    " #{who} #{pct(few.share)} of its error: without #{if match?([_], few.rows), do: "it", else: "them"}, " <>
+      "#{value(setup, few.error)} against #{value(setup, few.overall)}#{above_text(few)}."
+  end
+
+  defp few_text(_, _), do: ""
 
   defp slices(1, more), do: "1 #{more}slice"
   defp slices(n, more), do: "#{n} #{more}slices"

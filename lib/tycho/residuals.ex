@@ -296,11 +296,18 @@ defmodule Tycho.Residuals do
     {low, high} = Enum.min_max(s.predictions)
     {from, to} = Enum.min_max(setup.targets)
     spread = Tycho.Regression.spread(setup.targets)
-    same? = Tycho.Regression.spread(s.predictions) < 0.02 * spread
+    # A target with a few far-off values is wide next to any predictions.
+    same? =
+      Tycho.Regression.spread(s.predictions) < 0.02 * spread and
+        Tycho.Regression.spread(s.predictions) <= 0.1 * middle(setup.targets, spread)
+
     {least, most} = if same?, do: {r2, r2}, else: r2_range(s, setup, spread)
     # A few far-off examples can make all of it: then they are what to look at.
     few = few_rows(s, setup)
     without = few && r2_of(few.rest)
+    few? = without != nil and without >= 0.05
+    # Or what it is off by on average, the same in every row.
+    centered = 1 - (s.metrics.mse - s.metrics.bias ** 2) / spread ** 2
 
     finding(
       "no_better",
@@ -308,6 +315,7 @@ defmodule Tycho.Residuals do
       cond do
         same? -> "It says about the same for every example"
         least > 0 -> "Little better than always saying the average"
+        few? -> "A few examples make it no better than always saying the average"
         most > 0.1 -> "Too few examples to tell if it beats the average"
         r2 < -0.05 -> "Worse than always saying the average"
         r2 > 0.01 -> "Hardly better than always saying the average"
@@ -322,7 +330,7 @@ defmodule Tycho.Residuals do
           least > 0 ->
             " With #{s.n} examples that is more than chance: it knows something, but little."
 
-          most > 0.1 ->
+          most > 0.1 and not few? ->
             " With #{s.n} examples, one that explains #{pct(most)} of the variance could look like this by chance."
 
           true ->
@@ -337,7 +345,7 @@ defmodule Tycho.Residuals do
         same? ->
           "Dead units or a learning rate far too high or too low; a target far from 0 that was not standardized; or features that say nothing about it."
 
-        without && without >= 0.05 ->
+        few? ->
           "Without those few it beats the average: look at them first (a typo or another unit in the target, or an inverse such as exp/1 that turns a large prediction into a huge one)."
 
         least > 0 ->
@@ -346,6 +354,10 @@ defmodule Tycho.Residuals do
         most > 0.1 ->
           "Measure it on more rows."
 
+        centered >= 0.3 ->
+          "It is off by about the same in every row: without that, its R² would be " <>
+            "#{num(Float.round(centered, 3))}. See what it is off by first."
+
         true ->
           "The features may say nothing about the target, each row may have the target of another one (x and y shuffled apart), or these examples may be unlike the training ones: compare with the error on the training rows."
       end
@@ -353,6 +365,15 @@ defmodule Tycho.Residuals do
   end
 
   defp no_better(_, _), do: nil
+
+  # The spread of the middle half of the values, as a standard deviation. Where most are the
+  # same there is none: then that of all of them.
+  defp middle(values, spread) do
+    sorted = values |> Enum.sort() |> List.to_tuple()
+    n = tuple_size(sorted)
+    half = elem(sorted, div(3 * n, 4)) - elem(sorted, div(n, 4))
+    if half > 0, do: half / 1.35, else: spread
+  end
 
   # The R² that chance leaves open (3 standard errors down, 2 up), from how much less squared
   # error each example has than with the average.
@@ -387,12 +408,21 @@ defmodule Tycho.Residuals do
           "#{if m.bias > 0, do: "more", else: "less"}" <>
           "#{if setup.positive?, do: " (#{pct(abs(m.bias) / is)})", else: ""}. Without that its " <>
           "RMSE would be #{num(sd)} and not #{num(m.rmse)}.",
-        bias_hint(s, share(m), said)
+        bias_hint(s, share(m), said) <> other_units(m, setup)
       )
     end
   end
 
   defp bias(_, _, _), do: nil
+
+  # Off by more than the targets differ from each other.
+  defp other_units(m, setup) do
+    if abs(m.bias) > 1.5 * Tycho.Regression.spread(setup.targets),
+      do:
+        " It is off by more than the targets differ among themselves: look first at whether " <>
+          "both are in the same unit (a standardization or a log undone on one side only).",
+      else: ""
+  end
 
   defp beyond_chance?(%{n: n, metrics: m}),
     do: abs(m.bias) >= 4 * :math.sqrt(max(m.mse - m.bias ** 2, 0.0) / n) and m.bias != 0
@@ -844,6 +874,10 @@ defmodule Tycho.Residuals do
     sizes = Enum.map(s.residuals, &abs/1)
     raw = s.raw && Enum.map(s.raw, &abs/1)
     columns = [s.parts | setup.columns]
+    few = few_rows(s, setup)
+    # One row a thousand times off is not a part of the examples: it counts as the next ones.
+    top = if few, do: few.rest |> hd() |> elem(0) |> abs()
+    even = if top, do: Enum.map(sizes, &min(&1, top)), else: sizes
 
     columns
     |> Enum.filter(&(length(&1.rows) > 1))
@@ -853,6 +887,7 @@ defmodule Tycho.Residuals do
       # Nor is it told of what leans there, which is a pattern and has a finding of its own.
       found != nil and found.ratio >= @funnel and
         2 * length(found.rows) <= n and
+        ratio(even, found.rows) >= @funnel and
         (raw == nil or ratio(raw, found.rows) >= @funnel) and
         s.residuals |> without(column) |> Enum.map(&abs/1) |> ratio(found.rows) >= @funnel and
         explained(sizes, column).chance < 0.001 / length(columns)
