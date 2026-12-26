@@ -415,7 +415,7 @@ defmodule Tycho.Data do
     answers = if several?, do: DataLabels.rows(y), else: labels
     test_answers = if several?, do: DataLabels.rows(y_test), else: test_labels
     sample_labels = labels && picked && at(labels, picked)
-    copies = duplicates(rows, answers, opts[:text])
+    copies = duplicates(rows, answers, targets, opts[:text])
     leaked = raw_test && leakage(rows, test_rows, opts[:text], opts[:test_text])
 
     # Two people of the same age and sex are equal rows, and nobody copied anything.
@@ -448,10 +448,14 @@ defmodule Tycho.Data do
       # Several numbers in each row: not checked.
       outputs:
         if(y != nil and labels == nil and targets == nil and not several?, do: several(x, y)),
-      # 0.0, 1.0, 2.0 rooms: read as classes, and perhaps they are amounts.
+      # 0.0, 1.0, 2.0 rooms, or grades from 3 to 9: read as classes, and perhaps they are
+      # amounts.
       amounts:
-        labels != nil and not named? and opts[:task] != :classification and Nx.rank(y) == 1 and
-          Nx.Type.float?(Nx.type(y)) and length(Enum.uniq(labels)) > 2,
+        if(
+          labels != nil and not named? and opts[:task] != :classification and
+            Nx.size(y) == Nx.axis_size(y, 0),
+          do: perhaps_amounts(labels, Nx.type(y))
+        ),
       # Names given to the classes, and labels that are NaN.
       named: if(named?, do: length(opts[:classes])),
       unlabeled:
@@ -704,6 +708,18 @@ defmodule Tycho.Data do
             true -> {nil, target_values(y)}
           end
       end
+    end
+  end
+
+  # Classes are counted from 0 or from 1, in whole numbers.
+  defp perhaps_amounts(labels, type) do
+    values = labels |> Enum.reject(&is_nil/1) |> Enum.uniq()
+
+    if length(values) > 2 do
+      {low, high} = Enum.min_max(values)
+
+      if Nx.Type.float?(type) or low not in 0..1,
+        do: %{count: length(values), low: low, high: high}
     end
   end
 
@@ -1681,7 +1697,7 @@ defmodule Tycho.Data do
   # Rows of ids are the same when their texts are, and also when all that tells two texts
   # apart was lost on the way (a word out of the vocabulary, the end of a long one). With
   # `text` at hand the second are `merged`, and not copies of each other.
-  defp duplicates(rows, labels, text) do
+  defp duplicates(rows, labels, targets, text) do
     labels = labels && List.to_tuple(labels)
     alike = groups(rows)
 
@@ -1700,7 +1716,7 @@ defmodule Tycho.Data do
       examples: Enum.take(groups, 20),
       conflicting: length(conflicting),
       conflicting_examples: Enum.take(conflicting, 20),
-      agree: labels && out_of_step(groups, labels),
+      agree: if(labels, do: out_of_step(groups, labels), else: far_apart(groups, targets)),
       merged: if(text, do: merged(Enum.filter(alike, &several?(&1, says)), disagree, says, text))
     }
   end
@@ -1730,6 +1746,33 @@ defmodule Tycho.Data do
       error = :math.sqrt(max(any * left, 0) / n) / left
 
       if kappa + 2 * error < 0.1, do: %{groups: n, same: same, any: any}
+    end
+  end
+
+  # The same for numbers: the correlation between the ranks of the targets of two equal rows.
+  defp far_apart(_groups, nil), do: nil
+
+  defp far_apart(groups, targets) do
+    known = for {v, i} <- Enum.with_index(targets), is_number(v), do: {v, i}
+
+    {ranks, _} =
+      known
+      |> Enum.sort()
+      |> Enum.chunk_by(&elem(&1, 0))
+      |> Enum.flat_map_reduce(0, fn same, before ->
+        k = length(same)
+        {for({_, i} <- same, do: {i, before + (k - 1) / 2}), before + k}
+      end)
+
+    ranks = Map.new(ranks)
+    pairs = for [i, j | _] <- groups, a = ranks[i], b = ranks[j], do: (a - b) ** 2
+    n = length(pairs)
+    middle = (map_size(ranks) - 1) / 2
+    spread = ranks |> Map.values() |> Enum.map(&((&1 - middle) ** 2)) |> Enum.sum()
+
+    if n >= 30 and spread > 0 do
+      r = 1 - Enum.sum(pairs) / n / (2 * spread / map_size(ranks))
+      if r + 2 / :math.sqrt(n) < 0.2, do: %{groups: n, correlation: r}
     end
   end
 
@@ -2617,6 +2660,22 @@ defmodule Tycho.Data do
 
   defp bad_findings(_), do: []
 
+  defp conflict_findings(%{duplicates: %{agree: %{correlation: r} = agree}}) do
+    [
+      finding(
+        "conflicting",
+        "warning",
+        "Identical rows with targets that have nothing in common",
+        "Of #{agree.groups} groups of identical training rows, the targets of the first two are " <>
+          "as far apart as those of any two rows of the set (rank correlation " <>
+          "#{:erlang.float_to_binary(r + 0.0, decimals: 2)}).",
+        "Are x and y in step? Shuffled or sorted apart, or joined by the wrong column, each row " <>
+          "has the target of another one, and nothing can be learned. If they are in step, " <>
+          "these columns say next to nothing about the target of such rows."
+      )
+    ]
+  end
+
   # Equal rows whose labels are those of any two rows.
   defp conflict_findings(%{duplicates: %{conflicting: k, agree: %{} = agree}}) when k > 0 do
     [
@@ -2799,7 +2858,24 @@ defmodule Tycho.Data do
     missing_train = Enum.filter(classes, &(&1.train == 0 and (&1.test || 0) > 0))
     missing_test = Enum.filter(classes, &(&1.test == 0 and &1.train > 0))
 
-    imbalance ++
+    # Said on its own where nothing else says it.
+    read_as =
+      if r.amounts && imbalance == [] && missing_train == [] do
+        [
+          finding(
+            "read_as_classes",
+            "info",
+            "The answers are read as classes",
+            "y holds #{r.amounts.count} different whole numbers, from #{r.amounts.low} to #{r.amounts.high}.",
+            "If they are amounts (a rating, a count), say it with task: :regression: an amount has checks of its own."
+          )
+        ]
+      else
+        []
+      end
+
+    read_as ++
+      imbalance ++
       if(missing_train != [],
         do: [
           finding(

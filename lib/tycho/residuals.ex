@@ -347,7 +347,7 @@ defmodule Tycho.Residuals do
           "Measure it on more rows."
 
         true ->
-          "The features may say nothing about the target, or these examples may be unlike the training ones: compare with the error on the training rows."
+          "The features may say nothing about the target, each row may have the target of another one (x and y shuffled apart), or these examples may be unlike the training ones: compare with the error on the training rows."
       end
     )
   end
@@ -464,7 +464,7 @@ defmodule Tycho.Residuals do
           {if(trend(s, without(s.residuals, feature.column)), do: trend), feature}
       end
 
-    [trend && trend_finding(s, trend), feature && feature_finding(s, setup, feature)]
+    [trend && trend_finding(s, trend), feature && feature_finding(s, setup, feature, lost?)]
   end
 
   # The residuals less their mean in each part.
@@ -604,7 +604,7 @@ defmodule Tycho.Residuals do
     |> then(&(&1 && %{share: &1.explained.share, column: &1}))
   end
 
-  defp feature_finding(s, setup, %{share: share, column: top}) do
+  defp feature_finding(s, setup, %{share: share, column: top}, lost?) do
     # Another feature, for what the first one does not explain.
     rest = %{setup | columns: Enum.reject(setup.columns, &(&1.name == top.name))}
     also = feature(rest, without(s.residuals, top))
@@ -615,9 +615,17 @@ defmodule Tycho.Residuals do
       "The errors follow #{top.name}",
       "#{extremes(s.residuals, top, &where/3)} Knowing #{top.name} explains #{pct(share)} of the " <>
         "variance of its errors#{if also, do: ", and #{also.column.name} part of the rest", else: ""}.",
-      "The model has not learned all that this feature says: a larger network, a longer training, " <>
-        "or the feature in another form (for an hour or a month, its sine and cosine, or a column " <>
-        "per value). If these examples are from another time or place, the relation may have changed."
+      # Of a model that knows nothing here, a larger one or a longer training is no answer.
+      if(lost?,
+        do:
+          "See first why it does no better than the average. What it learned of this feature does " <>
+            "not hold for these examples: the feature may be in another unit here, or the relation " <>
+            "may not be the one of the training rows.",
+        else:
+          "The model has not learned all that this feature says: a larger network, a longer training, " <>
+            "or the feature in another form (for an hour or a month, its sine and cosine, or a column " <>
+            "per value). If these examples are from another time or place, the relation may have changed."
+      )
     )
     |> Map.put(:feature, top.name)
   end
@@ -697,16 +705,30 @@ defmodule Tycho.Residuals do
 
   # Where the residual is the highest and where it is the lowest, the larger first. The
   # other side is left out when it is hardly anything next to it.
+  # An error to the same side in every part is told once, and then where it is more and less.
   defp extremes(residuals, parts, where) do
     t = List.to_tuple(residuals)
+    means = for rows <- parts.rows, do: {mean(Enum.map(rows, &elem(t, &1))), length(rows)}
+    sizes = Enum.map(means, fn {m, _} -> abs(m) end)
+    one_side? = means |> Enum.map(fn {m, _} -> sign(m) end) |> Enum.uniq() |> length() == 1
 
-    means =
-      parts.rows
-      |> Enum.map(fn rows -> {mean(Enum.map(rows, &elem(t, &1))), length(rows)} end)
-      |> Enum.with_index()
+    if one_side? and Enum.min(sizes) >= Enum.max(sizes) / 2 do
+      all = mean(residuals)
+      side = sign(all)
+      beyond = for {m, n} <- means, do: {(m - all) * side, n}
+
+      "It says #{num(abs(all))} too #{if side > 0, do: "much", else: "little"} on average: " <>
+        said(beyond, parts, where, {"more than that", "less"}) <> "."
+    else
+      "It says " <> said(means, parts, where, {"too much", "too little"}) <> "."
+    end
+  end
+
+  defp said(means, parts, where, {above, below}) do
+    means = Enum.with_index(means)
 
     sides =
-      for {text, sign} <- [{"too much", 1}, {"too little", -1}],
+      for {text, sign} <- [{above, 1}, {below, -1}],
           runs = runs(means, sign, parts[:names]),
           runs != [],
           do: {text, value(runs), runs}
@@ -721,7 +743,7 @@ defmodule Tycho.Residuals do
         "#{num(value)} #{text} where #{places}"
       end
 
-    "It says " <> Enum.join(said, ", and ") <> "."
+    Enum.join(said, ", and ")
   end
 
   # The parts with at least half of the largest mean on one side, neighbors together, as

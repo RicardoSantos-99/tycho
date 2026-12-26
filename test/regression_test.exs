@@ -156,6 +156,18 @@ defmodule Tycho.RegressionTest do
       assert f.title == "The errors follow member" and f.feature == "member"
       assert f.detail =~ ~r/too little where member = 1, and .* too much where member = 0/
 
+      # Too little in every part: where it is more so, and not "too little where member < ".
+      # And of a model that knows nothing, no larger network.
+      far = &(&1.p + 100 + 10 * &1.other + &1.noise)
+      f = points(1000) |> found(& &1.p, far) |> get("feature_pattern")
+      assert f.title == "The errors follow other"
+
+      assert f.detail =~
+               ~r/^It says \d+(\.\d+)? too little on average: [\d.]+ (more than that|less) where .*other (<|≥) -?\d/
+
+      refute f.hint =~ "larger network"
+      assert f.hint =~ "See first why it does no better than the average."
+
       # Columns without a name are called as in the widget.
       x = Nx.tensor(for d <- points(1000), do: [d.other, d.flag])
       [says, y] = for f <- [& &1.p, is], do: Enum.map(points(1000), f)

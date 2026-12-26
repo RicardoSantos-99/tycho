@@ -350,9 +350,44 @@ defmodule Tycho.DataTest do
     said = "If y holds amounts and not classes, say it with task: :regression."
     assert find(Data.check(x, Nx.tensor(rooms)), "imbalance").hint =~ said
 
+    # A column of one number, as a model with one output has them.
+    column = Nx.new_axis(Nx.tensor(rooms), 1)
+    assert find(Data.check(x, column), "imbalance").hint =~ said
+
+    # Whole numbers that do not count from 0 or 1, as classes do.
     ints = Nx.tensor(Enum.map(rooms, &trunc/1))
+    assert find(Data.check(x, ints), "imbalance").hint =~ said
+    ints = Nx.subtract(ints, 1)
     refute find(Data.check(x, ints), "imbalance").hint =~ said
+    refute find(Data.check(x, column, task: :classification), "imbalance").hint =~ said
+
+    # As many of each: nothing else to say it in.
+    even = Nx.tensor(for i <- 0..199, do: [rem(i, 4) + 2.0])
+    alone = find(Data.check(x, even), "read_as_classes")
+    assert alone.level == "info" and alone.detail =~ "4 different whole numbers, from 2 to 5"
+    refute find(Data.check(x, even, task: :regression), "read_as_classes")
+    refute find(Data.check(x, Nx.tensor(for i <- 0..199, do: rem(i, 4))), "read_as_classes")
     refute find(Data.check(x, Nx.tensor(rooms), classes: ~w(a b c d e)), "imbalance").hint =~ said
+  end
+
+  test "equal rows with targets out of step" do
+    :rand.seed(:exsss, {1, 2, 3})
+    # 400 wines, each in two rows, with a price that the columns tell or not.
+    wines = for _ <- 1..400, do: [:rand.normal(), :rand.normal()]
+    x = Nx.tensor(wines ++ wines)
+    price = Enum.map(wines ++ wines, fn [a, b] -> a + b + 0.5 * :rand.normal() end)
+    check = &Data.check(x, Nx.tensor(&1), task: :regression)
+
+    refute find(check.(price), "conflicting")
+    f = find(check.(Enum.shuffle(price)), "conflicting")
+    assert f.title == "Identical rows with targets that have nothing in common"
+    assert f.detail =~ "Of 400 groups" and f.hint =~ "Are x and y in step?"
+
+    # Too few to tell, and a target that is the same in every row.
+    few = Nx.tensor(Enum.take(wines, 20) ++ Enum.take(wines, 20))
+    y = Nx.tensor(for _ <- 1..40, do: :rand.normal())
+    refute find(Data.check(few, y, task: :regression), "conflicting")
+    refute find(check.(List.duplicate(1.5, 800)), "conflicting")
   end
 
   test "a small test set differs from the training one by chance, and that is not told" do

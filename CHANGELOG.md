@@ -32,6 +32,11 @@
     to no side and are six times as large in a part of the rows (a ship at low speed: an R² of 0.25
     there and of 1.00 at full speed). It now says where they are 2.5 times as large or more, and an
     R² under 0.3 is no longer good news;
+  * Regression wrote *52.7 too little where alcohol < .* of errors to the same side in every row, and
+    advised a larger network and a longer training for a model that does worse than the average. It
+    says how much is off everywhere, where more and where less, and to see first why it knows nothing;
+  * the data check read a column of ratings, `{n, 1}`, as classes and did not say so, as it did of a flat
+    one. It also asks whether `x` and `y` are in step when the target is a number;
   * Health said *no problems found*, and the Diagnosis *nothing serious found*, of trainings without a
     validation loss, where overfitting cannot be seen. They now say what was not looked for, and so
     does the Data check when there is no test set or no answers;
