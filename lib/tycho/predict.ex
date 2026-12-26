@@ -395,7 +395,8 @@ defmodule Tycho.Predict do
   def model_state(%{__struct__: Axon.ModelState} = state), do: state
 
   def model_state(params) do
-    if function_exported?(Axon.ModelState, :new, 1),
+    # A module nobody has called yet is not loaded, and then it exports nothing.
+    if Code.ensure_loaded?(Axon.ModelState) and function_exported?(Axon.ModelState, :new, 1),
       do: apply(Axon.ModelState, :new, [params]),
       else: params
   end

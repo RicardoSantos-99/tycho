@@ -829,7 +829,8 @@ defmodule Tycho.Fork do
 
     rate =
       with %{step_state: step_state} <- snapshot,
-           true <- function_exported?(Tycho.Axon, :learning_rate, 1),
+           true <-
+             Code.ensure_loaded?(Tycho.Axon) and function_exported?(Tycho.Axon, :learning_rate, 1),
            do: apply(Tycho.Axon, :learning_rate, [step_state]),
            else: (_ -> nil)
 
