@@ -664,6 +664,19 @@ defmodule Tycho.DataTest do
     assert check.(List.duplicate(100, 10), [12, 8, 10, 14, 6, 9, 11, 10, 13, 7]) == nil
   end
 
+  test "test texts that hold the ids of another text are said, and are no copies" do
+    x = Nx.tensor(for i <- 1..60, do: [i, rem(i, 7) + 300, 1, 0, 0])
+    text = for i <- 1..60, do: "word#{i} thing#{rem(i, 7)} red"
+    other = for i <- 1..20, do: "word#{i} thing#{rem(i, 7)} #{if i > 5, do: "blue", else: "red"}"
+    r = Data.check(x, nil, test: x[0..19], text: text, test_text: other)
+    assert r.leakage.rows == 5 and r.leakage.merged.rows == 15
+    assert %{level: "warning", detail: detail} = find(r, "merged_test")
+    assert detail =~ "15 test rows (75.0%) hold the ids of a training text that is another"
+    assert detail =~ "“word6 thing6 blue” (test row 5) and “word6 thing6 red” (row 5)"
+    r = Data.check(x, nil, test: x[0..19], text: text, test_text: Enum.take(text, 20))
+    assert r.leakage.merged.rows == 0 and find(r, "merged_test") == nil
+  end
+
   test "ids of words are names, not measures" do
     # Sentences of 4 to 12 words out of 5000, rare ones far apart, 0 to pad.
     {ids, _} = Nx.Random.uniform(Nx.Random.key(2), shape: {300, 12})
@@ -1061,6 +1074,57 @@ defmodule Tycho.DataTargetTest do
              )
     end
 
+    # Each person has 25 rows, one label and about one value: a split of whole people moves
+    # the means and the classes far more than one of rows does.
+    test "a random split by person is not said to be a bad one" do
+      make = fn people, from, sick, extra ->
+        rows =
+          for p <- 1..people, i <- 1..25 do
+            {[:math.sin(from + p * 7.3) + extra, :math.sin(i * p * 1.7)],
+             if(rem(p * 7, 10) < sick, do: 1, else: 0), "p#{from + p}"}
+          end
+
+        {x, y, g} =
+          {Enum.map(rows, &elem(&1, 0)), Enum.map(rows, &elem(&1, 1)),
+           Enum.map(rows, &elem(&1, 2))}
+
+        {Nx.tensor(x), Nx.tensor(y), g}
+      end
+
+      found = fn {x, y, g}, {xt, yt, gt}, opts ->
+        opts = if opts[:group] == false, do: [], else: [group: {"person", g}, test_group: gt]
+        Data.check(x, y, [test: {xt, yt}] ++ opts).findings
+      end
+
+      level = fn findings, id -> Enum.find_value(findings, &(&1.id == id && &1.level)) end
+      # 3 in 10 people of 40 are sick, and 5 of 10.
+      {train, test} = {make.(40, 0, 3, 0.0), make.(10, 100, 5, 0.45)}
+
+      rows = found.(train, test, group: false)
+      assert level.(rows, "class_shift") == "warning"
+      assert level.(rows, "drift") == "warning"
+
+      people = found.(train, test, [])
+      assert level.(people, "class_shift") == "info"
+      f = Enum.find(people, &(&1.id == "class_shift"))
+      assert f.detail =~ "a random split by person may do that, with 40 in training and 10 in"
+      assert level.(people, "drift") == "info"
+
+      # With 400 and 100 of them, chance does not.
+      many = found.(make.(400, 0, 2, 0.0), make.(100, 1000, 6, 1.0), [])
+      assert level.(many, "class_shift") == "warning"
+      assert level.(many, "drift") == "warning"
+    end
+
+    test "a blank name is nobody" do
+      {x, xt, train, _} = people()
+      blank = &List.replace_at(&1, 0, "")
+      new = blank.(for i <- 1..15, do: "new#{i}")
+
+      assert Data.check(x, nil, test: xt, group: blank.(train), test_group: new).groups.shared ==
+               0
+    end
+
     test "5 and 5.0 and \"5\" are the same, and NaN is nobody" do
       {x, _} = Nx.Random.normal(Nx.Random.key(3), shape: {40, 2})
       who = for i <- 0..39, do: div(i, 4)
@@ -1087,6 +1151,11 @@ defmodule Tycho.DataTargetTest do
         test: xt,
         group: train,
         test_group: train
+      )
+
+      # An id of nine digits is another one in f32.
+      refused.(~r/group: numbers this large are rounded in f32/,
+        group: Nx.add(Nx.iota({60}, type: :f32), 123_456_789)
       )
 
       refused.(~r/no feature "who"/, group: {:feature, "who"})

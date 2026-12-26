@@ -110,7 +110,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         features: drift_into(r.features, r.drift),
         pixels: r.pixels,
         duplicates: Map.update!(r.duplicates, :merged, &(&1 && Map.delete(&1, :texts))),
-        leakage: r.leakage,
+        leakage:
+          r.leakage &&
+            Map.update!(r.leakage, :merged, &(&1 && Map.delete(&1, :texts))),
         near: r.near && Map.update!(r.near, :pairs, &Enum.take(&1, 30)),
         groups: r.groups,
         outliers: r.outliers,

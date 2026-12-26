@@ -277,14 +277,14 @@ defmodule Tycho.Data do
     unless c != nil and c >= 0 and c < Nx.axis_size(flat, 1),
       do: raise(ArgumentError, "#{key}: x has no feature #{inspect(f)}")
 
-    Nx.to_flat_list(flat[[.., c]])
+    flat[[.., c]] |> Nx.to_flat_list() |> exact!(x, key)
   end
 
   defp group_labels!(fun, x, _opts, _key) when is_function(fun, 1),
     do: x |> Nx.to_list() |> Enum.map(fun)
 
   defp group_labels!(%Nx.Tensor{} = t, x, opts, key),
-    do: group_labels!(Nx.to_flat_list(t), x, opts, key)
+    do: t |> Nx.to_flat_list() |> exact!(t, key) |> group_labels!(x, opts, key)
 
   defp group_labels!(labels, x, _opts, key) when is_list(labels) do
     n = Nx.axis_size(x, 0)
@@ -312,7 +312,25 @@ defmodule Tycho.Data do
   defp who(l) when l in [nil, :nan, :infinity, :neg_infinity], do: nil
   defp who(l) when is_float(l) and l == trunc(l), do: to_string(trunc(l))
   defp who(l) when is_number(l) or is_atom(l), do: to_string(l)
+  # A blank cell of a file is nobody, and not one more of them.
+  defp who(l) when is_binary(l), do: if(String.trim(l) == "", do: nil, else: l)
   defp who(l), do: l
+
+  # From here on a float no longer holds every integer, and the ids of two people are one.
+  defp rounded?(type, labels) do
+    limit = %{{:f, 16} => 2 ** 11, {:bf, 16} => 2 ** 8, {:f, 32} => 2 ** 24}[type]
+    limit != nil and Enum.any?(labels, &(is_number(&1) and abs(&1) > limit))
+  end
+
+  defp exact!(labels, %{type: type}, key) do
+    if rounded?(type, labels) do
+      raise ArgumentError,
+            "#{key}: numbers this large are rounded in #{Nx.Type.to_string(type)}, and two " <>
+              "different ones may be the same there. Give them as a list, or as a tensor of integers"
+    end
+
+    labels
+  end
 
   # Who has rows on both sides. A row without a label is on its own.
   defp sides(nil), do: nil
@@ -460,7 +478,17 @@ defmodule Tycho.Data do
       groups: sides(opts[:group]),
       unseen:
         if(raw_test && image == nil, do: unseen(raw, raw_test, names, tokens, opts[:features])),
-      drift: test_stats && if(tokens, do: [], else: drift(stats, test_stats, names, image)),
+      drift:
+        if(test_stats,
+          do:
+            if(tokens,
+              do: [],
+              else:
+                stats |> drift(test_stats, names, image) |> by_units(stats, flat, opts, picked)
+            )
+        ),
+      # How many times more a share of the rows varies when they come from few people.
+      units_vary: labels && test_labels && classes_vary(labels, test_labels, opts[:group]),
       outliers:
         if(tokens, do: [], else: outliers(flat, stats, sample_labels || labels, image, picked)),
       # A series of one channel (a sound, a sensor) is one measure, and not one for each step.
@@ -484,6 +512,7 @@ defmodule Tycho.Data do
           targets
           |> target(test_targets, flat, picked, names, image)
           |> Map.put(:lost, lost?(targets, y))
+          |> Map.put(:units_vary, targets_vary(targets, opts[:group]))
     }
 
     Map.put(report, :findings, findings(report))
@@ -1703,7 +1732,32 @@ defmodule Tycho.Data do
           do: [j, i]
 
     times = for [_, i] <- pairs, do: {i, length(index[elem(train, i)])}
-    %{rows: length(pairs), pairs: Enum.take(pairs, 50), few: few(Enum.frequencies(times))}
+
+    # Equal to a row of another text: no copy, and the network cannot tell them apart.
+    merged =
+      if text != nil and test_text != nil do
+        copied = MapSet.new(pairs, &hd/1)
+
+        for {row, j} <- Enum.with_index(test_rows),
+            is_map_key(index, row) and not MapSet.member?(copied, j),
+            do: {j, hd(index[row])}
+      end
+
+    %{
+      rows: length(pairs),
+      pairs: Enum.take(pairs, 50),
+      few: few(Enum.frequencies(times)),
+      merged:
+        merged &&
+          %{
+            rows: length(merged),
+            texts:
+              for(
+                {j, i} <- Enum.take(merged, 1),
+                do: {{j, elem(test_text, j)}, {i, elem(text, i)}}
+              )
+          }
+    }
   end
 
   # Equal rows that are nearly all one of a few, each many times in the training set: a
@@ -1885,6 +1939,90 @@ defmodule Tycho.Data do
       |> Enum.sort_by(&(-abs(&1.shift)))
     end
   end
+
+  # The rows of one person are alike, and a split that takes whole people moves a mean more than
+  # one that takes rows. What is within that says so (`by_units`), and is no sign of a bad split.
+  defp by_units([], _, _, _, _), do: []
+
+  defp by_units(drift, stats, flat, opts, picked) do
+    case opts[:group] do
+      %{train: train} ->
+        units = train |> then(&if(picked, do: at(&1, picked), else: &1)) |> apart()
+        means = List.to_tuple(stats.mean)
+        n = length(train)
+        k = length(opts[:group].test)
+
+        for d <- drift do
+          m = elem(means, d.index)
+          values = flat[[.., d.index]] |> Nx.to_flat_list()
+          more = vary(for {v, u} <- Enum.zip(values, units), is_number(v), do: {u, v - m})
+          sure? = abs(d.shift) > 4 * :math.sqrt(more * (1 / n + 1 / k))
+          Map.put(d, :by_units, not sure?)
+        end
+
+      _ ->
+        Enum.map(drift, &Map.put(&1, :by_units, false))
+    end
+  end
+
+  # A row of nobody is on its own.
+  defp apart(units), do: units |> Enum.with_index() |> Enum.map(fn {u, i} -> u || {:row, i} end)
+
+  # The variance of a sum of values around 0, against that if every row were on its own (the
+  # design effect of a sample taken by clusters). Never less than 1.
+  defp vary(pairs) do
+    alone = pairs |> Enum.map(fn {_, v} -> v * v end) |> Enum.sum()
+
+    together =
+      pairs
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.map(fn {_, vs} -> Enum.sum(vs) ** 2 end)
+      |> Enum.sum()
+
+    if alone > 0, do: max(together / alone, 1.0), else: 1.0
+  end
+
+  # The same of the classes, all of them together (Rao and Scott's correction of a chi-squared).
+  defp classes_vary(labels, test_labels, %{train: train, test: [_ | _] = test}) do
+    rows = Enum.zip(labels ++ test_labels, apart(train ++ test))
+    rows = Enum.reject(rows, fn {l, _} -> is_nil(l) end)
+    n = length(rows)
+    shares = rows |> Enum.frequencies_by(&elem(&1, 0)) |> Map.new(fn {c, k} -> {c, k / n} end)
+
+    if map_size(shares) < 2 do
+      1.0
+    else
+      together =
+        rows
+        |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
+        |> Enum.map(fn {_, of} ->
+          size = length(of)
+          seen = Enum.frequencies(of)
+
+          # Of the classes this one has none of, only their shares count: all but those seen.
+          {here, left} =
+            Enum.reduce(seen, {0.0, 1.0}, fn {c, k}, {sum, left} ->
+              p = shares[c]
+              {sum + (k - size * p) ** 2 / p, left - p}
+            end)
+
+          here + size * size * max(left, 0.0)
+        end)
+        |> Enum.sum()
+
+      max(together / (n * (map_size(shares) - 1)), 1.0)
+    end
+  end
+
+  defp classes_vary(_, _, _), do: 1.0
+
+  defp targets_vary(targets, %{train: train, test: [_ | _]}) do
+    rows = for {v, u} <- Enum.zip(targets, apart(train)), is_number(v), do: {u, v}
+    mean = Enum.sum(Enum.map(rows, &elem(&1, 1))) / max(length(rows), 1)
+    vary(Enum.map(rows, fn {u, v} -> {u, v - mean} end))
+  end
+
+  defp targets_vary(_, _), do: 1.0
 
   # With the larger of the two spreads for the test side: one enormous value there moves its
   # mean, and its standard deviation as much.
@@ -2422,7 +2560,26 @@ defmodule Tycho.Data do
 
   defp conflict_findings(_), do: []
 
-  defp merged_findings(%{duplicates: %{merged: %{rows: k} = m}, rows: n}) when k > 0 do
+  defp merged_findings(r), do: merged_here(r) ++ merged_there(r)
+
+  defp merged_there(%{leakage: %{merged: %{rows: k, texts: [{{j, b}, {i, a}}]}}, test_rows: t}) do
+    quoted = &"“#{Text.clip(&1, 70)}”"
+
+    [
+      finding(
+        "merged_test",
+        if(k / t > 0.02, do: "warning", else: "info"),
+        "Test texts that became the row of another one",
+        "#{count(k, "test row")} (#{pct(k, t)}) #{if k == 1, do: "holds", else: "hold"} the ids of a training text that is another: " <>
+          "#{quoted.(b)} (test row #{j}) and #{quoted.(a)} (row #{i}), for one.",
+        "The network answers both the same. What tells them apart is out of the vocabulary (rare words that share one id) or past the end of the row: keep more words, cut the rare ones in pieces, or make the rows longer."
+      )
+    ]
+  end
+
+  defp merged_there(_), do: []
+
+  defp merged_here(%{duplicates: %{merged: %{rows: k} = m}, rows: n}) when k > 0 do
     [{i, a}, {j, b}] = m.texts
     quoted = &"“#{Text.clip(&1, 70)}”"
 
@@ -2443,7 +2600,7 @@ defmodule Tycho.Data do
     ]
   end
 
-  defp merged_findings(_), do: []
+  defp merged_here(_), do: []
 
   defp class_findings(%{classes: nil}), do: []
 
@@ -2526,7 +2683,7 @@ defmodule Tycho.Data do
 
   # Two sets split at random have about the same classes. Both how far they are and whether
   # chance would do it: in a large test set any difference is "significant".
-  defp class_shift_findings(%{classes: [_, _ | _] = classes, test_rows: t})
+  defp class_shift_findings(%{classes: [_, _ | _] = classes, test_rows: t} = r)
        when is_integer(t) and t > 0 do
     {train, test} = {Enum.map(classes, & &1.train), Enum.map(classes, &(&1.test || 0))}
     {n, m} = {Enum.sum(train), Enum.sum(test)}
@@ -2536,14 +2693,27 @@ defmodule Tycho.Data do
          gap = 0.5 * Enum.sum(Enum.zip_with(train, test, &abs(&1 / n - &2 / m))),
          true <- gap > 0.05 and chance(train, test, n, m) < 0.001 do
       top = Enum.max_by(classes, &abs(&1.train / n - (&1.test || 0) / m))
+      vary = r[:units_vary] || 1.0
+      by_units? = vary > 1.0 and chance(train, test, n, m, vary) >= 0.001
 
       [
         finding(
           "class_shift",
-          if(gap > 0.1, do: "warning", else: "info"),
+          if(gap > 0.1 and not by_units?, do: "warning", else: "info"),
           "The classes have other shares in the test set",
-          "Class #{top.name} is #{pct(top.train, n)} of the training rows and #{pct(top.test || 0, m)} of the test's: more than a random split would do.",
-          "A classifier learns how common each class is, so its probabilities and its threshold will be off there, and the accuracy of the two sets cannot be compared: look at the recall of each class. How were they split (a file in the order of its classes, cut in two, does this), and which one is like the data it will be used on?"
+          "Class #{top.name} is #{pct(top.train, n)} of the training rows and #{pct(top.test || 0, m)} of the test's: " <>
+            if(by_units?,
+              do: "a random split by #{r.groups.name} may do that, with #{few_units(r.groups)}.",
+              else: "more than a random split would do."
+            ),
+          "A classifier learns how common each class is, so its probabilities and its threshold will be off there, and the accuracy of the two sets cannot be compared: look at the recall of each class. " <>
+            if(by_units?,
+              do:
+                "Splits that keep each #{r.groups.name} on one side and the classes alike on both " <>
+                  "(stratified by group), or several splits, tell more.",
+              else:
+                "How were they split (a file in the order of its classes, cut in two, does this), and which one is like the data it will be used on?"
+            )
         )
       ]
     else
@@ -2553,9 +2723,12 @@ defmodule Tycho.Data do
 
   defp class_shift_findings(_), do: []
 
+  defp few_units(%{name: name, train: a, test: b}),
+    do: "#{a} in training and #{b} in the test set, and the rows of each #{name} alike"
+
   # The chi-squared test of two rows of counts with the same shares: how often chance alone
   # does this much.
-  defp chance(train, test, n, m) do
+  defp chance(train, test, n, m, vary \\ 1.0) do
     cells = train |> Enum.zip(test) |> Enum.filter(fn {a, b} -> a + b > 0 end)
     df = length(cells) - 1
 
@@ -2567,7 +2740,7 @@ defmodule Tycho.Data do
       end)
       |> Enum.sum()
 
-    Tycho.Seeds.chi2_tail(chi2, df)
+    Tycho.Seeds.chi2_tail(chi2 / vary, df)
   end
 
   defp duplicate_findings(%{duplicates: %{rows: k, by_chance: true}, rows: n}) when k > 0 do
@@ -2612,23 +2785,40 @@ defmodule Tycho.Data do
 
   defp duplicate_findings(_), do: []
 
-  defp drift_findings(%{drift: [_ | _] = drift}) do
-    top = Enum.take(drift, 3)
+  defp drift_findings(%{drift: [_ | _] = drift} = r) do
+    case Enum.reject(drift, & &1.by_units) do
+      [] ->
+        [
+          finding(
+            "drift",
+            "info",
+            "Train and test differ",
+            moved(drift),
+            "A random split by #{r.groups.name} may do that, with #{few_units(r.groups)}. " <>
+              "One test set of so few says little: several splits tell more."
+          )
+        ]
 
-    [
-      finding(
-        "drift",
-        "warning",
-        "Train and test differ",
-        "#{count(length(drift), "feature")} #{if length(drift) == 1, do: "has", else: "have"} a mean that moves by more than half a standard deviation from train to test: " <>
-          Enum.map_join(top, ", ", &"#{&1.name} (#{signed(&1.shift)} sd)") <>
-          if(length(drift) > 3, do: "…", else: "."),
-        "The test set does not look like the training set: check how it was split (by time? by source?)."
-      )
-    ]
+      sure ->
+        [
+          finding(
+            "drift",
+            "warning",
+            "Train and test differ",
+            moved(sure),
+            "The test set does not look like the training set: check how it was split (by time? by source?)."
+          )
+        ]
+    end
   end
 
   defp drift_findings(_), do: []
+
+  defp moved(drift) do
+    "#{count(length(drift), "feature")} #{if length(drift) == 1, do: "has", else: "have"} a mean that moves by more than half a standard deviation from train to test: " <>
+      Enum.map_join(Enum.take(drift, 3), ", ", &"#{&1.name} (#{signed(&1.shift)} sd)") <>
+      if(length(drift) > 3, do: "…", else: ".")
+  end
 
   defp code_findings(%{image: nil, features: features, rows: n}) do
     case Enum.filter(features, & &1.code) do
@@ -3187,20 +3377,28 @@ defmodule Tycho.Data do
 
   defp target_outlier_findings(_), do: []
 
-  defp target_shift_findings(%{target: %{ks: ks, train: t, test: u}})
+  defp target_shift_findings(%{target: %{ks: ks, train: t, test: u} = target} = r)
        when is_float(ks) and ks > 0.1 do
     # Two samples of the same values are this far apart once in a thousand times.
     chance = 1.95 * :math.sqrt(1 / t.n + 1 / u.n)
+    # The rows of one person have about the same target: it is people that a split draws.
+    by_units? = ks <= chance * :math.sqrt(target[:units_vary] || 1.0)
 
     if ks <= chance,
       do: [],
       else: [
         finding(
           "target_shift",
-          "warning",
+          if(by_units?, do: "info", else: "warning"),
           "The target differs between train and test",
           "Mean #{fmt(t.mean)} in train, #{fmt(u.mean)} in test; the largest gap between their distributions is #{round(ks * 100)}% of the rows (Kolmogorov-Smirnov).",
-          "The test set does not measure what the model was trained on: check how it was split (by time, by place?)."
+          if(by_units?,
+            do:
+              "A random split by #{r.groups.name} may do that, with #{few_units(r.groups)}. " <>
+                "One test set of so few says little: several splits tell more.",
+            else:
+              "The test set does not measure what the model was trained on: check how it was split (by time, by place?)."
+          )
         )
       ]
   end
