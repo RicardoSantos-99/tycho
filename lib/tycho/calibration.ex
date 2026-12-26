@@ -500,6 +500,10 @@ defmodule Tycho.Calibration do
   `%{id, level, title, detail}` (`level`: `"warning"`, `"info"` or `"good"`).
   """
   def analyze(observations) do
+    # Without an :epoch, one after the other.
+    observations =
+      observations |> Enum.with_index() |> Enum.map(fn {o, i} -> Map.put_new(o, :epoch, i) end)
+
     metrics =
       Enum.map(observations, fn obs ->
         t = Map.get(obs, :temperature) || %{}

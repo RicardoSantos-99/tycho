@@ -570,6 +570,10 @@ defmodule Tycho.HealthTest do
 
     refute "overfitting" in ids(run.(0.58, died))
 
+    # A few easy rows can have a validation loss of exactly 0, which nothing is so many % above.
+    zero = [{0.5, 0.4}, {0.2, 0.0}, {0.1, 0.1}, {0.05, 0.2}, {0.01, 0.3}, {0.005, 0.4}]
+    assert ["overfitting"] = ids(run.(0.7, zero))
+
     # And one that learns the rows by heart from its first epoch on does overfit.
     learns = for e <- 0..6, do: {0.6 * 0.7 ** e, 0.5 + 0.05 * e}
     assert ids(run.(0.7, learns)) == ["overfitting"]

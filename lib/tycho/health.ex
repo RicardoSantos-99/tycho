@@ -1276,7 +1276,7 @@ defmodule Tycho.Health do
 
         if e - be >= 3 and v > bv + 0.02 * scale and is_number(t) and is_number(bt) and t < bt and
              still_falling?(state, rows, be, t) do
-          worse = if signed?(state), do: "", else: " (#{rise(v / bv)})"
+          worse = if signed?(state) or bv == 0, do: "", else: " (#{rise(v / bv)})"
 
           detail =
             "Validation loss was best at epoch #{be + 1} (#{fmt(bv)}#{if state.from, do: "; nothing is known here of those before epoch #{state.from + 1}"}) and is #{fmt(v)} now#{worse}, while the training loss kept falling (#{fmt(bt)} → #{fmt(t)})." <>

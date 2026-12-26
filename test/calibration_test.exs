@@ -739,4 +739,21 @@ defmodule Tycho.Kino.CalibrationTest do
                     |> Nx.to_number(),
                     1.0e-5
   end
+
+  test "observations with no epoch are one after the other" do
+    y = for i <- 1..400, do: rem(i, 2)
+
+    # Right 9 times in 10; what it says of itself goes from 85% to all but sure.
+    observed = fn sure ->
+      for({c, i} <- Enum.with_index(y), do: if(rem(i, 10) == 0, do: 1 - c, else: c))
+      |> Enum.map(&if(&1 == 1, do: [1 - sure, sure], else: [sure, 1 - sure]))
+      |> Nx.tensor()
+      |> Tycho.Calibration.observe(y)
+    end
+
+    r = Tycho.Calibration.analyze(Enum.map([0.85, 0.9, 0.99, 0.9999], observed))
+    assert r.epochs == [0, 1, 2, 3]
+    assert %{title: title} = Enum.find(r.findings, &(&1.id == "confidence_outgrew"))
+    assert title =~ "from epoch 2"
+  end
 end

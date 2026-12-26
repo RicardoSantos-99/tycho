@@ -37,6 +37,8 @@
   * Versus counted groups with the same errors as won, by the last bit of a sum of several runs, called
     *the same* two models that only err the same, and with fewer than 6 groups promised that more
     runs would show a difference;
+  * a validation loss of exactly 0 in some epoch stopped the Health, Diagnosis and Curves widgets when
+    it went up later, and `Tycho.Calibration.analyze/1` failed on observations with no `:epoch`;
   * Health called *overfitting*, with a training loss that *kept falling*, networks that had died
     with too high a learning rate: their loss blew up, came down and stayed. The training loss now
     has to go under its lowest up to the second epoch after the best one, by 2%;

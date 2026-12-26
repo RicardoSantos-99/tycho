@@ -1044,7 +1044,7 @@ defmodule Tycho.Residuals do
         n = length(rows)
 
         detail =
-          "Its RMSE was #{num(best)} there and is #{num(last)} now (#{rise(last / best)}): " <>
+          "Its RMSE was #{num(best)} there and is #{num(last)} now#{if best > 0, do: " (#{rise(last / best)})"}: " <>
             "#{pct(worse / n)} of the examples are predicted worse than then."
 
         # A few examples far off can make all of it, and then other rows often say otherwise:
