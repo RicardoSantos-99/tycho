@@ -12,6 +12,7 @@ defmodule Tycho.Health do
   | `exploding`   | critical | a layer's gradient norm is huge for this loss, or 100× the largest it had at first |
   | `last_step_only` | critical | a recurrent layer learns from the last step of the sequence alone: Nx before 1.0 gets its gradient wrong, unless it has `unroll: :static` (with the `:model` of `Tycho.Axon.attach/2`) |
   | `other_loss` | critical | the step of the training computes another loss than the one it was given: Axon (up to 0.9) forgets the `sparse: true` of `categorical_cross_entropy` when the model ends in a softmax (with the `:model`, the `:loss` and rows to try them on) |
+  | `always_one`  | critical | the model has one output, and it is exactly 1 for every row: a softmax over a single output |
   | `stuck_averages` | critical | a batch norm learns and its averages (`"mean"`, `"var"`) are still those it started with: Axon loses them in a model with a connection that skips layers, and the model answers wrong outside training |
   | `spikes`      | warning  | the loss jumps far above its recent values, again and again (3 times in 500 readings) |
   | `noisy`       | warning  | the loss bounces a lot over 60 readings and is not going down, in them or since the last epoch (and is not yet near 0); `info` once less than half of it is left |
@@ -67,7 +68,7 @@ defmodule Tycho.Health do
   # batches of 4, some always jump.
   @span 500
   @levels %{"critical" => 0, "warning" => 1, "info" => 2}
-  @ids ~w(nan nan_weights diverging exploding last_step_only other_loss stuck_averages spikes noisy
+  @ids ~w(nan nan_weights diverging exploding last_step_only other_loss always_one stuck_averages spikes noisy
           overfitting validation_up dead big_updates one_class vanishing nan_metric no_loss plateau frozen
           some_dead alike apart unread_loss)
   # Fewer rows than this say little of a neuron that fires now and then.
@@ -866,6 +867,7 @@ defmodule Tycho.Health do
     |> diverging_by_epoch(where)
     |> last_step_only(meta[:last_step_only], where)
     |> other_loss(meta[:other_loss], where)
+    |> always_one(meta[:always_one], where)
     |> stuck_averages(meta[:params], where)
     |> plateau(where)
     |> overfitting(where)
@@ -937,6 +939,23 @@ defmodule Tycho.Health do
   end
 
   defp other_loss(state, _, _), do: state
+
+  defp always_one(state, true, where) do
+    raise_alert(
+      state,
+      "always_one",
+      "critical",
+      where,
+      "The model answers 1 to every row",
+      "Its one output was exactly 1 for all the rows of the first batch, before any update, " <>
+        "and still is for those of the last one. A softmax over a single output does that: it " <>
+        "divides each output by the sum of those of its row, and here that is itself. The " <>
+        "loss may go down all the same, when it is taken from the score before the softmax.",
+      "For yes or no, end the model in a sigmoid; for a number, in no activation; for classes, give it one output for each of them."
+    )
+  end
+
+  defp always_one(state, _, _), do: state
 
   # In training a batch norm uses the numbers of the batch, and outside it the averages it
   # kept. Never written (0 and 1), the validation loss is that of another function: it goes up

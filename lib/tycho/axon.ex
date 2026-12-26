@@ -157,7 +157,9 @@ if Code.ensure_loaded?(Axon) do
     With `:model`, they carry `meta.last_step_only`, `%{layers, nx}`, when the model has
     recurrent layers whose gradient this version of Nx gets wrong, and `meta.other_loss`,
     `%{inside, outside}`, when the step of the training computes another loss than `:loss`
-    does outside it (see `Tycho.Health`).
+    does outside it (see `Tycho.Health`). And `meta.always_one` is true when the model has one
+    output and it is exactly 1 for every row of the first batch and of the last one, as that of
+    a softmax over a single output is.
 
     Measurements of epoch events are the epoch's training metrics plus the validation
     ones. If you use `Axon.Loop.validate/4` instead, its
@@ -523,6 +525,7 @@ if Code.ensure_loaded?(Axon) do
           Process.delete({__MODULE__, counter, :sent})
           Process.delete({__MODULE__, counter, :forks})
           Process.delete({__MODULE__, counter, :first_loss})
+          Process.delete({__MODULE__, counter, :ones})
           # The same loop can be run again: start counting from zero, or from where a
           # resumed or forked state left off.
           {i, total} = resumed(state.step_state)
@@ -952,6 +955,7 @@ if Code.ensure_loaded?(Axon) do
     defp first_loss(%{step_state: %{i: i, loss: loss} = step} = state, counter) do
       rows = with %{y_pred: %Nx.Tensor{shape: {n, _}}} <- step, do: n
       {_, before} = Process.get({__MODULE__, {counter, :step}}, {0, 0.0})
+      if ones?(step), do: Process.put({__MODULE__, counter, :ones}, true)
 
       with true <- is_integer(rows) and rows >= @rows_of_first,
            l when is_number(l) <- Nx.to_number(loss) do
@@ -962,6 +966,13 @@ if Code.ensure_loaded?(Axon) do
     end
 
     defp first_loss(state, _), do: {:continue, state}
+
+    # One output, and exactly 1 for every row.
+    defp ones?(%{y_pred: %Nx.Tensor{shape: {n, 1}, type: {kind, _}} = p})
+         when n >= @rows_of_first and kind in [:f, :bf],
+         do: p |> Nx.equal(1) |> Nx.all() |> Nx.to_number() == 1
+
+    defp ones?(_), do: false
 
     # How many a loss lost in the rounding may wait for the mean of more of them.
     @steps_to_wait 1000
@@ -1214,6 +1225,11 @@ if Code.ensure_loaded?(Axon) do
           nil -> meta
           {inside, outside} -> Map.put(meta, :other_loss, %{inside: inside, outside: outside})
         end
+
+      meta =
+        if Process.get({__MODULE__, extras.counter, :ones}) == true and ones?(state.step_state),
+          do: Map.put(meta, :always_one, true),
+          else: meta
 
       meta =
         case frozen(state.step_state) do

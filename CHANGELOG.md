@@ -4,6 +4,8 @@
 
 * **Conclusions the panels stated and that were not true**, found by building, for each sentence, data
   on which it is false:
+  * *nothing serious found* of a model that ends in a softmax over a single output, which answers 1 to
+    every row while its loss goes down. Health says it from the first epoch, as critical;
   * Health called *overfitting* a validation loss that rose while the training loss had blown up or
     only bounced, and said of a loss that had stopped where it started that it *may have converged*;
   * the data check called *exact copies*, and critical, the rows of whoever has nothing written (who

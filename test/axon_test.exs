@@ -675,6 +675,30 @@ defmodule Tycho.AxonTest do
     end
   end
 
+  test "a softmax over a single output is said, and a sigmoid is not" do
+    x = Nx.iota({64, 1}, type: :f32) |> Nx.divide(64)
+    y = Nx.greater(x, 0.5)
+
+    run = fn activation ->
+      Axon.input("x", shape: {nil, 1})
+      |> Axon.dense(1, activation: activation)
+      |> Axon.Loop.trainer(:binary_cross_entropy, :sgd, log: 0, seed: 0)
+      |> Tycho.Axon.attach([])
+      |> Axon.Loop.run([{x, y}], Axon.ModelState.empty(), epochs: 2)
+
+      List.last(for {:event, _, %{type: :epoch} = meta} <- flush(), do: meta)
+    end
+
+    meta = run.(:softmax)
+    assert meta.always_one
+
+    assert [%{id: "always_one", level: "critical"} = a] =
+             Tycho.Health.new() |> Tycho.Health.observe(%{}, meta) |> Tycho.Health.alerts()
+
+    assert a.hint =~ "end the model in a sigmoid"
+    refute Map.has_key?(run.(:sigmoid), :always_one)
+  end
+
   test "a model with several inputs: validation and gradients" do
     a = Axon.input("a", shape: {nil, 1})
     b = Axon.input("b", shape: {nil, 1})
