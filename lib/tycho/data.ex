@@ -476,6 +476,7 @@ defmodule Tycho.Data do
           do: near({raw, rows, answers}, {raw_test, test_rows, test_answers}, image, opts[:near])
         ),
       groups: sides(opts[:group]),
+      order: ordered(labels || targets, labels != nil),
       unseen:
         if(raw_test && image == nil, do: unseen(raw, raw_test, names, tokens, opts[:features])),
       drift:
@@ -516,6 +517,31 @@ defmodule Tycho.Data do
     }
 
     Map.put(report, :findings, findings(report))
+  end
+
+  # Are the rows in the order of their classes (or in blocks of one), or of their target? In a
+  # random order the class changes from one row to the next as often as two rows drawn at
+  # random differ.
+  defp ordered(nil, _), do: nil
+
+  defp ordered(labels, true) do
+    labels = Enum.reject(labels, &is_nil/1)
+    n = length(labels)
+    same = labels |> Enum.frequencies() |> Enum.map(fn {_, c} -> (c / n) ** 2 end) |> Enum.sum()
+    blocks = labels |> Enum.dedup() |> length()
+    expected = 1 + (n - 1) * (1 - same)
+
+    if expected >= 20 and blocks <= expected / 5,
+      do: %{blocks: blocks, expected: expected, rows: n}
+  end
+
+  defp ordered(targets, false) do
+    pairs = Enum.zip(targets, Enum.drop(targets, 1))
+
+    if length(pairs) >= 20 and hd(targets) != List.last(targets) and
+         Enum.all?(targets, &is_number/1) and
+         (Enum.all?(pairs, fn {a, b} -> a <= b end) or Enum.all?(pairs, fn {a, b} -> a >= b end)),
+       do: %{target: true}
   end
 
   @doc false
@@ -2135,6 +2161,7 @@ defmodule Tycho.Data do
       &conflict_findings/1,
       &merged_findings/1,
       &class_findings/1,
+      &order_findings/1,
       &class_shift_findings/1,
       &duplicate_findings/1,
       &unseen_findings/1,
@@ -2602,6 +2629,37 @@ defmodule Tycho.Data do
   end
 
   defp merged_here(_), do: []
+
+  @shuffle "Batches taken in this order show the model a few answers at a time, and it forgets " <>
+             "the others. Unless something shuffles the rows on the way to the training, " <>
+             "shuffle them once, x and y together, and before splitting them."
+
+  defp order_findings(%{order: %{target: true}}) do
+    [
+      finding(
+        "ordered",
+        "warning",
+        "The rows are in the order of the target",
+        "From the first row to the last the target only goes one way.",
+        @shuffle
+      )
+    ]
+  end
+
+  defp order_findings(%{order: %{blocks: blocks, expected: expected, rows: n}}) do
+    [
+      finding(
+        "ordered",
+        "warning",
+        "The rows come in blocks of one class",
+        "The #{n} rows are in #{blocks} blocks with the same class from end to end. In a random " <>
+          "order there would be about #{round(expected)}.",
+        @shuffle
+      )
+    ]
+  end
+
+  defp order_findings(_), do: []
 
   defp class_findings(%{classes: nil}), do: []
 

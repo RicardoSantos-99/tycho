@@ -448,14 +448,36 @@ defmodule Tycho.Recorder do
   end
 
   defp play(events, speed, max_gap, as) do
+    Process.put({__MODULE__, :playing}, true)
+
     events
-    |> Enum.reduce({0, nil}, fn {t, measurements, meta}, {n, previous} ->
+    |> Enum.reduce({0, nil, []}, fn {t, measurements, meta}, {n, previous, runs} ->
       pause(speed, previous, t, max_gap)
+      name = Map.get(meta, :run)
       meta = if match?({:ok, _}, as), do: Map.put(meta, :run, elem(as, 1)), else: meta
+      names = Enum.uniq([name, meta[:run]]) -- runs
+      Enum.each(names, &finished/1)
       Tycho.relay(measurements, meta)
-      {n + 1, t}
+      {n + 1, t, names ++ runs}
     end)
     |> elem(0)
+  after
+    Process.delete({__MODULE__, :playing})
+  end
+
+  # A training that has just ended may still be waiting for its last findings (see `:until`):
+  # played back before that, it would be without them, and what the widgets find in the
+  # replay would be written as if it were of that training.
+  defp finished(run) do
+    for {{__MODULE__, :closing, pid}, ^run} <- :persistent_term.get() do
+      ref = Process.monitor(pid)
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      after
+        @late_max + @late -> Process.demonitor(ref, [:flush])
+      end
+    end
   end
 
   @doc "All the events of a recording, as `%{t: ms, measurements: m, metadata: meta}`."
@@ -954,44 +976,49 @@ defmodule Tycho.Recorder do
 
     me_path = Path.expand(path)
 
+    heard = fn
+      # Its own events, read back by Tycho.Remote.tail/2 on this node: not again.
+      _measurements, %{remote: ^me_path} ->
+        :ok
+
+      # Another training with the same name, at the same time.
+      _measurements, %{type: type}
+      when type in [:start, :step, :epoch, :done] and owner not in [nil, self()] ->
+        :ok
+
+      measurements, meta ->
+        # What the event holds and the size of the model, before the weights are dropped.
+        has = Tycho.Run.has(measurements, meta)
+        has = if keep_params, do: has, else: has -- [:params, :gradients]
+
+        meta =
+          case meta do
+            %{params: %{} = params} when not keep_params ->
+              meta
+              |> Map.drop([:params, :gradients])
+              |> Map.put(:params_count, Tycho.Run.count_params(params))
+
+            _ when not keep_params ->
+              Map.drop(meta, [:params, :gradients])
+
+            _ ->
+              portable(meta)
+          end
+
+        event = {measurements, meta, has}
+
+        # The end of the run is synchronous: when training returns, the file has all of its
+        # events (and late findings are added for a moment, see :until).
+        if meta[:type] == :done and until == :done,
+          do: call(me, {:event, event, :last}),
+          else: GenServer.cast(me, {:event, event})
+    end
+
+    # A recording that is played back is not recorded again: it may be this one.
     Tycho.listen(
       id,
-      fn
-        # Its own events, read back by Tycho.Remote.tail/2 on this node: not again.
-        _measurements, %{remote: ^me_path} ->
-          :ok
-
-        # Another training with the same name, at the same time.
-        _measurements, %{type: type}
-        when type in [:start, :step, :epoch, :done] and owner not in [nil, self()] ->
-          :ok
-
-        measurements, meta ->
-          # What the event holds and the size of the model, before the weights are dropped.
-          has = Tycho.Run.has(measurements, meta)
-          has = if keep_params, do: has, else: has -- [:params, :gradients]
-
-          meta =
-            case meta do
-              %{params: %{} = params} when not keep_params ->
-                meta
-                |> Map.drop([:params, :gradients])
-                |> Map.put(:params_count, Tycho.Run.count_params(params))
-
-              _ when not keep_params ->
-                Map.drop(meta, [:params, :gradients])
-
-              _ ->
-                portable(meta)
-            end
-
-          event = {measurements, meta, has}
-
-          # The end of the run is synchronous: when training returns, the file has all of its
-          # events (and late findings are added for a moment, see :until).
-          if meta[:type] == :done and until == :done,
-            do: call(me, {:event, event, :last}),
-            else: GenServer.cast(me, {:event, event})
+      fn measurements, meta ->
+        unless Process.get({__MODULE__, :playing}), do: heard.(measurements, meta)
       end,
       if(run, do: [run: run], else: [])
     )
@@ -1060,8 +1087,14 @@ defmodule Tycho.Recorder do
   def handle_cast({:event, {_, meta, _} = event}, %{closing: {run, _, deadline}} = state) do
     if meta[:type] == :findings and meta[:run] in [run, nil] do
       case record(state, event) do
-        {:ok, state} -> {:noreply, close_later(state, run, deadline)}
-        {:error, state} -> {:stop, :normal, state}
+        {:ok, state} ->
+          # Past it, whatever goes on coming.
+          if System.monotonic_time(:millisecond) >= deadline,
+            do: {:stop, :normal, state},
+            else: {:noreply, close_later(state, run, deadline)}
+
+        {:error, state} ->
+          {:stop, :normal, state}
       end
     else
       {:noreply, state}
@@ -1101,6 +1134,7 @@ defmodule Tycho.Recorder do
   end
 
   defp close_later(state, run, deadline) do
+    :persistent_term.put({__MODULE__, :closing, self()}, run)
     at = make_ref()
     wait = min(@late, max(deadline - System.monotonic_time(:millisecond), 0))
     Process.send_after(self(), {:close, at}, wait)
@@ -1119,6 +1153,7 @@ defmodule Tycho.Recorder do
     File.close(state.file)
     if written != :ok, do: mend!(state.path)
     :persistent_term.erase({__MODULE__, state.session})
+    :persistent_term.erase({__MODULE__, :closing, self()})
 
     if :persistent_term.get({__MODULE__, :id, state.id}, nil) == self(),
       do: :persistent_term.erase({__MODULE__, :id, state.id})

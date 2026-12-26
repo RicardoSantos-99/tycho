@@ -272,4 +272,28 @@ defmodule Tycho.RecorderTest do
     Tycho.replay(path, speed: 100)
     refute_receive {:replayed, _, %{emitted_at: _}}, 100
   end
+
+  @tag :tmp_dir
+  test "played back right after its training, a recording is not recorded again", %{tmp_dir: dir} do
+    path = Path.join(dir, "again.tycho")
+    found = %{type: :findings, run: "again", source: :health, findings: []}
+
+    for {until, late} <- [done: true, stop: false] do
+      File.rm(path)
+      recorder = Tycho.record(path, run: "again", until: until)
+      Tycho.emit(%{}, %{type: :start, run: "again", epochs: 1})
+      Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: "again", epoch: 0})
+      Tycho.emit(%{}, found)
+      Tycho.emit(%{}, %{type: :done, run: "again", status: :completed})
+
+      # A widget that reports a moment after the end.
+      if late, do: Task.start(fn -> Process.sleep(300) && Tycho.emit(%{}, found) end)
+
+      player = Task.async(fn -> Tycho.replay(path) end)
+      events = if late, do: 5, else: 4
+      assert (Task.yield(player, 10_000) || Task.shutdown(player, :brutal_kill)) == {:ok, events}
+      Tycho.Recorder.stop(recorder)
+      assert length(Tycho.Recorder.read(path)) == events
+    end
+  end
 end

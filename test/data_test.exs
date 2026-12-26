@@ -1440,4 +1440,27 @@ defmodule Tycho.DataLabelsTest do
     y = Nx.remainder(Nx.iota({100}), 3)
     assert "class_shift" in ids.(Data.check(x.(2000), draw.(2000), test: {x.(100), y}))
   end
+
+  test "rows in the order of their answer" do
+    :rand.seed(:exsss, {1, 2, 3})
+    x = Nx.tensor(for _ <- 1..300, do: [:rand.uniform(), :rand.uniform()])
+    sorted = for c <- 0..2, _ <- 1..100, do: c
+    ordered = fn y, opts -> Enum.find(Data.check(x, y, opts).findings, &(&1.id == "ordered")) end
+
+    assert %{level: "warning", detail: detail} = ordered.(Nx.tensor(sorted), [])
+    assert detail =~ "300 rows are in 3 blocks"
+    assert detail =~ "about 200"
+    # A few people, each always of one class, one after the other.
+    assert ordered.(Nx.tensor(for(p <- 1..15, _ <- 1..20, do: rem(p, 3))), [])
+
+    amounts = for _ <- 1..300, do: :rand.normal()
+
+    assert %{title: "The rows are in the order" <> _} =
+             ordered.(Nx.tensor(Enum.sort(amounts)), [])
+
+    for _ <- 1..20, do: refute(ordered.(Nx.tensor(Enum.shuffle(sorted)), []))
+    refute ordered.(Nx.tensor(amounts), [])
+    # A rare class is far from the next one of it also at random.
+    refute ordered.(Nx.tensor(Enum.shuffle([1, 1, 1 | List.duplicate(0, 297)])), [])
+  end
 end

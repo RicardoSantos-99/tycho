@@ -37,6 +37,11 @@
   * Versus counted groups with the same errors as won, by the last bit of a sum of several runs, called
     *the same* two models that only err the same, and with fewer than 6 groups promised that more
     runs would show a difference;
+  * a recording played back right after its training, with widgets open, was recorded into itself
+    without end: the replay did not finish and the file grew until the disk was full. What is played
+    back is no longer recorded, and a replay first waits for the recording to be complete;
+  * *nothing worrying found* of rows sorted by class, which cost a network 15% of errors instead of
+    2%. The Data check now says when the rows come in blocks of one class or in the order of the target;
   * a validation loss of exactly 0 in some epoch stopped the Health, Diagnosis and Curves widgets when
     it went up later, and `Tycho.Calibration.analyze/1` failed on observations with no `:epoch`;
   * Health called *overfitting*, with a training loss that *kept falling*, networks that had died

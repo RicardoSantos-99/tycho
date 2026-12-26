@@ -45,6 +45,7 @@ do about it. The tabs below hold the details:
 | Other shares of the classes in the test set | the probabilities and the threshold learned are off there, and the two accuracies cannot be compared | look at the recall of each class; check the split |
 | NaN or infinite values, in the training set, the test set or the target | one NaN in a batch makes the loss NaN | fill (the training mean, a flag column) or drop |
 | One class only, or a target that never changes | there is nothing to learn | was the file sorted, and only its start read? |
+| Rows in blocks of one class, or in the order of the target | a batch then holds one answer or a few, and the model forgets the others | shuffle them once, `x` and `y` together, before splitting |
 | Identical rows, different labels | no model can get them all right | find the wrong label, or drop them |
 | Train and test differ | the test set does not look like the training set | check how the split was made |
 | A number that may stand for a missing value | -999 or 99999 (or 0, in a column that never comes near it) is taken for a measure, and moves the mean and the standard deviation | the mean of the others in its place, and a column that says where it was |
