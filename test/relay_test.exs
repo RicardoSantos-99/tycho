@@ -203,4 +203,41 @@ defmodule Tycho.Kino.RelayTest do
 
     assert Relay.load(scale, meta) == meta
   end
+
+  test "a report of weights too large to wait together has the first epoch and the last" do
+    epochs = fn count, most, bytes ->
+      {{widget, relay}, relays} =
+        Relay.held(
+          fn ->
+            widget = Kino.JS.Live.new(Slow, 0)
+            {widget, Relay.start(widget, bytes: bytes)}
+          end,
+          most,
+          count
+        )
+
+      for e <- 0..(count - 1) do
+        Relay.cast(relay, {:start, e})
+        Relay.cast(relay, {:epoch, e, Nx.broadcast(0.0, {100})}, :epoch)
+        Relay.sync(relays)
+      end
+
+      Relay.release(relays)
+      seen = Kino.JS.Live.call(widget, :seen)
+      # What has no key all arrives, in its place.
+      assert for({:start, e} <- seen, do: e) == Enum.to_list(0..(count - 1))
+      assert seen == Enum.sort_by(seen, &{elem(&1, 1), elem(&1, 0) == :epoch})
+      for {:epoch, e, _} <- seen, do: e
+    end
+
+    # 400 bytes an epoch, and room for one and a half.
+    assert epochs.(5, 60, 600) == [0, 1, 2, 3, 4]
+    assert epochs.(1, 60, 100) == [0]
+    assert epochs.(12, 4, 600) == [0, 4, 8, 11]
+    # Going through all of them would take too long: 10 times the limit.
+    assert epochs.(41, 60, 200) == [0, 10, 20, 30, 40]
+    # They fit: the limit is the count.
+    assert [0 | _] = kept = epochs.(12, 4, 1_000_000)
+    assert length(kept) == 4 and List.last(kept) == 11
+  end
 end

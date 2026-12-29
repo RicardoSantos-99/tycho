@@ -26,7 +26,8 @@ defmodule Tycho.Report do
   picture of the end of the run: the widgets' controls that ask the server for
   something (a Stop button, another epoch of a slider that the widget did not keep)
   do nothing there. Of a long run, the weights and gradients are shown at 60 epochs at
-  most, evenly spread, the first and the last among them: the same ones every time. The
+  most, evenly spread, the first and the last among them: the same ones every time. Of a
+  network of millions of weights they are fewer, so that the report takes no minutes. The
   network drawn with every weight keeps fewer when it is large, as many as fit in about
   half a million weights (the last epoch always): a network of 270,000 weights is drawn
   at its last epoch only. A metric that became NaN or infinite is said so, with the epoch,
@@ -353,11 +354,12 @@ defmodule Tycho.Report do
             {kind, Tycho.Diagnosis.reporting(findings, fn -> apply(module, :new, args) end)}
           end
         end,
-        @epochs_shown
+        @epochs_shown,
+        run.epochs || 0
       ])
 
     try do
-      feed(run, as, base)
+      feed(run, as, base, relays)
       apply(Tycho.Kino.Relay, :release, [relays])
 
       Map.new(widgets, fn {kind, widget} ->
@@ -414,13 +416,14 @@ defmodule Tycho.Report do
   # The run's events, to the report's widgets only: straight to their listeners, not
   # through :telemetry, so that no other listener (a terminal, a widget in a notebook)
   # sees this replay.
-  defp feed(run, as, base) do
+  defp feed(run, as, base, relays) do
     handlers = handlers(base)
 
     run
     |> Recorder.of_run()
     |> Enum.each(fn {_, m, meta} ->
       tell(handlers, m, Map.put(meta, :run, as))
+      if meta[:params], do: apply(Tycho.Kino.Relay, :sync, [relays])
     end)
   end
 

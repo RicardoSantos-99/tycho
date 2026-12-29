@@ -33,6 +33,10 @@
     what is left, and the sentence gives the error from which one would have been told;
   * Calibration said of the classes it is too sure of that they are mistaken *mostly one way* without
     having counted, and that more training may settle it also with two names changed;
+  * the report of a network of a few million weights drew those of the last epoch alone, and called
+    them also *the weights after the 1st epoch*. It has the first, the last and those that
+    fit between them, 60 at most, without holding them in memory together; and Histograms opened in the middle of a training names the
+    epoch it compares with;
   * Health spoke of rare classes with four as common as one another: of a model right 99.5% of the
     time in training and no better than chance in validation it now says that, and where to look (rows
     out of step with their answers, a validation prepared in another way);

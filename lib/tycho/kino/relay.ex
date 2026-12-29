@@ -15,6 +15,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     @behind 2_000
     @bytes 64_000_000
 
+    # For a report, how many times that limit is gone through in all: about half a minute.
+    @read_factor 10
+
     @doc false
     # `opts` has other limits, for the tests: `:most`, `:behind` (ms) and `:bytes`; and
     # `:asks`, for a widget that works on an epoch a piece at a time, answering its pages in
@@ -41,7 +44,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
             sent: %{},
             times: [],
             busy: nil,
-            held: held != nil
+            held: held != nil,
+            # In a report, how many epochs it has, and how many of each key came.
+            total: if(held, do: elem(held, 2), else: 0),
+            came: %{}
           })
         end)
 
@@ -55,9 +61,15 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     of a key at most, and no more. For `Tycho.Report`, which feeds a widget a whole
     recording and then asks it what it shows: the same recording gives the same report, and
     a long one does not make it heavy.
+
+    The weights of a large network do not all fit in the memory: past the limit of bytes the
+    widget gets the oldest ones at once, of `total` epochs those that make `most`, or fewer when
+    going through them would take minutes: the first and the last always.
+    Then who feeds the widgets waits with `sync/1`, or what they are sent fills the memory all
+    the same.
     """
-    def held(fun, most) do
-      Process.put({__MODULE__, :held}, {most, []})
+    def held(fun, most, total \\ 0) do
+      Process.put({__MODULE__, :held}, {most, [], total})
 
       try do
         result = fun.()
@@ -82,6 +94,21 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           {:DOWN, ^ref, :process, _, _} -> :ok
         after
           timeout -> Process.demonitor(ref, [:flush])
+        end
+      end
+
+      :ok
+    end
+
+    @doc "Returns once the relays have taken in what they were sent."
+    def sync(relays) do
+      for relay <- relays do
+        ref = Process.monitor(relay, alias: :reply_demonitor)
+        send(relay, {:sync, ref})
+
+        receive do
+          {^ref, :synced} -> :ok
+          {:DOWN, ^ref, :process, _, _} -> :ok
         end
       end
 
@@ -135,6 +162,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
         {:release, from} ->
           s |> released(from) |> loop()
 
+        {:sync, from} ->
+          send(from, {from, :synced})
+          loop(s)
+
         {:DOWN, ^ref, :process, _, _} ->
           :ok
       end
@@ -165,13 +196,35 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     end
 
     defp hold(s, message, key) do
-      one = %{key: key, message: message, at: s.at, bytes: if(key, do: bytes(message), else: 0)}
-      %{s | waiting: [one | s.waiting], at: s.at + 1}
+      nth = Map.get(s.came, key, 0)
+      bytes = if key, do: bytes(message), else: 0
+      one = %{key: key, message: message, at: s.at, bytes: bytes, nth: nth}
+      %{s | waiting: [one | s.waiting], at: s.at + 1, came: Map.put(s.came, key, nth + 1)}
     end
 
     # The first time includes compiling, and says little of the next ones.
     defp took(s, nil), do: s
     defp took(s, ms), do: %{s | times: [ms | Enum.take(s.times, 3)]}
+
+    # Of a report: nothing is behind, and the first epoch is the one the others are compared
+    # with. The last one is not known to be the last until the end, so it waits.
+    defp thin(%{held: true} = s) do
+      keyed = Enum.filter(s.waiting, & &1.key)
+
+      cond do
+        keyed |> Enum.map(& &1.bytes) |> Enum.sum() > s.limits.bytes and match?([_, _ | _], keyed) ->
+          s |> early(List.last(keyed)) |> thin()
+
+        length(keyed) > s.limits.most ->
+          case least(keyed, s.sent) do
+            {_gap, one} -> thin(%{s | waiting: List.delete(s.waiting, one)})
+            nil -> s
+          end
+
+        true ->
+          s
+      end
+    end
 
     # Leaves out the ones whose neighbors are the closest, until the rest is within limits.
     defp thin(s) do
@@ -184,6 +237,24 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       else
         _ -> s
       end
+    end
+
+    # The oldest with a key, after what came before it, or left out.
+    defp early(s, one) do
+      if rem(one.nth, every(s, one.bytes)) == 0 do
+        {before, rest} = s.waiting |> Enum.reverse() |> Enum.split_while(&(&1.at <= one.at))
+        for m <- before, do: Kino.JS.Live.cast(s.widget, m.message)
+        handled(s.widget, s.asks)
+        %{s | waiting: Enum.reverse(rest), sent: Map.put(s.sent, one.key, one.at)}
+      else
+        %{s | waiting: List.delete(s.waiting, one)}
+      end
+    end
+
+    # Of how many epochs one is sent, the last aside.
+    defp every(%{total: total, limits: limits}, bytes) do
+      most = limits.most |> min(div(@read_factor * limits.bytes, max(bytes, 1))) |> max(2)
+      max(1, ceil((total - 1) / (most - 1)))
     end
 
     defp most(%{limits: limits, times: [_, _ | _] = times}) do
