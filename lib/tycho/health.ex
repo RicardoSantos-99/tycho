@@ -1427,7 +1427,8 @@ defmodule Tycho.Health do
         "If the answers are what matters, do not stop there: the probabilities got worse, not the answers. Temperature scaling fixes those (Tycho.Kino.Calibration). If the probabilities matter, stop earlier (Axon.Loop.early_stop(\"validation_loss\"), run with Tycho.Axon.run/4), or add dropout or weight decay."
 
       true ->
-        stop
+        stop <>
+          " If the validation rows were prepared apart from those of training, see first that it was in the same way (the scale, the order of the columns or of the channels): a difference there looks the same."
     end
   end
 

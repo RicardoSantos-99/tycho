@@ -25,6 +25,14 @@
   * Health called *exploding gradients*, and critical, one that grew to 0.76 in a training that was
     learning its rows by heart. Until the loss is halfway back to where it began, it now takes a
     gradient ten times as large as the loss;
+  * Slices said that a group got worse *while the average held* when the average had improved, from
+    37.6% to 34.0% of errors in 2000 examples, and that the others *improve at its expense*, which it
+    does not measure: it now says that they may have, and where to see it;
+  * Slices said *no group stands out* of a model wrong in 78% of its answers with five classes wrong
+    every time: none can be worse than that by half of it. Near 100% a group is now compared with
+    what is left, and the sentence gives the error from which one would have been told;
+  * Calibration said of the classes it is too sure of that they are mistaken *mostly one way* without
+    having counted, and that more training may settle it also with two names changed;
   * Health spoke of rare classes with four as common as one another: of a model right 99.5% of the
     time in training and no better than chance in validation it now says that, and where to look (rows
     out of step with their answers, a validation prepared in another way);

@@ -1706,30 +1706,43 @@ defmodule Tycho.Slices do
         "average, where a network starts. It matters if this value matters more: give it a " <>
         "weight in the loss."
 
+  # That one lost to the others is not measured here, only that both happened.
   defp worse_hint(g, others?) do
-    if(others?,
-      do: "The others improve at its expense",
-      else: "The last epochs did not help, and it least of all"
-    ) <>
-      ": more examples of it, a weight in the loss" <>
+    cond do
+      others? and g.var == "class" ->
+        "The others may have improved at its expense: Tycho.Kino.Confusion shows which ones it " <>
+          "is taken for. If it lasts, and this class matters more: "
+
+      others? ->
+        "The others improved in the same epochs, perhaps at its expense. If it lasts, and " <>
+          "these examples matter more: "
+
+      true ->
+        "The last epochs did not help, and it least of all. What may help: "
+    end <>
+      "more examples of it, a weight in the loss" <>
       if(g.var == "class", do: ", another threshold for the decision", else: "") <>
       ", or stopping earlier."
   end
 
   defp while_the_average(%{overall_before: before, overall_now: now}, setup, last) do
+    luck = if setup.rate?, do: 2 * rate_error(before, %{count: last.n}), else: 0.0
+
     cond do
       value(setup, now) == value(setup, before) ->
         " while the average held"
 
-      # In a rate, less than this in 1500 examples is a handful of answers.
-      now <= before and (not setup.rate? or before - now > 0.1 * before) ->
+      # In a rate, less than this is a handful of answers. In 2000 examples, from 37.6% to
+      # 34.0% is not.
+      now <= before and (not setup.rate? or before - now > min(0.1 * before, luck)) ->
         " while the average improved"
 
       now <= before ->
         " while the average held"
 
       # (From 1% to 2.7% is 1.7 points, and nearly three times as much.)
-      now - before <= min(threshold(setup, before, last), 0.25 * abs(before)) ->
+      now - before <= min(threshold(setup, before, last), 0.25 * abs(before)) and
+          (not setup.rate? or now - before <= luck) ->
         " while the average held"
 
       true ->
@@ -1839,7 +1852,7 @@ defmodule Tycho.Slices do
   end
 
   defp worst_findings(last, setup) do
-    %{error: overall, typical: typical} = last
+    %{error: overall} = last
 
     for {g, gi} <- Enum.with_index(setup.groupings),
         hits =
@@ -1867,7 +1880,7 @@ defmodule Tycho.Slices do
       %{
         id: "served_worst",
         level:
-          if(g.var != "target" and h.error - overall >= typical and not h.one?,
+          if(g.var != "target" and h.error - overall >= room(last, setup) and not h.one?,
             do: "warning",
             else: "info"
           ),
@@ -1881,9 +1894,24 @@ defmodule Tycho.Slices do
             " against #{value(setup, overall)} overall#{setup[:output]}" <>
             if(length(top) > 3, do: ", and #{length(top) - 3} more.", else: ".")
       }
+      |> look_first(last, setup)
       |> ends(g, Enum.take(top, 3))
     end
   end
+
+  defp look_first(finding, %{error: error}, %{rate?: true, task: :classification} = setup)
+       when error >= 0.5 do
+    if setup.error == nil and setup.truth != nil,
+      do:
+        Map.put(
+          finding,
+          :hint,
+          "It is wrong in half of all the examples or more: look at the model before these."
+        ),
+      else: finding
+  end
+
+  defp look_first(finding, _last, _setup), do: finding
 
   # Of a model that says all that can be known, the ends of the target are the worst too: what
   # it says of a 1 is the average of the rows like it, and few of those are a 1.
@@ -2060,7 +2088,7 @@ defmodule Tycho.Slices do
         if(few? or none? or short? or unsure != nil or poor != nil, do: "info", else: "good"),
       title: "No group stands out",
       detail:
-        "No group given is served much worse than the average (by a quarter of it or more)#{searched} " <>
+        "No group given is served much worse than the average#{much(last, setup)}#{searched} " <>
           "(#{setup.metric} #{value(setup, last.error)} overall), beyond what chance does." <>
           (poor || "") <>
           if(unsure,
@@ -2124,8 +2152,25 @@ defmodule Tycho.Slices do
     |> Enum.max_by(& &1.error, fn -> nil end)
   end
 
-  defp far_worse?(e, %{error: overall, typical: typical}, setup),
-    do: typical > 0 and e - overall >= 0.5 * typical and (not setup.rate? or e - overall >= 0.02)
+  defp far_worse?(e, %{error: overall, typical: typical} = last, setup),
+    do: typical > 0 and e - overall >= far(last, setup)
+
+  # Clearly worse than the average, for a group given: by half of the size the errors have.
+  defp far(last, %{rate?: true} = setup), do: max(0.5 * room(last, setup), 0.02)
+  defp far(last, setup), do: 0.5 * room(last, setup)
+
+  # A rate ends at 100%: of a model wrong in 78% of all, no group could be worse by half of
+  # that, not even one with every answer wrong. There it is by half of what is left.
+  defp room(%{error: overall, typical: typical}, %{rate?: true}), do: min(typical, 1 - overall)
+  defp room(%{typical: typical}, _setup), do: typical
+
+  defp much(%{error: overall, typical: typical} = last, setup) when typical > 0 do
+    bar = overall + far(last, setup)
+
+    if setup.rate? and bar > 1, do: "", else: " (#{value(setup, bar)} or more)"
+  end
+
+  defp much(_, _), do: ""
 
   @doc false
   def alone(%{pairs: true}), do: ""

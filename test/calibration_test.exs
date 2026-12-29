@@ -608,6 +608,36 @@ defmodule Tycho.CalibrationTest do
     assert f.hint =~ "Tycho.Kino.Confusion"
   end
 
+  test "findings: which way a class is mistaken is said as it was counted" do
+    # {class, answer, how many}, all of them said with 90%.
+    hint = fn calls ->
+      calls = Enum.flat_map(calls, fn {c, a, k} -> List.duplicate({c, a}, k) end)
+      rows = for {_, a} <- calls, do: for(k <- 0..3, do: if(k == a, do: 0.91, else: 0.03))
+
+      Calibration.observe(Nx.tensor(rows), Enum.map(calls, &elem(&1, 0)),
+        classes: ["ant", "bee", "cat", "dog"]
+      ).findings
+      |> Enum.find(&(&1.id == "answer_confidence"))
+      |> Map.fetch!(:hint)
+    end
+
+    sure = [{2, 2, 300}, {3, 3, 300}]
+    # Bees and dogs are called ants, and no ant is called anything else.
+    assert hint.(sure ++ [{0, 0, 200}, {1, 0, 100}, {1, 1, 200}]) =~ "than the other way"
+
+    # As many ants are taken for others as others for ants.
+    both =
+      hint.(sure ++ [{0, 0, 200}, {0, 1, 40}, {0, 2, 40}, {1, 0, 40}, {3, 0, 40}, {1, 1, 200}])
+
+    refute both =~ "than the other way"
+    assert both =~ "Tycho.Kino.Confusion"
+
+    # Two names changed: no training puts them back.
+    changed = hint.(sure ++ [{0, 1, 180}, {1, 0, 180}, {0, 0, 20}, {1, 1, 20}])
+    assert changed =~ "First the order of the classes"
+    refute changed =~ "may settle it"
+  end
+
   test "a rare class of which the rows followed have too few" do
     x = Nx.iota({5000, 1}, type: :f32)
     y = Nx.tensor(for i <- 0..4999, do: if(rem(i, 100) == 7, do: 1, else: 0))

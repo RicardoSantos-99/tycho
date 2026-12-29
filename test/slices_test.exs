@@ -485,6 +485,62 @@ defmodule Tycho.SlicesTest do
     moved = for e <- 0..19, do: if(e < 12, do: {0.4, 0.6}, else: {0.6, 0.39})
     assert [f] = follow.(moved)
     assert f.title == "class 0 got worse while the average held"
+
+    # What was seen is that both happened, not that one paid for the other.
+    assert f.hint =~ "may have improved at its expense"
+    assert f.hint =~ "Tycho.Kino.Confusion"
+  end
+
+  test "the average that improved by more than luck did not hold" do
+    setup =
+      Slices.setup!(Nx.iota({2000, 2}), Nx.tensor(for(i <- 0..1999, do: rem(i, 2))), [], "test")
+
+    title = fn {a, b}, {c, d} ->
+      for epoch <- 0..9 do
+        {p, q} = if epoch < 6, do: {a, b}, else: {c, d}
+
+        for(
+          i <- 0..1999,
+          do: if(div(i, 2) < 1000 * if(rem(i, 2) == 0, do: p, else: q), do: 1.0, else: 0.0)
+        )
+        |> Slices.observe(setup)
+        |> Map.put(:epoch, epoch)
+      end
+      |> Slices.analyze(setup)
+      |> Map.fetch!(:findings)
+      |> Enum.find(&(&1.id == "got_worse"))
+      |> Map.fetch!(:title)
+    end
+
+    # From 37.6% to 34.0% of 2000: 72 answers.
+    assert title.({0.3, 0.452}, {0.4, 0.28}) == "class 0 got worse while the average improved"
+    # From 48.3% to 47.8%: 10 of them.
+    assert title.({0.43, 0.536}, {0.55, 0.406}) == "class 0 got worse while the average held"
+  end
+
+  test "classes that are always wrong stand out of a model that is wrong in most" do
+    # Five of ten classes never right, in a model wrong in 78 of 100: none can be worse than
+    # that by half of it.
+    say = fn bad, other ->
+      p =
+        for i <- 0..1999, c = div(i, 200) do
+          if c in bad or rem(i, 200) < other * 200, do: rem(c + 3, 10), else: c
+        end
+
+      probs = Nx.equal(Nx.new_axis(Nx.tensor(p), -1), Nx.iota({10}))
+      y = Nx.tensor(for i <- 0..1999, do: div(i, 200))
+
+      Slices.find(probs, y, Nx.broadcast(0.0, {2000, 2}), by: :class, features: ["a", "b"]).findings
+    end
+
+    assert f = Enum.find(say.([0, 1, 5, 6, 7], 0.55), &(&1.id == "served_worst"))
+    assert f.level == "warning"
+    assert f.detail =~ "100.0% (200 examples) against 77.8% overall, and 2 more."
+    assert f.hint =~ "look at the model before these"
+
+    # With none far from the average, it says how far it looked.
+    assert f = Enum.find(say.([], 0.3), &(&1.id == "even"))
+    assert f.detail =~ "much worse than the average (45.0% or more)"
   end
 
   test "follows an Axon training, and reports to the diagnosis" do

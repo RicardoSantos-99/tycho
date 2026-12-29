@@ -875,7 +875,7 @@ defmodule Tycho.Calibration do
             "in training)."
 
         true ->
-          answers_off_hint(rare?)
+          answers_off_hint(rare?, over, last)
       end
     )
   end
@@ -897,17 +897,35 @@ defmodule Tycho.Calibration do
         "for a sure one leaves good ones out. Read them by how often they are right. A " <>
         "temperature does not fix it: it moves all the answers alike."
 
-  defp answers_off_hint(true),
+  defp answers_off_hint(true, _over, _last),
     do:
       "With a weight in the loss for the rare classes, or resampling, this is expected: the " <>
         "probabilities are those of the weighted data. For two classes, with the weight w on " <>
         "class 1, p / (p + w * (1 - p)) takes that back. A temperature does not: it moves all " <>
         "the answers alike."
 
-  defp answers_off_hint(false),
+  defp answers_off_hint(false, over, last) do
+    names = last[:swapped] |> List.wrap() |> Enum.flat_map(& &1.classes)
+
+    cond do
+      Enum.any?(over, &(&1.class in names)) ->
+        "First the order of the classes: some of these are taken one for the other, and more " <>
+          "training does not undo that. A temperature does not either: it moves all the answers alike."
+
+      # Said of the others far more often than they are said of it.
+      Enum.all?(over, &(&1.given - &1.right > 1.5 * (&1.examples - &1.right))) ->
+        "It takes others for #{if length(over) == 1, do: "this one", else: "these"} more often than " <>
+          "the other way: see which in Tycho.Kino.Confusion. " <> until()
+
+      true ->
+        "Tycho.Kino.Confusion shows which classes it takes for " <>
+          "#{if length(over) == 1, do: "this one", else: "these"}. " <> until()
+    end
+  end
+
+  defp until,
     do:
-      "It takes some classes for others, and mostly one way: see which in Tycho.Kino.Confusion. " <>
-        "More training or more examples of them may settle it. Until then, trust those " <>
+      "More training or more examples of them may settle it. Until then, trust those " <>
         "answers by how often they are right, and not by what it says. A temperature does " <>
         "not fix it: it moves all the answers alike."
 
