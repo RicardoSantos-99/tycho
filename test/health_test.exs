@@ -361,7 +361,7 @@ defmodule Tycho.HealthTest do
       end)
 
     hints = for a <- Health.alerts(s), a.active, into: %{}, do: {a.id, {a.level, a.hint}}
-    assert {"warning", "The loss had blown up at step 10: " <> _} = hints["vanishing"]
+    assert {"warning", "The loss had blown up at step 10, probably " <> _} = hints["vanishing"]
     assert {"warning", "It had blown up at step 10, and " <> _} = hints["plateau"]
   end
 
@@ -1038,6 +1038,21 @@ defmodule Tycho.HealthTest do
     end
   end
 
+  test "a gradient that vanishes with the loss is no fault of the layers" do
+    seen = fn last ->
+      Enum.reduce([1.0, 0.1, last], Health.new(), fn loss, s ->
+        e = length(s.epochs)
+        g = %{"d" => %{"kernel" => Nx.tensor([[if(loss == last, do: 1.0e-9, else: 0.1)]])}}
+        Health.observe(s, %{"loss" => loss}, %{type: :epoch, epoch: e, gradients: g})
+      end)
+      |> Health.alerts()
+      |> Enum.find(&(&1.id == "vanishing"))
+    end
+
+    assert %{level: "info", hint: "Nearly all of the loss" <> _} = seen.(1.0e-9)
+    assert %{level: "warning", hint: "Common with saturated" <> _} = seen.(0.5)
+  end
+
   test "vanishing relative to the layer that gets the most gradient" do
     grads = fn first ->
       %{
@@ -1324,6 +1339,19 @@ defmodule Tycho.HealthTest do
     assert a.detail =~ "wrong 52 times in 40000 (accuracy 99.87%)"
     assert a.detail =~ "would be 60 times (99.85%)"
     assert a.title =~ "hardly better" and not (a.detail =~ "chance")
+
+    # Of 100 classes as common as one another, 20% right is 20 times what one answer gets.
+    many = fn right ->
+      for e <- 0..2, reduce: Health.new() do
+        s ->
+          m = %{"loss" => 2.5, "validation_accuracy" => right / 5000}
+          Health.observe(s, m, %{type: :epoch, epoch: e, baseline: %{rows: 5000, accuracy: 0.01}})
+      end
+      |> ids()
+    end
+
+    assert many.(1000) == [] and many.(100) == []
+    assert many.(60) == ["one_class"]
 
     # Two mistakes more in 78 are not worse, and twenty are.
     few = fn wrong ->

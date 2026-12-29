@@ -567,6 +567,26 @@ defmodule Tycho.CalibrationTest do
     assert Enum.any?(o.findings, &(&1.id == "calibrated"))
   end
 
+  test "findings: a few examples as right as it says are not a promise" do
+    # The interval of 30 right in 30 goes down to 85%.
+    o = observe_answers([{0, 0.99, 15, 15}, {1, 0.99, 15, 15}])
+    assert [%{id: "calibrated", level: "good"} = f] = o.findings
+    assert f.title == "Calibrated on these 30 examples" and f.detail =~ "known to about 8 points"
+
+    o = observe_answers([{0, 0.99, 1000, 990}, {1, 0.99, 1000, 990}])
+    assert [%{title: "Well calibrated"}] = o.findings
+  end
+
+  test "findings: an accuracy below that of one answer hides nothing" do
+    # {class, answer}: the third class is never its answer.
+    calls = [{0, 0, 300}, {0, 1, 200}, {1, 1, 100}, {1, 0, 200}, {2, 0, 200}]
+    calls = Enum.flat_map(calls, fn {c, a, k} -> List.duplicate({c, a}, k) end)
+    rows = for {_, a} <- calls, do: for(k <- 0..2, do: if(k == a, do: 0.4, else: 0.3))
+    o = Calibration.observe(Nx.tensor(rows), Enum.map(calls, &elem(&1, 0)))
+    f = Enum.find(o.findings, &(&1.id == "never_answered"))
+    assert f.detail =~ "The accuracy is 40.0%, and" and not (f.detail =~ "hides")
+  end
+
   test "findings: an answer it holds back on takes nothing for something else" do
     o = observe_answers([{0, 0.7, 1000, 1000}, {1, 0.9, 1000, 900}])
     f = Enum.find(o.findings, &(&1.id == "answer_confidence"))

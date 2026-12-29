@@ -137,7 +137,6 @@ defmodule Tycho.PerformanceTest do
                findings(p)
 
       assert detail =~ "Nothing says here whether a widget was running the model"
-      refute detail =~ "nothing around them"
 
       # In Python they do not run on what the training runs on.
       p = Enum.reduce(events, p, &Performance.observe(&2, Map.put(&1, :language, "python")))
@@ -146,7 +145,7 @@ defmodule Tycho.PerformanceTest do
 
     p = Performance.observe(Performance.new(), old.(epoch(0, %{data: 1.0})))
     assert [%{id: "data", detail: detail} | _] = findings(p)
-    assert detail =~ "slow to arrive. Nothing says here"
+    assert detail =~ "the next batch being made. Nothing says here"
 
     # Intervals merged two by two: one that does not say is enough.
     p = %{Performance.new() | max: 4}

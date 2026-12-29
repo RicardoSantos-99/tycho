@@ -21,8 +21,8 @@ defmodule Tycho.Health do
   | `validation_up` | info   | the same, but with so few validation rows that their choice may explain it |
   | `dead`        | warning  | half or more of a ReLU layer outputs zero for every input (20 rows of them at least) |
   | `big_updates` | warning  | an epoch changed a layer's weights by more than 50%, and the loss did not fall |
-  | `one_class`   | warning  | the validation answers are hardly better than always saying the most common class (needs the share of it, which `Tycho.Axon.attach/2` sends with `:validation`) |
-  | `vanishing`   | warning  | a layer's gradient norm is practically zero, or 10⁴× below the largest (not one frozen on purpose) |
+  | `one_class`   | warning  | the validation answers are hardly better than always saying the most common class: nearly as many wrong, and not half as many again right (needs the share of it, which `Tycho.Axon.attach/2` sends with `:validation`) |
+  | `vanishing`   | warning  | a layer's gradient norm is practically zero, or 10⁴× below the largest (not one frozen on purpose); `info` with nearly all of the loss gone |
   | `nan_metric`  | warning  | the validation loss is NaN or infinite and that of training is not; `info` for any other metric |
   | `no_loss`     | info     | no measurement has the name of the loss and another looks like one: it is not being checked (see `:loss`) |
   | `unread_loss` | warning  | the training loss can no longer be read from the mean Axon keeps of it, and what is known is that it is below a limit (`meta.unread`): after a batch with a loss a million times that of the others, or tens of millions of steps |
@@ -69,6 +69,8 @@ defmodule Tycho.Health do
   # batches of 4, some always jump.
   @span 500
   @levels %{"critical" => 0, "warning" => 1, "info" => 2}
+  @little_left "Nearly all of the loss the training started with is gone, and with little left to correct the gradient gets small in a healthy network too. If the validation is fine there is nothing to fix, and more epochs will change little."
+
   @ids ~w(nan nan_weights diverging exploding last_step_only other_loss always_one stuck_averages spikes noisy
           overfitting validation_up dead big_updates one_class vanishing nan_metric no_loss plateau frozen
           some_dead alike apart unread_loss)
@@ -547,8 +549,7 @@ defmodule Tycho.Health do
     {said, hint} = born(source, first.step, last && fmt(last))
 
     if climbed? do
-      {said <> "It had climbed from #{fmt(started(state))}. ",
-       "Lower the learning rate (3 to 10 times), or clip the gradients (Polaris.Updates.clip_by_global_norm). Normalized inputs help too."}
+      {said <> "It had climbed from #{fmt(started(state))}. ", climbed_hint(hint)}
     else
       {said, hint}
     end
@@ -559,7 +560,7 @@ defmodule Tycho.Health do
 
     if last > from + 0.05 * abs(from) do
       {"It had climbed to #{fmt(last)}, from #{fmt(from)} #{if state.from, do: "at epoch #{state.from + 1}, where this goes on from", else: "at the start"}. ",
-       "Lower the learning rate (3 to 10 times), or clip the gradients (Polaris.Updates.clip_by_global_norm). Normalized inputs help too."}
+       climbed_hint("Look at the data: Tycho.Data.check/3 counts the NaN and infinite values.")}
     else
       {"It was #{fmt(last)} just before. ",
        "The loss was not climbing, so look at the data first: Tycho.Data.check/3 counts the NaN and infinite values. Then for a logarithm or a division by 0 in the loss or in a layer of yours. If there is none, lower the learning rate or clip the gradients (Polaris.Updates.clip_by_global_norm)."}
@@ -570,6 +571,12 @@ defmodule Tycho.Health do
     do:
       {"",
        "Check the data for NaN and infinite values (Tycho.Data.check/3 counts them). If there are none, lower the learning rate, normalize the inputs, or clip the gradients (Polaris.Updates.clip_by_global_norm)."}
+
+  # A climb of a twentieth can be the rows of a batch: what to look at if it was.
+  defp climbed_hint(otherwise),
+    do:
+      "Lower the learning rate (3 to 10 times), or clip the gradients (Polaris.Updates.clip_by_global_norm). Normalized inputs help too. If it comes back at the same place, the cause may be another. " <>
+        otherwise
 
   defp born(source, step, last) when source in ["step", nil] do
     {if(source,
@@ -904,7 +911,7 @@ defmodule Tycho.Health do
         where,
         if(level == "info",
           do: "The loss bounces",
-          else: "The loss bounces and does not go down"
+          else: "The loss bounces, and its last readings do not go down"
         ),
         "Over the last #{@window} readings it varies ±#{varies} around #{fmt(mean)}" <>
           if(level == "info",
@@ -1130,7 +1137,12 @@ defmodule Tycho.Health do
     # What chance alone does to the difference of two such counts.
     luck = 2 * :math.sqrt(always)
 
-    if always >= 10 and wrong > 0.8 * always do
+    # Of many classes the most common one is rare: 20% right against 1% is still wrong 0.81
+    # times as often, and hardly better it is not.
+    right = accuracy * n
+    apart? = right > 1.5 * base * n and right > base * n + 2 * :math.sqrt(base * n)
+
+    if always >= 10 and wrong > 0.8 * always and not apart? do
       raise_alert(
         state,
         "one_class",
@@ -1167,8 +1179,8 @@ defmodule Tycho.Health do
   defp one_class_hint(%{accuracy: base}, trained)
        when is_number(trained) and trained > (1 + base) / 2 and base < 0.9,
        do:
-         "On the training rows it is right #{pct(trained)} of the time, and none of that serves " <>
-           "here. Before more data or a smaller model, see that each row goes with its own " <>
+         "On the training rows it is right #{pct(trained)} of the time, and hardly any of that " <>
+           "serves here. Before more data or a smaller model, see that each row goes with its own " <>
            "answer, in the training and in the validation (x and y shuffled apart?), and that " <>
            "the validation was prepared as the training was: the same vocabulary, the same " <>
            "scale, the classes in the same order (Tycho.Data.check/3 compares the rows)."
@@ -1293,7 +1305,7 @@ defmodule Tycho.Health do
 
   defp unmoved_advice(_),
     do:
-      "The learning rate may be far too low, or so high that it undid the network in its first steps: Tycho.LRFinder shows which. If it is neither, see that each row still goes with its own answer (that x and y were shuffled together), and that the inputs are normalized. (A network that had already learned this starts low and stays there: then there is nothing wrong.)"
+      "The learning rate may be far too low, or so high that it undid the network in its first steps: Tycho.LRFinder shows which. Or the inputs say little of the answer, and the first epoch already took what there was. If it is none of these, see that each row still goes with its own answer (that x and y were shuffled together), and that the inputs are normalized. (A network that had already learned this starts low and stays there: then there is nothing wrong.)"
 
   defp overfitting(%{alerts: %{"stuck_averages" => %{active: true}}} = state, _), do: state
 
@@ -1580,14 +1592,22 @@ defmodule Tycho.Health do
       raise_alert(
         state,
         "vanishing",
-        "warning",
+        if(done?(state), do: "info", else: "warning"),
         where,
         "Vanishing gradients",
         vanishing_text(state, vanishing, names, norms, top),
-        vanishing_advice(state)
+        if(done?(state), do: @little_left, else: vanishing_advice(state))
       )
     else
       resolve(state, "vanishing")
+    end
+  end
+
+  # What there is to correct sends the gradient: with the loss nearly gone it goes too.
+  defp done?(%{epochs: epochs} = state) do
+    case List.last(epochs) do
+      {_, loss, _} when is_number(loss) -> learned?(state, loss)
+      _ -> false
     end
   end
 
@@ -1617,7 +1637,7 @@ defmodule Tycho.Health do
 
   defp vanishing_advice(%{alerts: %{"diverging" => %{since: since}}}),
     do:
-      "The loss had blown up at #{since}: the learning rate was too high, and the weights it left give every input the same answer. Start again with one 3 to 10 times lower."
+      "The loss had blown up at #{since}, probably of a learning rate too high, and what that left of the network may give every input the same answer. Start again with one 3 to 10 times lower."
 
   defp vanishing_advice(_),
     do:
@@ -1687,7 +1707,12 @@ defmodule Tycho.Health do
           where,
           "Weights became NaN or infinite",
           "In #{layers_text(state, broken, names)}.",
-          "Lower the learning rate and clip the gradients; check the data for NaN or huge values."
+          # Where it came from is said there, and what to look at first.
+          if(match?(%{"nan" => %{active: true}}, state.alerts),
+            do: "They came with the loss that is not a number: what to do is in that alert.",
+            else:
+              "Lower the learning rate and clip the gradients; check the data for NaN or huge values."
+          )
         )
       else
         # A training taken back to before it.

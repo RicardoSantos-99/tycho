@@ -670,8 +670,9 @@ defmodule Tycho.Calibration do
         |> finding(
           "warning",
           "Never its answer: #{few_names(never)}",
-          "#{rows} examples (#{pct(rows / n)}) are of #{those(never)}, all of them wrong. The " <>
-            "accuracy hides it: #{pct(accuracy)}, and #{always}."
+          "#{rows} examples (#{pct(rows / n)}) are of #{those(never)}, all of them wrong. " <>
+            if(accuracy > base, do: "The accuracy hides it: ", else: "The accuracy is ") <>
+            "#{pct(accuracy)}, and #{always}."
         )
         |> Map.put(
           :hint,
@@ -863,7 +864,8 @@ defmodule Tycho.Calibration do
       cond do
         by_temperature?(off, last) ->
           "Not of #{if length(off) == 1, do: "this class", else: "these classes"} alone: it is " <>
-            "about as far off in all it answers, and the temperature below takes most of it back."
+            "off in what it answers as a whole, and the temperature below takes most of it back, " <>
+            "here as well."
 
         over == [] ->
           holds_back_hint()
@@ -902,7 +904,7 @@ defmodule Tycho.Calibration do
       "With a weight in the loss for the rare classes, or resampling, this is expected: the " <>
         "probabilities are those of the weighted data. For two classes, with the weight w on " <>
         "class 1, p / (p + w * (1 - p)) takes that back. A temperature does not: it moves all " <>
-        "the answers alike."
+        "the answers alike. If neither was used, Tycho.Kino.Confusion shows what it takes for what."
 
   defp answers_off_hint(false, over, last) do
     names = last[:swapped] |> List.wrap() |> Enum.flat_map(& &1.classes)
@@ -958,6 +960,12 @@ defmodule Tycho.Calibration do
 
   defp off_place(_), do: nil
 
+  # Two standard errors of the accuracy, as Agresti and Coull count it: none wrong is not 0.
+  defp margin(%{n: n, accuracy: acc}) do
+    p = (acc * n + 2) / (n + 4)
+    2 * :math.sqrt(p * (1 - p) / (n + 4))
+  end
+
   defp few_pct(v),
     do: "#{:erlang.float_to_binary(v * 100.0, decimals: if(v < 0.01, do: 2, else: 1))}%"
 
@@ -985,8 +993,9 @@ defmodule Tycho.Calibration do
         )
         |> Map.put(
           :hint,
-          "Do not read its 99.9% as one error in a thousand: a rule that lets the very sure " <>
-            "answers through would let #{round(times)} times as many errors through as it says."
+          "Over all the answers there are #{round(times)} times as many errors as it says: do not " <>
+            "read its 99.9% as one error in a thousand. Before a rule that lets the very sure " <>
+            "ones through, see in the diagram how often those are right."
         )
 
       ece < 0.03 and off_place(last) != nil ->
@@ -1005,8 +1014,8 @@ defmodule Tycho.Calibration do
           :hint,
           if(over?,
             do:
-              "Look at those rows (Tycho.Kino.Slices, Tycho.Kino.Confusion): a kind of example " <>
-                "it takes for another. A rule that lets answers through from a confidence on should " <>
+              "Look at those rows (Tycho.Kino.Slices, Tycho.Kino.Confusion): there may be a kind " <>
+                "of example it takes for another. A rule that lets answers through from a confidence on should " <>
                 "ask for more than that.",
             else:
               "It is right more often there than it says: a rule that asks for a sure one leaves " <>
@@ -1015,12 +1024,25 @@ defmodule Tycho.Calibration do
         )
 
       ece < 0.03 ->
-        finding(
-          "calibrated",
-          "good",
-          "Well calibrated",
-          "ECE #{num(ece)}: its confidence can be taken at its word. #{said}."
-        )
+        # Thirty right in thirty at 99% say little of the next hundred.
+        case margin(last) do
+          margin when margin > 0.05 ->
+            finding(
+              "calibrated",
+              "good",
+              "Calibrated on these #{last.n} examples",
+              "ECE #{num(ece)}. #{said}. On so few, how often it is right is known to about " <>
+                "#{round(100 * margin)} points: it may be off by as much on others."
+            )
+
+          _ ->
+            finding(
+              "calibrated",
+              "good",
+              "Well calibrated",
+              "ECE #{num(ece)}: its confidence can be taken at its word. #{said}."
+            )
+        end
 
       not (over? or under? or in_bins?) ->
         "within_chance"
@@ -1062,8 +1084,8 @@ defmodule Tycho.Calibration do
           "miscalibrated",
           "info",
           "Off in places",
-          "On average its confidence matches its accuracy, but not bin by bin (ECE " <>
-            "#{num(ece)}): overconfident at some levels, underconfident at others."
+          "#{said}, which chance alone may do, but bin by bin it is off by more than that (ECE " <>
+            "#{num(ece)}): the diagram shows at which levels, and to which side."
         )
     end
   end
@@ -1237,8 +1259,9 @@ defmodule Tycho.Calibration do
       "No temperature would help",
       "The best one (#{if s.t > 49, do: "50 or more", else: Float.round(s.t, 1)}) brings NLL " <>
         "from #{num(s.nll)} to #{num(s.nll_scaled)}, and the same probability for each of the " <>
-        "#{k} classes gives #{num(:math.log(k))}: they tell nothing of these examples, or name " <>
-        "one class for another."
+        "#{k} classes gives #{num(:math.log(k))}: taken as probabilities, they say no more " <>
+        "of these examples than that. It may lean to one class, take one for another, or have " <>
+        "learned nothing that serves here: Tycho.Kino.Confusion shows which."
     )
   end
 

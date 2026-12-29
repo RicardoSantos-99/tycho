@@ -139,7 +139,21 @@
   * Versus said that the difference was *about the same everywhere*, and Slices that no group stood
     out, without saying that groups of fewer than 2% of the examples were not searched;
   * 59,998 right of 60,000 read as *1*, a best loss of 0.00003 as *0.0*, and epoch 299 of 300 as
-    *100%*.
+    *100%*;
+  * Health said *hardly better than always saying the most common class* of a model right 20% of the
+    time among 100 classes, where one answer gets 1%, and called *vanishing* the gradient of a
+    network whose loss is nearly gone (a note now, that says so);
+  * Threshold said that what a threshold gets *is luck and will not hold on others* of an order that
+    a few examples cannot tell from chance, and the same of one that is the opposite of the right one;
+  * Examples said of a validation set that most suspect labels *are mistakes of its own*;
+  * Calibration said that *the accuracy hides* a class never answered when the accuracy was below that
+    of always saying one class, and *well calibrated* of 30 examples: it now says how far off it may be;
+  * Performance said that *nothing around the steps* slows the training with up to 20% of the time there;
+  * the data check said that the weights on a constant column *are still those of the start*, which is
+    so only of a column of 0; and two recordings with the same hyperparameters were said to differ by
+    *the seed, the data or the code* also when none had been recorded;
+  * causes that were given as certain and are not measured are now said as likely, with what to look
+    at if they are not it (Health, Calibration, Regression, Slices, Performance).
 * **The data check says when the target is far from the scale a network starts at** (0.975 ± 0.015, or
   prices in the thousands): the same network explained 72% of the variance with it as it was, and 98%
   standardized, and nothing pointed at it. And `inverse:` with the means of all the outputs says which

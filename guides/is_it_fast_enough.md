@@ -27,7 +27,7 @@ it off); the widget shows:
 | What dominates | What it means | What to try |
 |---|---|---|
 | compute | nothing around the steps is in the way | EXLA, larger batches, a smaller model, a GPU |
-| data (above 30%) | the next batch is slow to arrive | build batches before training; decode and augment in a compiled `defn` |
+| data (above 30%) | most often the next batch is slow to arrive | build batches before training; decode and augment in a compiled `defn` |
 | after each epoch (above 25%) | validation, gradients or weight copies | a smaller validation set or `gradients:` sample, `params: false` |
 | Tycho (above 10%) | step events too frequent | a larger `every:` |
 | the widgets (above 15%) | several of them run the model on the training's device | keep the ones you look at, or give them fewer rows |

@@ -2951,7 +2951,7 @@ defmodule Tycho.Data do
               do: "a random split by #{r.groups.name} may do that, with #{few_units(r.groups)}.",
               else: "more than a random split would do."
             ),
-          "A classifier learns how common each class is, so its probabilities and its threshold will be off there, and the accuracy of the two sets cannot be compared: look at the recall of each class. " <>
+          "A classifier learns how common each class is, so its probabilities and its threshold are likely to be off there, and the accuracy of the two sets cannot be compared: look at the recall of each class. " <>
             if(by_units?,
               do:
                 "Splits that keep each #{r.groups.name} on one side and the classes alike on both " <>
@@ -3332,8 +3332,8 @@ defmodule Tycho.Data do
           if(other == [],
             do: "They carry no information; they can be dropped.",
             else:
-              "Nothing can be learned of what never changes, and the weights on it are still those " <>
-                "of the start: the other values move the prediction at random. Drop it, or see why " <>
+              "Nothing can be learned of what never changes: the weights on it never saw what " <>
+                "its other values mean, and those move the prediction all the same. Drop it, or see why " <>
                 "the training rows have only one (a sorted file, one source?)."
           )
         )
@@ -3718,7 +3718,7 @@ defmodule Tycho.Data do
               "A random split by #{r.groups.name} may do that, with #{few_units(r.groups)}. " <>
                 "One test set of so few says little: several splits tell more.",
             else:
-              "The test set does not measure what the model was trained on: check how it was split (by time, by place?)."
+              "The test set may not measure what the model was trained on: check how it was split (by time, by place?)."
           )
         )
       ]

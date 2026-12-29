@@ -1702,7 +1702,7 @@ defmodule Tycho.Slices do
   # tell the others apart is paid by those.
   defp worse_hint(%{var: "target"}, true),
     do:
-      "What it learned of the other values cost this one, as it does when a model leaves the " <>
+      "Perhaps what it learned of the other values cost this one, as happens when a model leaves the " <>
         "average, where a network starts. It matters if this value matters more: give it a " <>
         "weight in the loss."
 

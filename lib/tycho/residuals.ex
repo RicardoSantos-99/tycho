@@ -648,7 +648,7 @@ defmodule Tycho.Residuals do
           "warning",
           title,
           detail,
-          "It has not learned all the features can tell: train longer, a larger network, less weight decay or dropout."
+          "Often it has not learned all the features can tell: train longer, a larger network, less weight decay or dropout. With examples of another time or place, the relation may have changed."
         ),
       else:
         finding(
@@ -667,7 +667,7 @@ defmodule Tycho.Residuals do
       "The errors bend with the prediction",
       "#{extremes(s.residuals, s.parts, &where_says/3)} Knowing the prediction explains " <>
         "#{pct(explained(s.residuals, s.parts).share)} of the variance of its errors.",
-      "The model is too simple for the shape of the data (a linear one, or too few units), or " <>
+      "Often the model is too simple for the shape of the data (a linear one, or too few units), or trained too little, or " <>
         if(s.raw,
           do: "another transformation of the target would be straighter.",
           else: "a transformation of the target, such as its log, would be straighter."
@@ -1229,7 +1229,7 @@ defmodule Tycho.Residuals do
       "sound",
       if(poor?, do: "info", else: "good"),
       if(poor?,
-        do: "It explains little of the target, and its errors have no pattern",
+        do: "It explains little of the target, and no pattern was found in its errors",
         else: "Nothing stands out in the errors"
       ),
       "It is off by #{num(s.metrics.mae)} on average#{r2(s)}, " <>

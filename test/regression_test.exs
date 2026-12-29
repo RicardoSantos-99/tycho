@@ -259,7 +259,7 @@ defmodule Tycho.RegressionTest do
       says = for _ <- 1..1000, do: :rand.normal()
       is = Enum.map(says, &(&1 + 2.5 * :rand.normal()))
       assert [%{id: "sound", level: "info"} = f] = Regression.find(says, is).findings
-      assert f.title == "It explains little of the target, and its errors have no pattern"
+      assert f.title == "It explains little of the target, and no pattern was found in its errors"
       assert f.detail =~ "Always saying the average has a RMSE of"
     end
 

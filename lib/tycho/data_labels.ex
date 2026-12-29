@@ -305,8 +305,8 @@ defmodule Tycho.DataLabels do
                "the test's"
            end)) <> more(length(moved) - 3) <> ": more than a random split would do.",
         hint:
-          "A model learns how common each label is, so its probabilities and its thresholds will " <>
-            "be off there. How were they split, and which one is like the data it will be used on?"
+          "A model learns how common each label is, so its probabilities and its thresholds are " <>
+            "likely to be off there. How were they split, and which one is like the data it will be used on?"
       }
     end
   end

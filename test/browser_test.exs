@@ -2019,7 +2019,8 @@ defmodule Tycho.BrowserTest do
       examples: K.Examples.new(id: {:late, :examples}, run: "late"),
       threshold: K.Threshold.new(id: {:late, :threshold}, run: "luck"),
       top: K.Threshold.new(id: {:late, :top}, run: "top"),
-      nearly: K.Threshold.new(id: {:late, :nearly}, run: "nearly")
+      nearly: K.Threshold.new(id: {:late, :nearly}, run: "nearly"),
+      back: K.Threshold.new(id: {:late, :back}, run: "back")
     ]
 
     first = Map.new(widgets, fn {kind, w} -> {kind, connect(w, nil, 30_000)} end)
@@ -2030,6 +2031,8 @@ defmodule Tycho.BrowserTest do
     # Right about its surest ones and wrong about its least sure: the AUC of chance.
     top = for i <- 0..999, do: if(i < 40 or i >= 960, do: 1, else: 0)
     ranks = Nx.tensor(for i <- 0..999, do: 0.999 - i / 1002)
+    # The rows of the class have the lowest probabilities of it.
+    back = Nx.tensor(for i <- 0..199, do: (i + 1) / 202)
     # 999 of 1000 found, and one false alarm.
     many = for i <- 0..1999, do: if(i < 1000, do: 1, else: 0)
     nearly = Nx.tensor(for i <- 0..1999, do: if(i < 999 or i == 1500, do: 0.9, else: 0.1))
@@ -2048,11 +2051,12 @@ defmodule Tycho.BrowserTest do
       probs = Nx.add(Nx.multiply(sure, 0.7), 0.1)
       Tycho.Predictions.emit(probs, y, run: "late", epoch: e)
       Tycho.Predictions.emit(lucky, Enum.map(y, &min(&1, 1)), run: "luck", epoch: e)
+      Tycho.Predictions.emit(back, Enum.map(y, &min(&1, 1)), run: "back", epoch: e)
 
       Tycho.Predictions.emit(ranks, top, run: "top", epoch: e)
       Tycho.Predictions.emit(nearly, many, run: "nearly", epoch: e)
 
-      for run <- ~w(late luck top nearly),
+      for run <- ~w(late luck top nearly back),
           do: Tycho.emit(%{"loss" => 1.0}, %{type: :epoch, run: run, epoch: e})
     end
 
@@ -2066,11 +2070,12 @@ defmodule Tycho.BrowserTest do
       said = &result["widgets"]["#{&1}-#{variant}"]["content"]
       assert said.(:examples) =~ "Not counted here: 1, where the model prefers another"
       assert said.(:examples) =~ "Not counted here: 2, learned late"
-      assert said.(:threshold) =~ "no better than chance"
-      assert said.(:threshold) =~ "is luck"
-      assert said.(:top) =~ "no better than chance"
+      assert said.(:threshold) =~ "cannot be told from chance"
+      assert said.(:threshold) =~ "may be luck"
+      assert said.(:top) =~ "cannot be told from chance"
       assert said.(:top) =~ "some of the thresholds get far more"
-      refute said.(:top) =~ "is luck"
+      refute said.(:top) =~ "be luck"
+      assert said.(:back) =~ "in the opposite order" and not (said.(:back) =~ "be luck")
       assert said.(:nearly) =~ "999 of the 1,000"
       assert said.(:nearly) =~ "99.9% are right"
       refute said.(:nearly) =~ "(100%"

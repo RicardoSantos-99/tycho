@@ -278,7 +278,7 @@ defmodule Tycho.Performance do
              "data",
              level(spent.data),
              "Waiting for data",
-             "#{pct(data)} of each step is spent between steps (#{ms(s.data / w.steps)} against #{ms(s.compute / w.steps)} of computation): the next batch is slow to arrive. #{doubt && doubt <> " "}#{in_all(spent.data)}",
+             "#{pct(data)} of each step is spent between steps (#{ms(s.data / w.steps)} against #{ms(s.compute / w.steps)} of computation): most often the next batch being made. #{doubt && doubt <> " "}#{in_all(spent.data)}",
              if(python?,
                do:
                  "Give the DataLoader workers (num_workers=, with persistent_workers=True), keep the data decoded in memory (or, when it is small, on the GPU already), move the augmentation to the GPU, or use larger batches.",
@@ -405,7 +405,7 @@ defmodule Tycho.Performance do
       "compute",
       "info",
       "The computation is the limit",
-      "#{share} themselves #{each}: nothing around them is slowing the training down.",
+      "#{share} themselves #{each}.",
       hint
     )
   end
@@ -505,14 +505,14 @@ defmodule Tycho.Performance do
           "info",
           if(python?,
             do: "The first step took much longer",
-            else: "The first step compiled the model"
+            else: "The first step took much longer"
           ),
           "It took #{secs(first)}, against #{ms(step)} for the others.",
           if(python?,
             do:
               "Once per run: the GPU starts, the loader its workers, and torch.compile, if used, compiles the model (again when the last batch is smaller: drop_last=True avoids that).",
             else:
-              "Once per run (and again when an epoch's last batch is smaller: drop it with Nx.to_batched(x, n, leftover: :discard) to avoid that)."
+              "Usually the compilation of the model, once per run (and again when an epoch's last batch is smaller: drop it with Nx.to_batched(x, n, leftover: :discard) to avoid that)."
           )
         )
       ]
