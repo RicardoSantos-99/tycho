@@ -18,6 +18,9 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     # For a report, how many times that limit is gone through in all: about half a minute.
     @read_factor 10
 
+    # Read by Tycho.emit/2, which is there without Kino too.
+    @waited {Tycho, :waited}
+
     @doc false
     # `opts` has other limits, for the tests: `:most`, `:behind` (ms) and `:bytes`; and
     # `:asks`, for a widget that works on an epoch a piece at a time, answering its pages in
@@ -128,6 +131,16 @@ if Code.ensure_loaded?(Kino.JS.Live) do
     answers with `finished/1`.
     """
     def finish(relay, timeout \\ 10_000) do
+      started = System.monotonic_time(:millisecond)
+      finish_within(relay, timeout)
+      # What the training waited here comes after its last epoch, whose timing is out already:
+      # Tycho.emit/2 says it once every widget is done.
+      waited = System.monotonic_time(:millisecond) - started
+      Process.put(@waited, Process.get(@waited, 0) + waited)
+      :ok
+    end
+
+    defp finish_within(relay, timeout) do
       ref = Process.monitor(relay, alias: :reply_demonitor)
       cast(relay, {:finish, ref})
 

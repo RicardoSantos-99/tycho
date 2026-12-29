@@ -1,6 +1,7 @@
 defmodule Tycho.Performance do
   # Seconds lost in a whole run that are not worth a warning.
   @little 5
+  @fewer "Keep the ones you look at, or give them fewer rows: Confusion, Slices, Calibration, Threshold, Examples, Regression and Embeddings run the model after each epoch. In a long training, record it (record:) and open them on the recording afterwards."
 
   @moduledoc """
   Where the time of a training goes, from the `meta.timing` of the events of
@@ -21,7 +22,9 @@ defmodule Tycho.Performance do
       the slices, the embeddings...) share the device with the training, and with a compiler
       such as EXLA it does one computation at a time. It is what the steps taken meanwhile took
       above the others, and those may have been slowed too, by the rest of the work of the
-      widgets: the whole wait may be longer;
+      widgets: the whole wait may be longer. When the training ends it waits for those that
+      are behind, 10 seconds at most for each: that is after its last epoch, in none of these
+      times, and from a second on it is a finding of its own;
     * **after each epoch**: copying the weights for the epoch event, the gradients and
       the validation, when they are asked for; in a `Tycho.Loop`, also what its function does
       after its last step.
@@ -60,6 +63,7 @@ defmodule Tycho.Performance do
             compiler: nil,
             language: nil,
             max: 600,
+            at_end: [],
             runs: []
 
   @doc "A new accumulator. `:batch_size` turns steps per second into samples per second."
@@ -81,7 +85,10 @@ defmodule Tycho.Performance do
     %__MODULE__{batch_size: opts[:batch_size]}
   end
 
-  @doc "Takes in one event's meta (others than start, step and epoch are ignored)."
+  @doc """
+  Takes in one event's meta: the starts, the steps, the epochs, and the finding of the wait at
+  the end. The others are ignored.
+  """
   def observe(%__MODULE__{} = perf, %{type: :start} = meta),
     do: seen(%{new() | batch_size: perf.batch_size, compiler: meta[:compiler]}, meta)
 
@@ -138,7 +145,25 @@ defmodule Tycho.Performance do
     %{perf | epochs: perf.epochs ++ [epoch], first_step: t[:first_step] || perf.first_step}
   end
 
+  def observe(%__MODULE__{} = perf, %{type: :findings, source: source, findings: [_ | _] = found})
+      when source in [:performance, "performance"],
+      do: %{perf | at_end: Enum.filter(found, &match?(%{id: "widgets_at_end"}, &1))}
+
   def observe(perf, _meta), do: perf
+
+  @doc false
+  # The finding of the seconds a training waited for its widgets when it ended, if they matter.
+  def at_end(seconds) when seconds < 1, do: nil
+
+  def at_end(seconds) do
+    finding(
+      "widgets_at_end",
+      level(seconds),
+      "The training waited for the widgets when it ended",
+      "#{secs(seconds)} after its last epoch, for those that had not handled it yet (10 s at most for each). It is not in the time of any epoch.",
+      @fewer
+    )
+  end
 
   defp after_steps(t),
     do: Enum.sum(for k <- [:rest, :params, :gradients, :validation], do: t[k] || 0)
@@ -222,7 +247,7 @@ defmodule Tycho.Performance do
           shares: shares,
           split: w.split,
           first_step: perf.first_step,
-          findings: findings(w, seconds, steps_time, total, perf),
+          findings: findings(w, seconds, steps_time, total, perf) ++ perf.at_end,
           run: w[:run],
           runs: perf.runs
         }
@@ -294,8 +319,8 @@ defmodule Tycho.Performance do
              "widgets",
              level(spent.widgets),
              "The training waits for the widgets",
-             "#{pct(widgets)} of each step goes to it, or more: some widgets run the model too, and the device does one computation at a time. Without them a step takes #{ms((steps_time - s.widgets) / w.steps)} or less, and #{ms(steps_time / w.steps)} with them. #{in_all(spent.widgets)}",
-             "Keep the ones you look at, or give them fewer rows: Confusion, Slices, Calibration, Threshold, Examples, Regression and Embeddings run the model after each epoch. In a long training, record it (record:) and open them on the recording afterwards."
+             "#{pct(widgets)} of each step goes to it, or more: some widgets run the model too, and the device does one computation at a time. Without them a step takes #{ms((steps_time - s.widgets) / w.steps)} or less, and #{ms(steps_time / w.steps)} with them. #{until(spent.widgets, perf)}",
+             @fewer
            )},
         overhead > 0.1 &&
           {overhead,
@@ -455,6 +480,12 @@ defmodule Tycho.Performance do
   end
 
   defp level(seconds), do: if(seconds < @little, do: "info", else: "warning")
+  # Of the widgets, the training may wait once more after its last epoch.
+  defp until(seconds, %{epochs: [_ | _] = epochs}),
+    do: "In all, #{secs(seconds)} up to the end of epoch #{(List.last(epochs).epoch || 0) + 1}."
+
+  defp until(seconds, _perf), do: in_all(seconds)
+
   defp in_all(seconds), do: "In all, #{secs(seconds)} so far."
 
   # Already compiled, or not known.

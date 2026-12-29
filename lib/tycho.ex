@@ -20,6 +20,7 @@ defmodule Tycho do
   """
 
   @event [:tycho, :event]
+  @waited {Tycho, :waited}
 
   def event, do: @event
 
@@ -48,8 +49,32 @@ defmodule Tycho do
           metadata
       end
 
-    relay(numbers(measurements), metadata |> weights(:params) |> weights(:gradients))
+    metadata = metadata |> weights(:params) |> weights(:gradients)
+
+    if Map.get(metadata, :type) == :done do
+      Process.delete(@waited)
+      relay(numbers(measurements), metadata)
+      waited(Process.delete(@waited), metadata)
+    else
+      relay(numbers(measurements), metadata)
+    end
   end
+
+  # At the end the training waits for the widgets that are behind (Tycho.Kino.Relay), after
+  # the last event that carries a timing: it is said apart.
+  defp waited(ms, metadata) when is_integer(ms) do
+    case Tycho.Performance.at_end(ms / 1000) do
+      nil ->
+        :ok
+
+      finding ->
+        about = %{type: :findings, source: :performance, findings: [finding]}
+        about = Map.merge(about, Map.take(metadata, [:run, :language]))
+        relay(%{}, Map.put(about, :epoch, Map.get(metadata, :epoch) || 0))
+    end
+  end
+
+  defp waited(_, _), do: :ok
 
   defp numbers(measurements) do
     if Enum.any?(measurements, &match?({_, %Nx.Tensor{shape: {}}}, &1)) do

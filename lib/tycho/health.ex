@@ -122,6 +122,8 @@ defmodule Tycho.Health do
       # of the start is not of this.
       from: nil,
       blown: nil,
+      # The loss had gone well below its start before it was found diverging.
+      fell: false,
       lowest: nil,
       # The largest reading and where it was, and the events (steps, epochs) that say of the
       # loss only the limit it is below.
@@ -255,6 +257,7 @@ defmodule Tycho.Health do
             spikes: [],
             high: 0,
             blown: nil,
+            fell: false,
             highest: nil,
             unread: %{},
             nan_metrics: [],
@@ -765,7 +768,10 @@ defmodule Tycho.Health do
         diverged(state, v, state.start, "100", where)
 
       length(state.first) >= 5 and Enum.all?(last, &(times(state, &1, from) > 5)) ->
-        diverged(state, v, from, "5", where)
+        fell? =
+          state.start != nil and not enormous? and not signed?(state) and from < state.start / 2
+
+        diverged(%{state | fell: fell?}, v, from, "5", where)
 
       enormous? ->
         %{state | blown: {v, where}}
@@ -824,9 +830,21 @@ defmodule Tycho.Health do
       where,
       "The loss is diverging",
       detail,
-      "The learning rate is probably too high: try 3 to 10 times lower. If the loss comes back down by itself, look for rows with a wrong number in them (Tycho.Data.check/3), and see that the rows are shuffled: sorted by their answer, the loss jumps where the answer changes."
+      diverging_advice(state)
     )
   end
+
+  # Sorted by class, the network learns a class and unlearns it with the next: it can still
+  # learn, and with a lower rate it goes on failing.
+  @shuffled_first "The loss had gone well below where it started, and jumped back. See first that the rows are shuffled: sorted by their answer, it does that where the answer changes, and a lower learning rate does not cure it."
+
+  defp diverging_advice(%{fell: true}),
+    do:
+      "#{@shuffled_first} If they are, the learning rate is probably too high: try 3 to 10 times lower. If the loss comes back down by itself, look for rows with a wrong number in them (Tycho.Data.check/3)."
+
+  defp diverging_advice(_),
+    do:
+      "The learning rate is probably too high: try 3 to 10 times lower. If the loss comes back down by itself, look for rows with a wrong number in them (Tycho.Data.check/3), and see that the rows are shuffled: sorted by their answer, the loss jumps where the answer changes."
 
   # Far above: beyond the highest of the last calm readings by as much as they spread.
   # Counting standard deviations, the batches of a healthy training get there every day.
@@ -1299,9 +1317,13 @@ defmodule Tycho.Health do
     end
   end
 
+  defp unmoved_advice(%{alerts: %{"diverging" => _}, fell: true}),
+    do:
+      "#{@shuffled_first} If they are, the learning rate was probably too high, and what that left of the network may learn no more: start again with one 3 to 10 times lower."
+
   defp unmoved_advice(%{alerts: %{"diverging" => %{since: since}}}),
     do:
-      "It had blown up at #{since}, and what that left of the network no longer learns. Start again with a learning rate 3 to 10 times lower."
+      "It had blown up at #{since}, probably of a learning rate too high, and what that left of the network may learn no more. Start again with one 3 to 10 times lower."
 
   defp unmoved_advice(_),
     do:
@@ -1635,6 +1657,10 @@ defmodule Tycho.Health do
   defp largest(norms),
     do: norms |> Map.values() |> Enum.filter(&finite?/1) |> Enum.max(fn -> 0.0 end)
 
+  defp vanishing_advice(%{alerts: %{"diverging" => _}, fell: true}),
+    do:
+      "#{@shuffled_first} If they are, the learning rate was probably too high, and what that left of the network may give every input the same answer: start again with one 3 to 10 times lower."
+
   defp vanishing_advice(%{alerts: %{"diverging" => %{since: since}}}),
     do:
       "The loss had blown up at #{since}, probably of a learning rate too high, and what that left of the network may give every input the same answer. Start again with one 3 to 10 times lower."
@@ -1651,7 +1677,7 @@ defmodule Tycho.Health do
       "In #{where} the gradient norm is over 10,000 times smaller than in #{top} " <>
         "(#{fmt(smallest)} against #{fmt(norms[top])}): the error barely reaches these layers."
     else
-      "In #{where} the gradient norm is practically zero: these layers no longer learn."
+      "In #{where} the gradient of the kernels is practically zero on the rows it is measured on: from them these kernels learn nothing."
     end
   end
 

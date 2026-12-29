@@ -475,6 +475,49 @@ defmodule Tycho.PerformanceTest do
     end
   end
 
+  test "the wait for the widgets when the training ends, in the time of no epoch" do
+    # The widget takes over a second with what came before the end.
+    parent = self()
+
+    relay =
+      spawn(fn ->
+        receive do
+          {:cast, {:finish, ref}, nil} ->
+            Process.sleep(1_200)
+            Tycho.Kino.Relay.finished(ref)
+        end
+      end)
+
+    Tycho.listen(:slow_at_the_end, fn _, meta ->
+      send(parent, {:seen, meta[:type], meta})
+      if meta[:type] == :done, do: Tycho.Kino.Relay.finish(relay)
+    end)
+
+    on_exit(fn -> Tycho.stop(:slow_at_the_end) end)
+    held = epoch(4, %{compute: 1.0, data: 0.05, overhead: 0.0, widgets: 1.0, seconds: 2.05})
+    p = Performance.observe(Performance.new(), held)
+    assert %{id: "widgets", detail: detail} = hd(Performance.summary(p).findings)
+    assert detail =~ "In all, 1.0 s up to the end of epoch 5."
+
+    Tycho.emit(%{}, %{type: :done, run: "w", epoch: 4})
+    assert_received {:seen, :findings, %{run: "w", epoch: 4, source: :performance} = meta}
+    assert [%{id: "widgets_at_end", level: "info", detail: detail}] = meta.findings
+    assert detail =~ ~r/^1\.[2-9]\d* s after its last epoch/
+
+    p = Performance.observe(p, meta)
+    assert ["widgets" | rest] = for(f <- Performance.summary(p).findings, do: f.id)
+    assert "widgets_at_end" in rest
+    d = Tycho.Diagnosis.observe(Tycho.Diagnosis.new(), %{}, meta)
+    assert [%{id: "widgets_at_end", source: "performance"}] = Tycho.Diagnosis.findings(d)
+
+    # Played back, nobody trained: the wait of now is not of that training.
+    Tycho.relay(%{}, %{type: :done, run: "w", epoch: 4})
+    refute_received {:seen, :findings, _}
+    # And the next training starts from none.
+    Tycho.emit(%{}, %{type: :done, run: "w", epoch: 4})
+    refute_received {:seen, :findings, _}
+  end
+
   describe "widget" do
     import Kino.Test
 

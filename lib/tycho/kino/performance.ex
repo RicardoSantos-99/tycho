@@ -39,7 +39,8 @@ if Code.ensure_loaded?(Kino.JS.Live) do
       Tycho.listen(
         Keyword.get(opts, :id, :tycho_performance),
         fn _measurements, meta ->
-          if Map.get(meta, :type) in [:start, :step, :epoch, :done] do
+          if Map.get(meta, :type) in [:start, :step, :epoch, :done] or
+               match?(%{type: :findings, source: :performance}, meta) do
             Kino.JS.Live.cast(widget, {:event, Map.drop(meta, [:params, :gradients]), self()})
           end
 
@@ -87,6 +88,10 @@ if Code.ensure_loaded?(Kino.JS.Live) do
           {:noreply, observe(ctx, meta)}
       end
     end
+
+    # What the training waited for the widgets, said after its end.
+    defp observe(ctx, %{type: :findings} = meta),
+      do: ctx |> assign(perf: Performance.observe(ctx.assigns.perf, meta)) |> flush()
 
     defp observe(ctx, meta) do
       status = if meta.type == :done, do: "done", else: "running"

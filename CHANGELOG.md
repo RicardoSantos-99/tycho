@@ -619,6 +619,17 @@
   * the guide "When the target is a number" has a forecast: the error by group, and the comparison with
     last week's values.
 * `Tycho.Regression.metrics/2` says what it takes when it is given tensors.
+* **Three sentences on a table that were not true**:
+  * Performance said that the training had waited for the widgets *1.4 s so far*, *in all*, of one held
+    another 10 s at its end by the widgets that had not handled its epochs yet. That wait comes after
+    the last epoch and in the time of none: from a second on it is now a finding of its own, also in
+    the Diagnosis and in the recording, and the other one says up to which epoch it counts;
+  * with the rows sorted by class, Health said that the network *no longer learns* and to start again
+    with a lower learning rate. The same network learned as well as a new one once the rows were
+    shuffled, and with a lower rate it went on failing. Of a loss that had gone well below its start
+    and jumped back, it now asks first whether the rows are shuffled;
+  * Health said of layers with no gradient that they *no longer learn* while their weights changed by
+    half in an epoch: it is measured on a few rows, and others still reached them. It now says so.
 
 ## 0.4.0 (2026-12-21)
 

@@ -362,7 +362,39 @@ defmodule Tycho.HealthTest do
 
     hints = for a <- Health.alerts(s), a.active, into: %{}, do: {a.id, {a.level, a.hint}}
     assert {"warning", "The loss had blown up at step 10, probably " <> _} = hints["vanishing"]
-    assert {"warning", "It had blown up at step 10, and " <> _} = hints["plateau"]
+    assert {"warning", "It had blown up at step 10, probably " <> _} = hints["plateau"]
+  end
+
+  test "a loss that fell and jumps back, as with the rows sorted by class" do
+    s = Health.observe(Health.new(), %{}, %{type: :start, epochs: 8})
+
+    # Of each class it learns all there is, and starts the next one from above.
+    epoch = [0.4, 0.05, 0.01, 0.01, 0.01, 6.0, 1.0, 0.2, 5.0, 3.0, 2.0]
+
+    s =
+      Enum.reduce(0..7, s, fn e, s ->
+        s =
+          for {l, i} <- Enum.with_index(epoch, 1), reduce: s do
+            s ->
+              meta = %{type: :step, step: e * 110 + i * 10, epoch: e, first_loss: 1.1}
+              Health.observe(s, %{"loss" => l}, meta)
+          end
+
+        dead = %{"dense_0" => %{"kernel" => Nx.tensor([[0.0]])}}
+        Health.observe(s, %{"loss" => 1.6}, %{type: :epoch, epoch: e, gradients: dead})
+      end)
+
+    alerts = for a <- Health.alerts(s), a.active, into: %{}, do: {a.id, a}
+
+    # A lower learning rate does not cure it, and the network still learns: neither is said
+    # before the rows were seen to be shuffled.
+    for id <- ["diverging", "plateau", "vanishing"] do
+      assert "The loss had gone well below where it started, and jumped back. See first that " <>
+               "the rows are shuffled" <> _ = alerts[id].hint
+    end
+
+    refute Enum.any?(alerts, fn {_, a} -> a.detail <> a.hint =~ "no longer learn" end)
+    assert alerts["vanishing"].detail =~ "on the rows it is measured on"
   end
 
   test "losses that go below zero" do
